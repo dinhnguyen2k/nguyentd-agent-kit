@@ -9,45 +9,27 @@ metadata:
 
 # Frontend Design
 
-Design from product context and the existing Cogain interface, not from universal style bans or trend checklists.
+Thiết kế màn mới và redesign dựa trên mục tiêu tác vụ, giới hạn sản phẩm và giao diện hiện hữu; không áp checklist phong cách phổ quát.
 
-## Establish the Brief
+## Router
 
-Inspect the current screen, adjacent flows, shared primitives, and design tokens. Resolve audience, task priority, information density, brand constraints, accessibility, responsive targets, and implementation budget from existing evidence. Ask the user only for a missing choice that materially changes the result.
+1. Xác định phạm vi: màn mới, redesign, chuẩn hóa một phần hay sửa cục bộ. Với redesign, xem UI hiện hành là bằng chứng và baseline, không phải khuôn bắt buộc.
+2. Chốt brief theo [bảy điểm nhiệm vụ](decision-trees.md#brief-nhiệm-vụ), rồi đọc route/source, flow liền kề, component dùng chung và theme của app đích.
+3. Với redesign hoặc yêu cầu nâng cấp/tối ưu UX, xác định câu hỏi nghiên cứu ngoài cho các quyết định quan trọng, rồi đối chiếu nguồn, điều kiện áp dụng, giới hạn và phản chứng trong [reference nghiên cứu](enterprise-ux-research.md). Với sửa UI cục bộ, không cần ceremony nghiên cứu.
+4. Chỉ mở reference cần cho câu hỏi còn lại: [cây quyết định](decision-trees.md), [màu](color-system.md), [chữ](typography-system.md), [chuyển động](animation-guide.md), [hiệu ứng](visual-effects.md), [tâm lý UX](ux-psychology.md).
+5. Ghi rõ các lựa chọn ảnh hưởng đáng kể đến tác vụ. So sánh hai workflow khác nhau chỉ khi quyết định còn mở và hệ quả của chúng khác nhau; không ép người dùng chọn sở thích không ảnh hưởng kết quả.
 
-## Load References on Demand
+Explore là cách tìm hiểu và kiểm tra vấn đề, có thể áp dụng cho màn mới lẫn redesign. Operate mô tả mục tiêu sử dụng trong sản phẩm, không phải đối cực của Explore.
 
-- Color or palette: [color-system.md](color-system.md)
-- Typography: [typography-system.md](typography-system.md)
-- Motion: [animation-guide.md](animation-guide.md); use [motion-graphics.md](motion-graphics.md) only for explicit rich-motion work
-- Effects and depth: [visual-effects.md](visual-effects.md)
-- Unclear design direction: [decision-trees.md](decision-trees.md)
-- User behavior/decision friction: [ux-psychology.md](ux-psychology.md)
+## Brief và hợp đồng thiết kế
 
-Do not load every reference by default. Treat heuristic ratios, color psychology, trend labels, and “premium” indicators as optional lenses, not laws.
+Trước khi triển khai, chốt các quyết định thực sự ảnh hưởng đến công việc: phân cấp nội dung và hành động chính; bố cục theo kích thước hỗ trợ; tái sử dụng hay tạo primitive; trạng thái tương tác liên quan; accessibility; theme/token khác biệt có chủ đích. Không yêu cầu nghi thức thiết kế cho sửa giao diện cục bộ.
 
-## Design Contract
+## Ranh giới và xác minh
 
-Before implementation, make the consequential choices explicit:
-
-- content hierarchy and primary action
-- layout behavior across supported widths
-- reuse/new shared primitives
-- interaction, loading, empty, error, and permission-denied states
-- accessibility and reduced-motion behavior
-- visual tokens that intentionally differ from the existing product
-
-## Boundaries
-
-- Do not impose arbitrary color bans, animation quotas, radical layouts, or novelty at the expense of task completion.
-- Do not replace an existing UI library without an explicit migration decision.
-- Do not require a design ceremony for a local styling fix.
-- Do not claim originality, accessibility, responsiveness, or visual quality without inspecting the rendered result when verification is requested/available.
-
-## Verification
-
-- The result fits the current product and user task.
-- Interaction states and keyboard/focus behavior are covered.
-- Validation status follows `.agent/rules/frontend-fastcheck.md`.
-  **DO NOT RUN lint/build or browser checks unless the user explicitly requests the action.**
-- Visual/browser verification is reported only when actually performed.
+- Không tạo palette theo nhóm tuổi hoặc hỏi sở thích màu/chữ/bố cục theo mẫu. Kế thừa theme và primitive app; chỉ hỏi người dùng khi thiếu lựa chọn làm đổi đáng kể tác vụ, thương hiệu hoặc phạm vi.
+- Không biến heuristic, tỷ lệ, xu hướng hoặc “premium” thành luật. Không thay UI library nếu chưa có quyết định migration.
+- Không coi khác biệt so với màn cũ hoặc heuristic chưa được kiểm chứng là lỗi hỏng.
+- Chọn nguồn dữ liệu kiểm tra theo môi trường và quyền đã cấp; không mặc định bắt mock hoặc seed. Không seed khi chưa có đích/môi trường được phép, và không tự ý tác động dữ liệu ngoài phạm vi kiểm thử.
+- Không khẳng định accessibility, responsive hay chất lượng hình ảnh nếu chưa quan sát render tương ứng.
+- Chỉ chạy kiểm tra theo `.agent/rules/frontend-fastcheck.md` khi người dùng yêu cầu rõ; nếu không, ghi `Validation: not run - not requested`.

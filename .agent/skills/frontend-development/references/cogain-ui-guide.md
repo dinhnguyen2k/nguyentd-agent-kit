@@ -1,7 +1,7 @@
 # Cogain UI Guide
 
-Tài liệu này tổng hợp các quy ước giao diện chuẩn của Cogain, bám sát token trong `frontend/erp/src/index.css` và các component dùng chung trong `frontend/shared/`.
-Ưu tiên số 1 luôn là tái sử dụng component trong `frontend/shared/` và tuân thủ `[skill:cogain-screen-archetypes]`.
+Tài liệu này tổng hợp các quy ước component và token hiện có của Cogain từ `frontend/shared/` và theme ứng dụng.
+Chọn bố cục theo tác vụ, không theo danh sách recipe cố định; đối chiếu `[skill:cogain-screen-archetypes]` khi đúng loại nghiệp vụ và kiểm tra theme của app đích.
 
 ## 1. Trạng thái dữ liệu và tương tác
 
@@ -20,10 +20,10 @@ Tài liệu này tổng hợp các quy ước giao diện chuẩn của Cogain, 
 
 ## 2. Bố cục, token và lồng khối
 
-- Trang danh sách CRUD dùng `MasterDetailLayout` (`frontend/shared/components/master-detail-layout.tsx`) kết hợp `TableToolbar` (`frontend/shared/components/custom/table-toolbar.tsx`) và `CustomTable`.
+- Trang danh sách CRUD thường dùng `TableToolbar` (`frontend/shared/components/custom/table-toolbar.tsx`) và `CustomTable`; chỉ dùng `MasterDetailLayout` (`frontend/shared/components/master-detail-layout.tsx`) khi tác vụ cần giữ danh sách và chi tiết trong cùng ngữ cảnh.
 - Trang báo cáo dùng `ReportLayout`, `ReportPanel`, `ReportSummaryTable`, `ReportDetailTable` và `ReportFilterChips` (`frontend/shared/components/report-layout.tsx`).
 - Trang form hoặc trang chi tiết độc lập dùng `Container` (`frontend/shared/components/container.tsx`) với `variant="default"` cho màn bảng hoặc `variant="card"` cho form và chi tiết độc lập.
-- Giữ nguyên hệ biến màu từ `frontend/erp/src/index.css` (`--background`, `--foreground`, `--card`, `--popover`, `--primary`, `--primary-hover`, `--destructive`, `--border`, `--input`, `--ring`, `--muted`, `--muted-foreground`).
+- Giữ nguyên token semantic do theme của app đích cung cấp (`--background`, `--foreground`, `--card`, `--popover`, `--primary`, `--primary-hover`, `--destructive`, `--border`, `--input`, `--ring`, `--muted`, `--muted-foreground` nếu có).
 - Không tự chế màu nền, mã hex cứng hoặc bóng đổ mới thay cho token hiện có.
 - `Card` (`frontend/shared/ui/card.tsx`) giữ nguyên `shadow-sm`, viền chuẩn và nền `--card`.
 - Không lồng quá hai tầng khối và không bọc `CustomTable` vào thêm một `Card` có padding thừa bên ngoài vì bảng đã có khung riêng.
@@ -34,7 +34,7 @@ Tài liệu này tổng hợp các quy ước giao diện chuẩn của Cogain, 
 
 ## 3. Chữ, số, ngày và ô trống
 
-- Giữ font chữ hệ thống Gilroy khai báo trong `frontend/erp/src/index.css` với `antialiased` trên `body`.
+- Dùng font và thiết lập chữ do theme của app đích khai báo; không lấy theme ERP làm mặc định toàn sản phẩm.
 - Không dùng `font-mono` trong giao diện app (theo `.agent/rules/references/frontend.md`).
 - Mã chứng từ trong bảng dùng `<ColumnCode />` (`frontend/shared/components/column-code.tsx`) để đồng bộ kiểu link xanh hoặc plain text.
 - Ô ghép hai dòng gồm tên và mã dùng `<DoubleLineCell />` (`frontend/shared/components/double-line-cell.tsx`).

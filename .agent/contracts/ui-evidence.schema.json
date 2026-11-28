@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cogain.local/agent/ui-evidence.schema.json",
+  "title": "Cogain UI Evidence",
+  "description": "Quan sát UI trên máy phát triển cục bộ; danh tính source không chứng thực chính xác bundle hoặc dev server đang phục vụ.",
+  "type": "object",
+  "unevaluatedProperties": false,
+  "$defs": {
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "viewport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 320 },
+        "height": { "type": "integer", "minimum": 240 }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo_id", "worktree_id", "source_fingerprint", "source_paths"],
+      "properties": {
+        "repo_id": { "$ref": "#/$defs/digest" },
+        "worktree_id": { "$ref": "#/$defs/digest" },
+        "source_fingerprint": { "$ref": "#/$defs/digest" },
+        "source_paths": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "signal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "assessment", "category"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 },
+        "assessment": { "enum": ["confirmed", "dismissed", "needs_follow_up"] },
+        "category": { "enum": ["broken", "system_drift", "taste"] },
+        "exception": { "type": "string" },
+        "confidence": { "enum": ["low", "medium", "high"] }
+      }
+    },
+    "runtimeMonitor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["consoleCounts", "serverErrors"],
+      "properties": {
+        "consoleCounts": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "serverErrors": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "capture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["route", "state", "viewport", "actual_url", "captured_at", "image", "image_digest", "image_width", "image_height", "confirmed_errors", "review_signals", "unmet_preconditions"],
+      "properties": {
+        "route": { "type": "string", "pattern": "^/" },
+        "state": { "type": "string", "minLength": 1 },
+        "viewport": { "$ref": "#/$defs/viewport" },
+        "actual_url": { "type": "string", "format": "uri" },
+        "captured_at": { "type": "string", "format": "date-time" },
+        "image": { "type": "string", "minLength": 1 },
+        "image_digest": { "$ref": "#/$defs/digest" },
+        "image_width": { "type": "integer", "minimum": 1 },
+        "image_height": { "type": "integer", "minimum": 1 },
+        "baseline": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "sha256"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "sha256": { "$ref": "#/$defs/digest" }
+          }
+        },
+        "confirmed_errors": { "type": "array", "items": { "type": "object" } },
+        "review_signals": { "type": "array", "items": { "$ref": "#/$defs/signal" } },
+        "unmet_preconditions": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "title": "Plan",
+      "additionalProperties": false,
+      "required": ["kind", "version", "app", "base_url", "routes", "viewports", "data", "source_paths", "implementer"],
+      "properties": {
+        "kind": { "const": "plan" },
+        "version": { "const": 2 },
+        "app": { "enum": ["bizdoc", "crm", "erp", "helpdesk", "hrm", "interactive", "workflow"] },
+        "base_url": { "type": "string", "format": "uri" },
+        "routes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "state", "ready_selector", "dataset_confirmation"],
+            "properties": {
+              "path": { "type": "string", "pattern": "^/" },
+              "state": { "type": "string", "minLength": 1 },
+              "ready_selector": { "type": "string", "minLength": 1 },
+              "dataset_confirmation": { "type": "string", "minLength": 1 },
+              "empty_state_selector": { "type": "string", "minLength": 1 },
+              "actions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["type", "selector"],
+                  "properties": {
+                    "type": { "enum": ["click", "fill", "select"] },
+                    "selector": { "type": "string", "minLength": 1 },
+                    "value": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "viewports": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/viewport" } },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "provenance"],
+          "properties": {
+            "mode": { "enum": ["existing", "seeded", "mock", "mixed"] },
+            "provenance": { "type": "string", "minLength": 1 },
+            "environment": { "enum": ["development", "test"] },
+            "run_id": { "type": "string", "minLength": 1 }
+          }
+        },
+        "fixtures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["method", "path", "status", "body"],
+            "properties": {
+              "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"] },
+              "path": { "type": "string", "pattern": "^/api/" },
+              "status": { "type": "integer", "minimum": 200, "maximum": 599 },
+              "body": {}
+            }
+          }
+        },
+        "source_paths": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "implementer": { "type": "string", "minLength": 1 },
+        "baseline": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "sha256"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "sha256": { "$ref": "#/$defs/digest" }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "data": { "properties": { "mode": { "enum": ["mock", "mixed"] } }, "required": ["mode"] } } },
+          "then": { "required": ["fixtures"], "properties": { "fixtures": { "minItems": 1 } } }
+        },
+        {
+          "if": { "properties": { "data": { "properties": { "mode": { "const": "seeded" } }, "required": ["mode"] } } },
+          "then": { "properties": { "data": { "required": ["environment", "run_id"] } } }
+        }
+      ]
+    },
+    {
+      "title": "Capture",
+      "additionalProperties": false,
+      "required": ["kind", "version", "plan_digest", "source_before", "source_after", "base_url", "data_mode", "fixture_fulfillments", "captured_at", "captures", "runtime_errors", "unmet_preconditions"],
+      "properties": {
+        "kind": { "const": "capture" },
+        "version": { "const": 2 },
+        "plan_digest": { "$ref": "#/$defs/digest" },
+        "source_before": { "$ref": "#/$defs/identity" },
+        "source_after": { "$ref": "#/$defs/identity" },
+        "base_url": { "type": "string", "format": "uri" },
+        "data_mode": { "enum": ["existing", "seeded", "mock", "mixed"] },
+        "fixture_fulfillments": { "type": "integer", "minimum": 0 },
+        "captured_at": { "type": "string", "format": "date-time" },
+        "captures": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/capture" } },
+        "runtime_errors": { "$ref": "#/$defs/runtimeMonitor" },
+        "unmet_preconditions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    {
+      "title": "Review",
+      "additionalProperties": false,
+      "required": ["kind", "version", "plan_digest", "evidence_digest", "reviewer", "reviewed_images", "findings", "signal_assessments", "decision"],
+      "properties": {
+        "kind": { "const": "review" },
+        "version": { "const": 2 },
+        "plan_digest": { "$ref": "#/$defs/digest" },
+        "evidence_digest": { "$ref": "#/$defs/digest" },
+        "reviewer": { "type": "string", "minLength": 1 },
+        "reviewed_images": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/digest" } },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["severity", "message", "category"],
+            "properties": {
+              "severity": { "enum": ["critical", "major", "minor", "observation"] },
+              "category": { "enum": ["broken", "system_drift", "taste"] },
+              "message": { "type": "string", "minLength": 1 },
+              "image_digest": { "$ref": "#/$defs/digest" }
+            }
+          }
+        },
+        "signal_assessments": { "type": "array", "items": { "$ref": "#/$defs/signal" } },
+        "decision": { "enum": ["PASS", "FAIL"] }
+      }
+    }
+  ]
+}

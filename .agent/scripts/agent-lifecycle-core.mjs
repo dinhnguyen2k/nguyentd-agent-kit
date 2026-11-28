@@ -5,7 +5,7 @@
  * - Chuẩn hóa tool call của Claude Code, Codex CLI, OMP, AGY sang check của `evaluateBoundaryChecks`.
  * - Quản lý workflow-state nhẹ theo phiên và hỗ trợ CLI `--check-staged`.
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { evaluateBoundaryChecks } from "./agent-boundary-guard.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const UI_EVIDENCE_VALIDATOR = join(HERE, "validate-ui-evidence.mjs");
 const GUARD_REL = join(".agent", "scripts", "agent-boundary-guard.mjs");
 const WORKFLOW_STATE_REL = join(".agent", "scratch", ".runtime", "workflow-state");
 const LSP_CIRCUIT_REL = join(".agent", "scratch", ".runtime", "lsp-circuit.json");
@@ -769,6 +770,29 @@ export function resetSessionTurnCounters(root, sessionId, { userPrompt = "" } = 
   }
 }
 
+function stripMarkdownFencedCode(text) {
+  let marker = null;
+  let markerLength = 0;
+  const visibleLines = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    if (marker) {
+      const closing = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (closing && closing[1][0] === marker && closing[1].length >= markerLength) marker = null;
+      visibleLines.push("");
+      continue;
+    }
+    const opening = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (opening) {
+      marker = opening[1][0];
+      markerLength = opening[1].length;
+      visibleLines.push("");
+      continue;
+    }
+    visibleLines.push(line);
+  }
+  return visibleLines.join("\n");
+}
+
 /**
  * Đánh giá cổng chống dừng non cho phiên Main (dùng chung OMP `session_stop`, AGY `Stop`, Claude `Stop`).
  * Trả `{ decision: "allow" }` khi phiên hỏi đáp thường / đã xong / vướng toàn bộ Vùng Đỏ / chạm cầu chì chống lặp;
@@ -780,6 +804,44 @@ export function evaluateMainStopGate(root, sessionId, context = {}, opts = {}) {
     if (context.signalAborted || context.userStopRequested || isUserStopIntent(context.lastUserText || "")) {
       resetSessionTurnCounters(root, sessionId, { userPrompt: "stop" }, opts);
       return { decision: "allow" };
+    }
+
+    const assistantText = stripMarkdownFencedCode(context.lastAssistantText ?? "");
+    const gatePasses = [...assistantText.matchAll(/^UI_GATE:\s*PASS\s*$/gm)];
+    if (gatePasses.length > 0) {
+      const gateStatuses = [...assistantText.matchAll(/^UI_GATE:\s*(?:PASS|FAIL|BLOCKED|NOT_RUN)\s*$/gm)];
+      const fields = Object.fromEntries(["UI_PLAN", "UI_EVIDENCE", "UI_REVIEW"].map((name) => {
+        const matches = [...assistantText.matchAll(new RegExp(`^${name}:\\s*(\\S+)\\s*$`, "gm"))];
+        return [name, matches.length === 1 ? matches[0][1] : null];
+      }));
+      if (gateStatuses.length !== 1) {
+        return { decision: "block", reason: "[ui-evidence-gate] UI_GATE declaration is ambiguous; do not claim PASS." };
+      }
+      if (Object.values(fields).some((value) => !value)) {
+        return { decision: "block", reason: "[ui-evidence-gate] UI_GATE: PASS requires UI_PLAN, UI_EVIDENCE, and UI_REVIEW paths." };
+      }
+      let validation;
+      try {
+        validation = spawnSync(
+          process.execPath,
+          [UI_EVIDENCE_VALIDATOR, resolve(root), fields.UI_PLAN, fields.UI_EVIDENCE, fields.UI_REVIEW],
+          { cwd: resolve(root), encoding: "utf8", timeout: 8000, maxBuffer: 64 * 1024, shell: false }
+        );
+      } catch {
+        return { decision: "block", reason: "[ui-evidence-gate] UI evidence validator could not be started; do not claim PASS." };
+      }
+      if (validation.error || validation.status !== 0) {
+        return { decision: "block", reason: "[ui-evidence-gate] UI evidence validation failed or timed out; do not claim PASS." };
+      }
+      let outcome;
+      try {
+        outcome = JSON.parse(validation.stdout);
+      } catch {
+        return { decision: "block", reason: "[ui-evidence-gate] UI evidence validator returned invalid JSON; do not claim PASS." };
+      }
+      if (outcome?.status !== "PASS" || !Array.isArray(outcome.errors) || outcome.errors.length !== 0) {
+        return { decision: "block", reason: "[ui-evidence-gate] UI evidence did not validate as PASS; report NOT_RUN, BLOCKED, or FAIL truthfully." };
+      }
     }
 
     const now = Number.isFinite(opts.now) ? opts.now : Date.now();
@@ -812,8 +874,7 @@ export function evaluateMainStopGate(root, sessionId, context = {}, opts = {}) {
       return { decision: "allow" };
     }
 
-    const lastAssistantText = String(context.lastAssistantText ?? "");
-    if (RED_ZONE_ALL_BLOCKED_RE.test(lastAssistantText)) {
+    if (RED_ZONE_ALL_BLOCKED_RE.test(assistantText)) {
       return { decision: "allow" };
     }
 

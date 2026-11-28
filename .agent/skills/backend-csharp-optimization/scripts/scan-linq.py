@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -333,13 +334,37 @@ def run_git_command(workspace_root, args):
 
 
 def get_all_cs_files(src_dir):
+    def walk_with_os():
+        files = []
+        for root, _, filenames in os.walk(src_dir):
+            if any(name in root for name in SKIP_DIR_NAMES):
+                continue
+            files.extend(os.path.normpath(os.path.join(root, filename)) for filename in filenames if filename.endswith('.cs'))
+        return sorted(files)
+
+    if shutil.which('rg') is None:
+        return walk_with_os()
+
+    try:
+        result = subprocess.run(
+            ['rg', '--files', '--hidden', '--no-ignore', '--glob', '*.cs'],
+            cwd=src_dir,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return walk_with_os()
+
+    if result.returncode not in (0, 1):
+        return walk_with_os()
+
     files = []
-    for root, _, filenames in os.walk(src_dir):
-        if any(name in root for name in SKIP_DIR_NAMES):
-            continue
-        for filename in filenames:
-            if filename.endswith('.cs'):
-                files.append(os.path.normpath(os.path.join(root, filename)))
+    for path in result.stdout.splitlines():
+        full_path = os.path.normpath(os.path.join(src_dir, path))
+        if not any(name in os.path.dirname(full_path) for name in SKIP_DIR_NAMES):
+            files.append(full_path)
     return sorted(files)
 
 

@@ -22,9 +22,11 @@ $ARGUMENTS
 ## 🟢 PHASE 1: Context & Design Discovery
 **Execution role**: `frontend-specialist`
 **Mission**: Chốt bối cảnh trước khi vẽ UI.
-- Xác định user flow, business constraints, và responsive priorities.
+- Chốt brief theo bảy điểm nhiệm vụ trong `decision-trees.md` cho màn mới hoặc redesign; Explore là phương pháp nghiên cứu, Operate là mục tiêu sử dụng.
+- Đọc UI hiện tại như bằng chứng/baseline khi redesign, không coi khác biệt với màn cũ là lỗi mặc định.
 - Rà conventions/runtime của repo (`React + Vite + TanStack + Tailwind + Radix`).
-- Chốt visual direction và risk list (a11y/perf/maintainability).
+- Với redesign hoặc yêu cầu nâng cấp/tối ưu UX, nghiên cứu từng câu hỏi được ghi trong brief/spec yêu cầu; đọc `enterprise-ux-research.md` làm phương pháp và ghi nguồn trực tiếp, điều kiện, giới hạn, phản chứng trong câu trả lời/spec. Không ghi task nghiên cứu vào `.agent/` khi triển khai feature ứng dụng. Chỉ so sánh hai workflow khi quyết định còn mở; sửa UI cục bộ không cần ceremony nghiên cứu.
+- Chốt hướng và rủi ro liên quan (accessibility/performance/maintainability) theo tác vụ; không hỏi sở thích theo mẫu hoặc áp heuristic chưa xác nhận như chuẩn.
 
 ## 🟡 PHASE 2: Design Blueprint (UI Spec)
 **Execution role**: `frontend-specialist` + `integration role`
@@ -35,7 +37,7 @@ $ARGUMENTS
   2. Component map (shared vs app-local)
   3. State/data flow (query/mutation/form state)
   4. Accessibility & performance checkpoints
-- **Gate**: Yêu cầu user xác nhận blueprint trước khi sang implementation.
+- Chốt blueprint đủ để triển khai. Chỉ hỏi user xác nhận khi còn quyết định mở có hệ quả đáng kể đến workflow, nghiệp vụ trải nghiệm hoặc phạm vi; không đặt gate xác nhận vô điều kiện trước mọi implementation.
 
 ## 🔵 PHASE 3: Implementation (Frontend Build)
 **Execution role**: `frontend-specialist`

@@ -4,39 +4,38 @@ Dùng khi tạo mới hoặc mở rộng màn hình, trang chi tiết, form, h�
 
 ## 1. Kiến trúc E2E 2 Chặng
 
-1. **Chặng 1 - `UI Visual Gate` (chạy ngay sau khi code xong FE, độc lập Backend)**:
-   - Nếu API Backend trên môi trường dev đã sẵn sàng thì mở trang thật.
-   - Nếu Backend/DB chưa sẵn sàng hoặc thiếu dữ liệu biên, dùng `mockApiStates(page, handlers)` trong `../lib/ui-visual-audit.js` để giả lập trên bộ nhớ trình duyệt (tuyệt đối không sửa mã nguồn ứng dụng) đủ 4 trạng thái: `loading`, `empty`, `normal` và `stress` (tên rất dài, số tiền lớn, 15+ dòng chi tiết, thông báo lỗi).
-2. **Chặng 2 - `Business E2E` (chạy sau khi Backend và DB migration đã lên môi trường dev)**:
+1. **Chặng 1 - `UI Visual Gate` (chỉ chạy theo yêu cầu rõ của user)**:
+   - Ưu tiên dữ liệu dev hiện có phù hợp. Nếu thiếu, chỉ tạo seed có định danh trên môi trường dev/test đã xác định, trong quyền sở hữu của backend; không xóa dữ liệu tùy tiện, không dùng production, không tạo side effect ngoài phạm vi.
+   - Chọn `existing`, `seeded`, `mock` hoặc `mixed` theo bài toán. Chỉ dùng mock khi cần, không sửa mã nguồn ứng dụng hay Vite để kiểm định.
+   - Dùng CLI cố định `.agent/skills/playwright-skill/run-ui-gate.cjs` để tạo bằng chứng; không viết script tạm. Ghi rõ `UI_GATE`, `UI_PLAN`, `UI_EVIDENCE`, `UI_REVIEW` trong bàn giao. Trạng thái `NOT_RUN`, `BLOCKED` hoặc `FAIL` được báo trung thực, không tự chạy lại để ép đạt.
+2. **Chặng 2 - `Business E2E` (chạy sau khi Backend và DB migration đã lên môi trường dev, khi user yêu cầu riêng)**:
    - Tập trung kiểm tra luồng nghiệp vụ đầu cuối, công thức tính toán, phân quyền và chặn sửa sau phát hành.
 
 ## 2. Hai Lớp Kiểm Định Bắt Buộc Ở Chặng 1
 
-Chạy trên tối thiểu 2 kích thước khung nhìn máy tính (`1440x900` và `1280x800`), gồm danh sách, khung xem nhanh, dialog/sheet và trang chi tiết.
+Kế hoạch kiểm định khai báo viewport và route phù hợp với phạm vi UI; không mở rộng kiểm thử ngoài yêu cầu user.
+`source_paths` phải bao phủ toàn bộ `frontend/<app>/src` và `frontend/shared`, cùng public assets, package/index/Vite metadata và lockfile đang tồn tại; không chỉ chọn tệp vừa sửa.
 
-### Lớp 1 - Quét hình học & văn bản DOM tự động (`auditUiSurface`)
+### Lớp 1 - Điều kiện quan sát
 
-Gọi `auditUiSurface(page)` hoặc `captureSideBySideEvidence(page, ...)` từ `../lib/ui-visual-audit.js`:
+CLI lưu `confirmed_errors`, `review_signals` và `unmet_preconditions` riêng biệt. Lỗi đã xác nhận hoặc runtime failure làm bằng chứng không đạt; điều kiện chưa thỏa chặn kết luận; tín hiệu cần đánh giá được reviewer kết luận độc lập. Không tự động coi mọi heuristic hình học, cấu trúc bảng hay khác biệt với màn mẫu là lỗi.
 
-- Bắt buộc `pass === true` (`brokenCount === 0` và `systemDriftCount === 0`):
-  - Không lộ chuỗi UUID/GUID thô, `undefined`, `NaN`, `[object Object]` hay khóa dịch i18n thô lên màn hình.
-  - Không tràn ngang toàn trang (`scrollWidth > innerWidth`) và không tràn dialog/sheet vượt khung nhìn.
-  - Không có 2 vùng cuộn dọc lồng nhau gây kẹt thao tác.
-  - Không nhồi bảng rộng (`>= 9` cột) vào khung chia đôi thấp (`< 420px`) gây tràn ngang lớn.
-  - Không dùng thẻ `<select>` hoặc `<table>` HTML thô ngoài component chuẩn của hệ thống.
+### Lớp 2 - Đánh giá ảnh
 
-### Lớp 2 - Đọc & Chấm Điểm Ảnh Chụp Đặt Cạnh Màn Mẫu (`Side-by-Side Screenshot Critique`)
-
-Ảnh chụp không dùng để minh họa suông. Agent kiểm định bắt buộc mở đọc trực tiếp các tệp ảnh `.png` vừa chụp (`exemplar-*.png` và `target-*.png`) và đối chiếu theo `../../frontend-development/references/ui-review-taxonomy.md` trên 5 tiêu chí:
-
-1. **Cấu trúc khung & thanh công cụ**: đồng nhất tab, bộ lọc bước duyệt/trạng thái trên `TableToolbar` với màn mẫu anh em; không trộn thao tác chọn bộ lọc với tự bật modal tạo mới.
-2. **Mật độ hiển thị**: khung chia đôi dưới hoặc dialog phải thoáng, không nhồi nhiều `Card` kèm bảng quá rộng.
-3. **Định dạng bảng & số liệu**: cột mã dùng `ColumnCode`, tên + mã dùng `DoubleLineCell`, cột số/tiền gắn `tabular-nums` căn phải.
-4. **Hành động & lớp nổi**: trang chi tiết gom nút vào `ActionStack`; hộp thoại/bảng lịch sử mở đúng `Sheet`/`Dialog` nằm gọn trong khung nhìn.
-5. **Giá trị trống**: hiển thị `-` đồng nhất, không để ô trống hoặc lộ mã kỹ thuật.
-
-Hễ còn lỗi hạng **Hỏng** hoặc **Lệch hệ** trên báo cáo DOM hoặc ảnh chụp thì trả về sửa ngay, cấm bàn giao sớm.
+Mở trực tiếp từng ảnh tại `captures[].image`, đối chiếu digest trong capture/review và dùng `ui-review-taxonomy.md`. Dùng màn mẫu khi phù hợp; màn mẫu là baseline tham khảo, không phủ quyết một redesign đã được chốt. Ghi nhận lỗi hoặc tín hiệu bằng CLI review; category là kết luận độc lập, không bị khóa theo gợi ý collector.
 
 ## 3. Lưu ý Cho Verifier
 
-- Giữ nguyên cấu hình `allowed_paths: []` trong nhiệm vụ kiểm định; ghi script kiểm tra tạm vào `/tmp/playwright-ui-gate-<slug>.js` qua shell và chạy từ `.agent/skills/playwright-skill` (`node run.js /tmp/playwright-ui-gate-<slug>.js`), xóa script tạm sau khi xong.
+- Mở và đọc trực tiếp từng ảnh `.png`, đánh giá độc lập theo taxonomy và gắn kết luận với digest ảnh cùng danh tính người triển khai; tên reviewer là thông tin quy trình, không phải ranh giới bảo mật.
+- Dùng CLI chuẩn để ghi nhận review, chỉ sau khi user cho phép tạo artifact. Main xác thực `UI_GATE: PASS` bằng plan, evidence, review và ảnh gốc.
+- Ví dụ từ repo root, với file plan đã được user yêu cầu:
+- Lặp `--image <digest>` cho mọi ảnh trong capture; nếu có review signal, truyền đúng một `--signal <code=category:assessment>` cho từng code.
+
+```sh
+node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan .agent/reports/ui-evidence/orders/plan.json --out .agent/reports/ui-evidence/orders
+node .agent/skills/playwright-skill/run-ui-gate.cjs review --evidence .agent/reports/ui-evidence/orders/evidence.json --output .agent/reports/ui-evidence/orders/review.json --reviewer independent-reviewer --decision PASS --image <image-sha256>
+node .agent/scripts/validate-ui-evidence.mjs "$PWD" .agent/reports/ui-evidence/orders/plan.json .agent/reports/ui-evidence/orders/evidence.json .agent/reports/ui-evidence/orders/review.json
+```
+
+- Bàn giao bằng plaintext, không đặt protocol trong code fence: `UI_GATE: PASS`, `UI_PLAN: <path>`, `UI_EVIDENCE: <path>`, `UI_REVIEW: <path>`. Có thể bàn giao `NOT_RUN`, `BLOCKED` hoặc `FAIL` thay cho PASS.
+- Kết quả chỉ đánh giá giao diện quan sát trên dev local. Source snapshot local không chứng thực bundle đang phục vụ hoặc mọi luồng E2E.

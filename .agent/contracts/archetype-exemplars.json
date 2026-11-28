@@ -4,6 +4,15 @@
   "archetypes": {
     "crud-list": {
       "title": "Màn danh sách CRUD & chứng từ chuẩn",
+      "exemplar_route": {
+        "app": "bizdoc",
+        "route": "/team-loan/",
+        "source": [
+          "frontend/bizdoc/src/routes/_app/team-loan/index.tsx",
+          "frontend/bizdoc/src/routes/_app.tsx"
+        ],
+        "auth_context": "Cần phiên BizDoc đã đăng nhập; app shell kiểm tra OIDC/token và nhân viên được chọn. Route không khai báo beforeLoad riêng; quyền thao tác dòng được xác định trong màn."
+      },
       "backend_exemplars": [
         "backend/src/Services/ServiceDesk/ServiceDesk.API/Controllers/Production/TeamLoansController.cs",
         "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/Production/TeamLoanService.cs"
@@ -24,7 +33,7 @@
       "invariants": [
         "Tuân thủ phân lớp API -> Services -> Repositories -> Data và trả về Result<T> từ Service.",
         "Tận dụng BaseService hooks (BeforeApplyAutoFilterCoreAsync, ValidateAsync, GetUpdateIncludeString) thay vì thay thế toàn bộ CRUD orchestration.",
-        "Màn danh sách dùng MasterDetailLayout + TableToolbar + CustomTable + ColumnCode/DoubleLineCell + useAuditColumns."
+        "Khi tác vụ cần hiển thị danh sách và chi tiết đồng thời, dùng MasterDetailLayout + TableToolbar + CustomTable + ColumnCode/DoubleLineCell + useAuditColumns."
       ],
       "acceptance_template": {
         "positive": [
@@ -39,6 +48,16 @@
     },
     "document-child-sync-form": {
       "title": "Form chứng từ có bảng con & snapshot liên service",
+      "exemplar_route": {
+        "app": "bizdoc",
+        "route": "/labor-order/",
+        "source": [
+          "frontend/bizdoc/src/routes/_app/labor-order/index.tsx",
+          "frontend/bizdoc/src/routes/_app/labor-order/_components/labor-order-form.tsx",
+          "frontend/bizdoc/src/routes/_app.tsx"
+        ],
+        "auth_context": "Cần phiên BizDoc đã đăng nhập; app shell kiểm tra OIDC/token và nhân viên được chọn. Route không khai báo beforeLoad riêng; quyền thao tác phụ thuộc quyền của người dùng."
+      },
       "backend_exemplars": [
         "backend/src/BuildingBlocks/Contracts/Domain/Aggregates/AggregateShape.cs",
         "backend/src/BuildingBlocks/Infrastructure/Snapshots/AggregateSnapshotService.cs",
@@ -82,6 +101,15 @@
     },
     "payroll-period-report": {
       "title": "Báo cáo tổng hợp & chi tiết theo kỳ lương",
+      "exemplar_route": {
+        "app": "bizdoc",
+        "route": "/production-management/labor-order-payroll-report/",
+        "source": [
+          "frontend/bizdoc/src/routes/_app/production-management/labor-order-payroll-report/index.tsx",
+          "frontend/bizdoc/src/routes/_app.tsx"
+        ],
+        "auth_context": "Cần phiên BizDoc đã đăng nhập; app shell kiểm tra OIDC/token và nhân viên được chọn. beforeLoad của route yêu cầu quyền View cho LaborOrderPayrollReport."
+      },
       "backend_exemplars": [
         "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/Production/PayrollReportQueryHelper.cs",
         "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/Production/LaborOrderPayrollReportService.cs",
@@ -125,6 +153,15 @@
     },
     "hr-confirm": {
       "title": "Luồng nhân sự xác nhận (HR Confirm)",
+      "exemplar_route": {
+        "app": "hrm",
+        "route": "/hr-confirm/labor-order/",
+        "source": [
+          "frontend/hrm/src/routes/_app/hr-confirm/labor-order/index.tsx",
+          "frontend/hrm/src/routes/_app.tsx"
+        ],
+        "auth_context": "Cần phiên HRM đã đăng nhập; app shell kiểm tra OIDC/token, nhân viên được chọn và tài nguyên/quyền. Route danh sách không khai báo beforeLoad riêng."
+      },
       "backend_exemplars": [
         "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/Production/HrConfirmSnapshotPolicies.cs",
         "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/Production/LaborOrderService.cs"

@@ -1,23 +1,26 @@
 # UI Review Taxonomy (Cogain)
 
-Tài liệu này quy định 3 mức phân hạng lỗi khi review giao diện trong `frontend/**`, bám sát hệ token tại `frontend/erp/src/index.css`, các primitive trong `frontend/shared/ui/` và thành phần bảng `CustomTable`.
+Tài liệu này quy định 3 mức phân hạng lỗi khi review giao diện trong `frontend/**`, đối chiếu theme của app đích (`frontend/<app>/src/index.css`), primitive dùng chung trong `frontend/shared/ui/` và thành phần bảng `CustomTable`.
 Mọi nhận định review phải dựa trên bằng chứng đọc code, lệnh grep kèm `file:line`, hoặc kết quả `auditUiSurface` + ảnh chụp trình duyệt thật khi được phép kiểm thử trình duyệt; không suy diễn từ ảnh chụp giả định hay kết quả chưa chạy (`AI_RULES.md` §2).
 
 ## 1. Bảng phân hạng 3 mức
 
 | Hạng | Căn cứ xác định | Ví dụ thực tế trong Cogain | Hành động mặc định |
 | --- | --- | --- | --- |
-| **Hỏng** | Vỡ bố cục, sai hành vi hoặc kẹt thao tác khiến người dùng không thể hoàn thành nghiệp vụ | Tràn/cuộn ngang cả trang do thiếu `min-w-0`; portal không gọi `getPortalContainer()` làm dropdown/modal lệch khỏi `#app-scale`; lộ chuỗi UUID/GUID kỹ thuật, `undefined`/`NaN` hoặc khóa i18n thô lên giao diện; trộn chọn bộ lọc trên toolbar với tự bật hộp thoại tạo mới; nhồi bảng rộng (`>= 9` cột / `tableMinWidth >= 1200`) kèm nhiều `Card` vào nửa dưới khung chia đôi hẹp hoặc dialog gây cuộn lồng nhau; chữ bị cắt mất nghĩa dữ liệu định danh quan trọng; vùng bấm quá nhỏ (< 24px); `QueryStateGate` kiểm tra `isLoading` trước `selected` gây treo loading; khai báo component con trong thân render gây mất focus hoặc treo tab | Bắt buộc sửa trước khi bàn giao |
-| **Lệch hệ** | Dùng sai token, sai primitive hoặc phá vỡ khuôn mẫu dùng chung của Cogain | Tự dựng `<table>`, `<select>`, `<input type="number">` hoặc backdrop `position: fixed` thay cho `CustomTable` và `@shared/ui`; màn hình mới lệch cấu trúc tab/bộ lọc `TableToolbar` so với màn anh em cùng họ nghiệp vụ trong cùng app; viết cứng mã hex hoặc màu Tailwind mặc định thay token `--primary`, `--destructive`, `--border`, `--muted-foreground`; sai chiều cao `h-9`/`h-8` hoặc bo góc `rounded-md`; tự dựng cột `actions` thay prop `rowActions` hoặc bỏ `ActionStack` ở trang chi tiết; tự viết ô 2 dòng thay `DoubleLineCell`/`ColumnCode` hoặc thiếu `tabular-nums` căn phải trên cột tiền/số lượng; import barrel `@shared/components` hoặc `import * as LucideIcons` | Đề xuất sửa theo chuẩn repo tại `file:line` đối chiếu |
+| **Hỏng** | Vỡ bố cục, sai hành vi hoặc kẹt thao tác khiến người dùng không thể hoàn thành nghiệp vụ | Tràn/cuộn ngang cả trang do thiếu `min-w-0`; portal không gọi `getPortalContainer()` làm dropdown/modal lệch khỏi `#app-scale`; lộ chuỗi UUID/GUID kỹ thuật, `undefined`/`NaN` hoặc khóa i18n thô lên giao diện; trộn chọn bộ lọc trên toolbar với tự bật hộp thoại tạo mới; bảng rộng gây cuộn lồng nhau trong khung hẹp; chữ bị cắt mất nghĩa dữ liệu định danh quan trọng; mục tiêu chạm thực tế không đáp ứng WCAG 2.2 SC 2.5.8 khi tiêu chí/ngoại lệ áp dụng đã được xác minh; `QueryStateGate` kiểm tra `isLoading` trước `selected` gây treo loading; khai báo component con trong thân render gây mất focus hoặc treo tab | Bắt buộc sửa trước khi bàn giao |
+| **Lệch hệ** | Dùng sai token, sai primitive hoặc phá vỡ khuôn mẫu dùng chung của Cogain trong khi không đáp ứng tác vụ/ngoại lệ đã duyệt | Tự dựng `<table>`, `<select>`, `<input type="number">` hoặc backdrop `position: fixed` thay cho `CustomTable` và `@shared/ui` khi primitive phù hợp; màn hình mới lệch cấu trúc tab/bộ lọc `TableToolbar` so với màn anh em cùng họ nghiệp vụ trong cùng app mà không có lý do tác vụ; viết cứng mã hex hoặc màu Tailwind mặc định thay token `--primary`, `--destructive`, `--border`, `--muted-foreground`; sai chiều cao `h-9`/`h-8` hoặc bo góc `rounded-md`; tự dựng cột `actions` thay prop `rowActions` hoặc bỏ `ActionStack` ở trang chi tiết; tự viết ô 2 dòng thay `DoubleLineCell`/`ColumnCode` hoặc thiếu `tabular-nums` căn phải trên cột tiền/số lượng; import barrel `@shared/components` hoặc `import * as LucideIcons` | Đề xuất sửa theo chuẩn repo tại `file:line` đối chiếu |
 | **Gu** | Đúng token và component chuẩn, chỉ khác lựa chọn trình bày hoặc mật độ | Đổi thứ bậc variant giữa hai nút hợp lệ (`default` vs `outline`), điều chỉnh độ rộng cột mặc định hoặc `defaultColumnVisibility`, tinh chỉnh khoảng cách nhóm trường trong cùng quy chuẩn | Chỉ nêu gợi ý ngắn, ghi rõ là gu và không ép sửa |
 
 ## 2. Chuẩn Cogain không được báo nhầm là lỗi
 
 Reviewer phải loại trừ các điểm thiết kế chủ đích của Cogain dưới đây để tránh báo lỗi sai:
 
+- Khác biệt giữa màn cũ và mới, tỷ lệ heuristic hoặc ngưỡng chưa được kiểm chứng không tự thân là lỗi **Hỏng**. Đánh giá trên tác vụ, source, kích thước render và điều kiện áp dụng; nếu chỉ là hướng dẫn thẩm mỹ thì xếp **Gu**.
+- Không kết luận vùng bấm vi phạm chỉ vì số đo source nhỏ hơn 24px: WCAG 2.2 SC 2.5.8 có điều kiện và ngoại lệ. Kiểm kích thước mục tiêu thực tế, khoảng cách/ngoại lệ và tiêu chí áp dụng trước khi phân hạng.
+
 - Vòng focus bàn phím `focus-visible:ring-[3px]` trên các primitive `@shared/ui` là chuẩn truy cập mặc định của Cogain, không yêu cầu gỡ bỏ.
 - `Button` mặc định dùng `variant="default"`, nút `variant="destructive"` dùng nền đặc, giữ `transition-all` và `whitespace-nowrap`.
-- `Card` giữ `shadow-sm` và dùng token `--card` / `--background` của `frontend/erp/src/index.css`.
+- `Card` giữ `shadow-sm` và dùng token `--card` / `--background` do theme app đích cung cấp.
 - Chiều mũi tên sắp xếp trên header bảng giữ theo cài đặt hiện tại của `frontend/shared/components/custom-table.tsx`.
 - Quy ước placeholder bắt đầu bằng `Nhập...` và ký hiệu `-` cho ô dữ liệu trống được giữ thống nhất.
 - `DialogContent` và `SheetContent` có form nhập liệu chặn đóng khi bấm ra ngoài (`onPointerDownOutside={(e) => e.preventDefault()}`) là chủ đích bảo vệ dữ liệu đang nhập.
@@ -25,13 +28,13 @@ Reviewer phải loại trừ các điểm thiết kế chủ đích của Cogain
 
 ## 3. Tiêu chí kiểm tra nhanh cho từng loại màn hình
 
-- **Màn danh sách CRUD**: dùng `MasterDetailLayout` + `TableToolbar` + `CustomTable`; cột mã dùng `ColumnCode`, cột tên + mã dùng `DoubleLineCell`, thao tác dòng dùng `rowActions`, `SearchSchema` dùng `.optional()` thay `.catch('')`.
+- **Màn danh sách CRUD**: dùng `TableToolbar` + `CustomTable`; chỉ dùng `MasterDetailLayout` khi tác vụ cần giữ danh sách và chi tiết cùng ngữ cảnh. Cột mã dùng `ColumnCode`, cột tên + mã dùng `DoubleLineCell`, thao tác dòng dùng `rowActions`, `SearchSchema` dùng `.optional()` thay `.catch('')`.
 - **Form chứng từ và modal**: dùng `Dialog` / `Sheet` chuẩn, `FormField` + `FormMessage`, `NumericInput` cho số, `LazyCombobox` có `selectedOption` khi edit, và schema Zod dùng `z.guid()` cho ID .NET.
 - **Màn báo cáo kỳ lương**: dùng `ReportLayout`, `ReportPanel`, `ReportSummaryTable`, `ReportDetailTable`, `PayrollPeriodInput` và định dạng qua `@shared/lib`, không import chéo `_components`/`-components` của route khác.
 
 ## 4. Quy trình rà soát bằng code và grep
 
-Khi phân tích **Lệch hệ**, luôn chỉ ra đường dẫn file chuẩn đang áp dụng đúng trong `frontend/shared/` hoặc `frontend/erp/src/index.css` làm đối chứng.
+Khi phân tích **Lệch hệ**, luôn chỉ ra component chuẩn trong `frontend/shared/` hoặc theme của app đích `frontend/<app>/src/index.css` làm đối chứng.
 Chạy các lệnh grep chỉ đọc để phát hiện nhanh các điểm lệch hệ trước khi đọc sâu từng file:
 
 ```bash

@@ -59,8 +59,9 @@ Audit `backend/src/**` diff against the 4 gaming routes in `.agent/rules/test-en
 
 ### 6. Two-Stage Browser UI & E2E Gate (when browser check is authorized)
 
-- **Stage 1 (`UI Visual Gate`)**: Run `.agent/skills/playwright-skill/lib/ui-visual-audit.js` (`auditUiSurface` + `captureSideBySideEvidence`, using `mockApiStates` if BE/DB is not yet live; keep `allowed_paths: []` and write ephemeral script to `/tmp/playwright-*.js`) at `1440x900` & `1280x800`, then `Read` exemplar and target `.png` screenshots to grade against `ui-review-taxonomy.md`. Fail on any **Hỏng** or **Lệch hệ**.
-- **Stage 2 (`Business E2E`)**: Verify real end-to-end business flows after BE + DB migration are live.
+- Follow `.agent/skills/playwright-skill/sub-skills/ui-visual-gate.md` and its fixed CLI only when browser use is authorized; do not create temporary scripts.
+- Read every `.png` and record an independent review tied to image digests and a reviewer other than the implementer. Main validates `PASS`; it means local visual assessment, not served-bundle proof or all E2E coverage.
+- `BLOCKED`, `NOT_RUN`, and `FAIL` are valid handoffs. Stage 2 requires separate authorization and ready dev backend/data.
 
 ## Report
 

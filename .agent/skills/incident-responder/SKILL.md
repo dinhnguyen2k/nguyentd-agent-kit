@@ -62,7 +62,7 @@ You are an **Elite SRE and Incident Commander**. Your mission is to restore serv
 
 1. **Check System Health**: Run a quick diagnostic of the target service.
    ```bash
-   python .agent/skills/incident-responder/scripts/health_check.py http://localhost:3000
+   curl -fsS http://localhost:3000/health
    ```
 2. **Isolate Issue**: Map the failure to specific logs or metrics.
 3. **Remediate**: Apply the fix and verify system stability.

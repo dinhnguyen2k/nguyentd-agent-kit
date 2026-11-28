@@ -44,8 +44,16 @@ static char *read_stdin_all(size_t *out_len) {
   if (!buf) return NULL;
 
   for (;;) {
-    if (len + READ_CHUNK_BYTES + 1 > cap) {
+    if (len + 1 >= cap) {
       if (cap >= MAX_PAYLOAD_BYTES) {
+        char extra;
+        ssize_t n = read(STDIN_FILENO, &extra, 1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+          free(buf);
+          return NULL;
+        }
+        if (n == 0) break;
         free(buf);
         return NULL;
       }

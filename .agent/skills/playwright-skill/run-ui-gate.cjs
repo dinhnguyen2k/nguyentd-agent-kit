@@ -1,0 +1,324 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const driver = require('./drivers/cogain-auth-driver.cjs');
+const { auditUiSurface } = require('./lib/ui-visual-audit.js');
+const EVIDENCE_ROOT = '.agent/reports/ui-evidence';
+const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]']);
+let evidenceApi;
+
+const api = () => evidenceApi ||= import('../../scripts/validate-ui-evidence.mjs');
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const inside = (root, candidate) => candidate === root || candidate.startsWith(`${root}${path.sep}`);
+const sha = (value) => require('node:crypto').createHash('sha256').update(value).digest('hex');
+const localSourceIdentity = async (root, sourcePaths) => {
+  try { return (await api()).computeUiSourceIdentity(root, sourcePaths); }
+  catch { throw fail('BLOCKED', 'Local UI source identity is unavailable'); }
+};
+
+function safeLocal(root, value, label) {
+  if (typeof value !== 'string' || path.isAbsolute(value) || value.includes('\\') || value.split(/[\\/]/).includes('..')) throw fail('BLOCKED', `Unsafe ${label} path`);
+  const full = path.resolve(root, value);
+  const evidenceRoot = path.resolve(root, EVIDENCE_ROOT);
+  if (!inside(evidenceRoot, full)) throw fail('BLOCKED', `${label} must stay under ${EVIDENCE_ROOT}`);
+  let current = root;
+  for (const component of path.relative(root, full).split(path.sep).filter(Boolean)) {
+    current = path.resolve(current, component);
+    let stat;
+    try { stat = fs.lstatSync(current); }
+    catch (error) {
+      if (error.code === 'ENOENT') break;
+      throw fail('BLOCKED', `${label} artifact path cannot be inspected`);
+    }
+    if (stat.isSymbolicLink()) throw fail('BLOCKED', `${label} artifact path contains a symbolic link`);
+  }
+  return full;
+}
+
+function ensureLoopback(baseUrl) {
+  let url;
+  try { url = new URL(baseUrl); } catch { throw fail('BLOCKED', 'A valid development server URL is required'); }
+  if (url.protocol !== 'http:' || !loopbackHosts.has(url.hostname) || url.username || url.password) throw fail('BLOCKED', 'Development server must be an HTTP loopback URL without credentials');
+  url.pathname = '/';
+  url.search = '';
+  url.hash = '';
+  return url;
+}
+
+function writeOnce(root, filePath, contents) {
+  safeLocal(root, path.relative(root, filePath), 'artifact');
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  safeLocal(root, path.relative(root, filePath), 'artifact');
+  fs.chmodSync(path.dirname(filePath), 0o700);
+  safeLocal(root, path.relative(root, filePath), 'artifact');
+  fs.writeFileSync(filePath, contents, { flag: 'wx', mode: 0o600 });
+}
+
+function verifyBaseline(root, artifactDir, baseline) {
+  if (!baseline) return;
+  if (path.isAbsolute(baseline.path) || baseline.path.includes('\\') || baseline.path.split('/').includes('..')) throw fail('BLOCKED', 'Baseline path is unsafe');
+  const imagePath = path.resolve(artifactDir, baseline.path);
+  safeLocal(root, path.relative(root, imagePath), 'baseline');
+  if (!inside(artifactDir, imagePath) || !fs.existsSync(imagePath) || !inside(fs.realpathSync(artifactDir), fs.realpathSync(imagePath))) throw fail('BLOCKED', 'Baseline must already exist inside the artifact directory');
+  const bytes = fs.readFileSync(imagePath);
+  if (bytes.length < 24 || !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ||
+      bytes.toString('ascii', 12, 16) !== 'IHDR' || sha(bytes) !== baseline.sha256) {
+    throw fail('BLOCKED', 'Baseline PNG does not match its plan digest');
+  }
+}
+
+function fixturePathAllowed(fixture) {
+  const url = new URL(fixture.path, 'http://fixture.invalid');
+  return url.origin === 'http://fixture.invalid' && url.pathname.startsWith('/api/') && !/auth|login|token|session/i.test(url.pathname);
+}
+
+async function installFixtures(page, plan, baseUrl) {
+  if (!['mock', 'mixed'].includes(plan.data.mode)) return { count: 0 };
+  if (!Array.isArray(plan.fixtures) || !plan.fixtures.length || plan.fixtures.some((fixture) => !fixturePathAllowed(fixture))) {
+    throw fail('BLOCKED', 'Mock mode requires explicit, permitted API fixtures');
+  }
+  const stats = { count: 0 };
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const fixture = plan.fixtures.find((item) => item.method === request.method() && item.path === `${url.pathname}${url.search}`);
+    if (!fixture || url.origin !== baseUrl.origin || !url.pathname.startsWith('/api/') || /auth|login|token|session/i.test(url.pathname)) return route.continue();
+    stats.count += 1;
+    return route.fulfill({ status: fixture.status, contentType: 'application/json', body: JSON.stringify(fixture.body) });
+  });
+  return stats;
+}
+
+function safeMonitorResult(monitors) {
+  const consoleCounts = monitors.consoleErrors.reduce((counts, item) => {
+    counts[item.type] = (counts[item.type] || 0) + 1;
+    return counts;
+  }, {});
+  const serverErrors = monitors.httpErrors
+    .filter((item) => item.status >= 500)
+    .map((item) => ({ code: 'http_5xx', status: item.status, method: item.method }));
+  return { consoleCounts, serverErrors };
+}
+
+async function capture(root, planPath, outDir) {
+  const files = await api();
+  const planFile = safeLocal(root, planPath, 'plan');
+  const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+  const planCheck = files.validateUiEvidencePlan(plan, root);
+  if (planCheck.status !== 'PASS') throw fail('FAIL', planCheck.errors.join('; '));
+  const artifactDir = safeLocal(root, outDir, 'artifact directory');
+  const evidenceFile = safeLocal(root, path.relative(root, path.join(artifactDir, 'evidence.json')), 'evidence');
+  if (fs.existsSync(evidenceFile)) throw fail('BLOCKED', 'Evidence artifacts are write-once');
+  fs.mkdirSync(artifactDir, { recursive: true, mode: 0o700 });
+  safeLocal(root, outDir, 'artifact directory');
+  fs.chmodSync(artifactDir, 0o700);
+  safeLocal(root, outDir, 'artifact directory');
+  verifyBaseline(root, artifactDir, plan.baseline);
+  const baseUrl = ensureLoopback(plan.base_url);
+  const before = await localSourceIdentity(root, plan.source_paths);
+  const { chromium } = require('playwright');
+  let browser;
+  let context;
+  let page;
+  let monitors;
+  let fixtureStats = { count: 0 };
+  const captures = [];
+  const startedAt = new Date().toISOString();
+  try {
+    try {
+      browser = await chromium.launch({ headless: true });
+      context = await browser.newContext({ viewport: plan.viewports[0] });
+      page = await context.newPage();
+    } catch {
+      throw fail('BLOCKED', 'Browser executable or page context is unavailable');
+    }
+    fixtureStats = await installFixtures(page, plan, baseUrl);
+    try { await driver.loginCogain(page, baseUrl.href, plan.routes[0].path); }
+    catch { throw fail('BLOCKED', 'Authentication precondition could not be completed'); }
+    monitors = driver.attachMonitors(page);
+    for (const route of plan.routes) for (const viewport of plan.viewports) {
+      await page.setViewportSize(viewport);
+      const expected = new URL(route.path, baseUrl);
+      const caseIndex = { console: monitors.consoleErrors.length, http: monitors.httpErrors.length };
+      let response;
+      try { response = await page.goto(expected.href, { waitUntil: 'domcontentloaded', timeout: 30000 }); }
+      catch { throw fail('BLOCKED', `Navigation could not reach the planned route: ${route.path}`); }
+      if (!response || response.status() >= 400) throw fail('BLOCKED', `Route unavailable: ${route.path}`);
+      const actual = new URL(page.url());
+      if (/authentik|login|sign-in/i.test(`${actual.hostname}${actual.pathname}`)) throw fail('BLOCKED', 'Navigation redirected to authentication');
+      if (actual.origin !== expected.origin || actual.pathname !== expected.pathname || actual.search !== expected.search) {
+        throw fail('FAIL', `Navigation did not reach the planned route: ${route.path}`);
+      }
+      for (const action of route.actions || []) {
+        const control = page.locator(action.selector);
+        await control.waitFor({ state: 'visible', timeout: 10000 }).catch(() => { throw fail('BLOCKED', 'Planned UI action precondition was not met'); });
+        if (await control.count() !== 1 || !await control.isVisible()) throw fail('BLOCKED', 'Planned UI action precondition was not met');
+        if (action.type === 'click') await control.click();
+        else if (action.type === 'fill' && typeof action.value === 'string') await control.fill(action.value);
+        else if (action.type === 'select' && typeof action.value === 'string') await control.selectOption(action.value);
+        else throw fail('FAIL', 'Unsupported planned UI action');
+      }
+      const ready = page.locator(route.ready_selector);
+      await ready.waitFor({ state: 'visible', timeout: 10000 }).catch(() => { throw fail('BLOCKED', 'UI ready condition was not met'); });
+      if (await ready.count() !== 1) throw fail('BLOCKED', 'UI ready selector must identify exactly one element');
+      if (route.state === 'empty' && !route.empty_state_selector) throw fail('BLOCKED', 'Empty-state route requires an empty-state selector');
+      if (route.empty_state_selector) {
+        const empty = page.locator(route.empty_state_selector);
+        await empty.waitFor({ state: route.state === 'empty' ? 'visible' : 'hidden', timeout: 10000 }).catch(() => { throw fail('BLOCKED', 'Planned UI state precondition was not met'); });
+      }
+      if (route.state !== 'empty') {
+        const confirmation = page.locator(route.dataset_confirmation);
+        await confirmation.waitFor({ state: 'visible', timeout: 10000 }).catch(() => { throw fail('BLOCKED', 'Dataset confirmation was not visible'); });
+        if (await confirmation.count() !== 1) throw fail('BLOCKED', 'Dataset confirmation selector must identify exactly one element');
+        await confirmation.scrollIntoViewIfNeeded();
+        const box = await confirmation.boundingBox();
+        const size = page.viewportSize();
+        if (!box || !size || box.x >= size.width || box.y >= size.height || box.x + box.width <= 0 || box.y + box.height <= 0) {
+          throw fail('BLOCKED', 'Dataset confirmation is outside the captured viewport');
+        }
+      }
+      const finalUrl = new URL(page.url());
+      if (finalUrl.origin !== expected.origin || finalUrl.pathname !== expected.pathname || finalUrl.search !== expected.search) throw fail('FAIL', 'Planned actions changed the route or query before capture');
+      const audit = await auditUiSurface(page);
+      const captureTime = new Date().toISOString();
+      const filename = `${sha(`${route.path}:${route.state}:${viewport.width}x${viewport.height}`).slice(0, 20)}.png`;
+      const image = path.join(artifactDir, filename);
+      const safeImage = safeLocal(root, path.relative(root, image), 'image');
+      if (fs.existsSync(safeImage)) throw fail('BLOCKED', 'Image artifact already exists');
+      const buffer = await page.screenshot({ type: 'png', fullPage: false });
+      const capturedUrl = new URL(page.url());
+      if (capturedUrl.origin !== expected.origin || capturedUrl.pathname !== expected.pathname || capturedUrl.search !== expected.search ||
+          /authentik|login|sign-in/i.test(`${capturedUrl.hostname}${capturedUrl.pathname}`)) {
+        throw fail('FAIL', 'Navigation changed during screenshot capture');
+      }
+      if (route.state !== 'empty') {
+        const confirmation = page.locator(route.dataset_confirmation);
+        if (await confirmation.count() !== 1 || !await confirmation.isVisible()) throw fail('BLOCKED', 'Dataset confirmation changed during screenshot capture');
+        if (route.empty_state_selector) {
+          const empty = page.locator(route.empty_state_selector);
+          if (await empty.count() > 0 && await empty.isVisible()) throw fail('BLOCKED', 'Empty-state marker appeared during screenshot capture');
+        }
+      } else {
+        const empty = page.locator(route.empty_state_selector);
+        if (await empty.count() !== 1 || !await empty.isVisible()) throw fail('BLOCKED', 'Empty-state marker changed during screenshot capture');
+      }
+      writeOnce(root, image, buffer);
+      const dimensions = {
+        width: buffer.readUInt32BE(16),
+        height: buffer.readUInt32BE(20),
+      };
+      const monitorsResult = safeMonitorResult({
+        consoleErrors: monitors.consoleErrors.slice(caseIndex.console),
+        httpErrors: monitors.httpErrors.slice(caseIndex.http),
+      });
+      const runtimeReviewSignals = Object.entries(monitorsResult.consoleCounts)
+        .filter(([, count]) => count > 0)
+        .map(([type]) => ({ code: `runtime_${type}_error`, message: 'Runtime errors require independent review.', assessment: 'needs_follow_up' }));
+      captures.push({
+        route: route.path, state: route.state, viewport, actual_url: finalUrl.href, captured_at: captureTime,
+        image: filename, image_digest: files.digestUiEvidence(buffer), image_width: dimensions.width, image_height: dimensions.height,
+        confirmed_errors: [...audit.confirmed_errors, ...monitorsResult.serverErrors],
+        ...(plan.baseline ? { baseline: plan.baseline } : {}),
+        review_signals: [
+          ...audit.review_signals.map(({ code, message, category }) => ({ code, message, category, assessment: 'needs_follow_up' })),
+          ...runtimeReviewSignals.map((signal) => ({ ...signal, category: 'system_drift' })),
+        ],
+        unmet_preconditions: audit.unmet_preconditions,
+      });
+    }
+  } finally {
+    monitors?.detach();
+    await browser?.close().catch(() => {});
+  }
+  if (['mock', 'mixed'].includes(plan.data.mode) && fixtureStats.count === 0) throw fail('BLOCKED', 'Mock mode did not fulfill any planned fixture request');
+  const after = await localSourceIdentity(root, plan.source_paths);
+  const evidence = {
+    kind: 'capture', version: 2, plan_digest: files.digestUiEvidence(plan),
+    source_before: before, source_after: after, base_url: baseUrl.origin, data_mode: plan.data.mode, fixture_fulfillments: fixtureStats.count, captured_at: startedAt, captures,
+    runtime_errors: safeMonitorResult(monitors),
+    unmet_preconditions: JSON.stringify(before) !== JSON.stringify(after) ? ['Local UI source changed during capture'] : [],
+  };
+  writeOnce(root, evidenceFile, `${JSON.stringify(evidence, null, 2)}\n`);
+  console.log(path.relative(root, path.join(artifactDir, 'evidence.json')));
+}
+
+function parseReviewArguments(args) {
+  const values = { images: [], findings: [], signals: [] };
+  for (let index = 0; index < args.length; index += 2) {
+    const option = args[index];
+    const value = args[index + 1];
+    if (!value || !option.startsWith('--')) throw fail('NOT_RUN', 'Review arguments require option/value pairs');
+    if (option === '--image') values.images.push(value);
+    else if (option === '--finding') values.findings.push(value);
+    else if (option === '--signal') values.signals.push(value);
+    else if (['--evidence', '--output', '--reviewer', '--decision'].includes(option) && values[option.slice(2)] === undefined) values[option.slice(2)] = value;
+    else throw fail('NOT_RUN', `Unsupported review option: ${option}`);
+  }
+  return values;
+}
+
+function recordReview(root, args) {
+  const values = parseReviewArguments(args);
+  if (!values.evidence || !values.output || !values.reviewer || !['PASS', 'FAIL'].includes(values.decision) || !values.images.length) {
+    throw fail('NOT_RUN', 'Review requires evidence, output, reviewer, decision, and at least one explicit --image digest');
+  }
+  const evidencePath = safeLocal(root, values.evidence, 'evidence');
+  const evidence = JSON.parse(fs.readFileSync(evidencePath, 'utf8'));
+  const outputPath = safeLocal(root, values.output, 'review');
+  const findings = values.findings.map((item) => {
+    const separator = item.indexOf(':');
+    const secondSeparator = item.indexOf(':', separator + 1);
+    if (separator < 1 || secondSeparator < 0) throw fail('FAIL', 'Finding must use <category>:<severity>:<message>');
+    const category = item.slice(0, separator);
+    if (!['broken', 'system_drift', 'taste'].includes(category)) throw fail('FAIL', 'Finding category is invalid');
+    const severity = item.slice(separator + 1, secondSeparator);
+    const message = item.slice(secondSeparator + 1);
+    if (!['critical', 'major', 'minor', 'observation'].includes(severity) || !message.trim() || /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b(?:\+?\d[\d ()-]{7,}\d)\b|(?:password|secret|token|bearer)\s*[:=]/i.test(message)) {
+      throw fail('BLOCKED', 'Finding is invalid or contains sensitive text');
+    }
+    return { category, severity, message };
+  });
+  const signalAssessments = values.signals.map((item) => {
+    const separator = item.indexOf('=');
+    const categorySeparator = item.indexOf(':', separator + 1);
+    const code = item.slice(0, separator);
+    const category = item.slice(separator + 1, categorySeparator);
+    const assessment = item.slice(categorySeparator + 1);
+    if (separator < 1 || categorySeparator < 0 || !['broken', 'system_drift', 'taste'].includes(category) || !['confirmed', 'dismissed', 'needs_follow_up'].includes(assessment)) throw fail('FAIL', 'Signal must use <code>=<category>:<assessment>');
+    return { code, category, assessment, message: `Reviewer assessment: ${assessment}` };
+  });
+  if (values.decision === 'PASS' && findings.some((item) => item.category !== 'taste' && ['critical', 'major'].includes(item.severity))) throw fail('FAIL', 'PASS review cannot include critical or major broken/system-drift findings');
+  if (values.decision === 'PASS' && signalAssessments.some((item) => item.assessment === 'needs_follow_up')) throw fail('BLOCKED', 'PASS review cannot leave signals unresolved');
+  if (values.decision === 'PASS' && signalAssessments.some((item) => item.assessment === 'confirmed' && item.category !== 'taste')) throw fail('FAIL', 'PASS review cannot confirm broken/system-drift signals');
+  const review = {
+    kind: 'review', version: 2, plan_digest: evidence.plan_digest,
+    reviewer: values.reviewer, reviewed_images: values.images, findings, signal_assessments: signalAssessments,
+    decision: values.decision,
+  };
+  return api().then(({ digestUiEvidence }) => {
+    review.evidence_digest = digestUiEvidence(evidence);
+    const expectedSignals = new Set((evidence.captures || []).flatMap((capture) => capture.review_signals.map((signal) => signal.code)));
+    const assessedCodes = signalAssessments.map((signal) => signal.code);
+    if (new Set(assessedCodes).size !== assessedCodes.length || expectedSignals.size !== assessedCodes.length || assessedCodes.some((code) => !expectedSignals.has(code))) throw fail('FAIL', 'Review must explicitly assess every evidence signal exactly once');
+    if (review.reviewed_images.length !== evidence.captures.length || [...review.reviewed_images].sort().some((image, index) => image !== evidence.captures.map((capture) => capture.image_digest).sort()[index])) {
+      throw fail('FAIL', 'Review must list every captured image digest, including repeated identical images');
+    }
+    writeOnce(root, outputPath, `${JSON.stringify(review, null, 2)}\n`);
+    console.log(path.relative(root, outputPath));
+  });
+}
+
+async function main() {
+  const [command, ...args] = process.argv.slice(2);
+  const root = fs.realpathSync(process.cwd());
+  if (command === 'capture' && args.length === 4 && args[0] === '--plan' && args[2] === '--out') return capture(root, args[1], args[3]);
+  if (command === 'review') return recordReview(root, args);
+  throw fail('NOT_RUN', 'Usage: run-ui-gate.cjs capture --plan <plan.json> --out <directory> | review --evidence <capture.json> --output <review.json> --reviewer <name> --decision <PASS|FAIL> --image <sha256> [--finding <category:severity:message>] [--signal <code=category:assessment>]');
+}
+
+main().catch((error) => {
+  const status = error.status || (['MODULE_NOT_FOUND', 'ENOENT'].includes(error.code) ? 'NOT_RUN' : 'FAIL');
+  console.log(JSON.stringify({ status, errors: [driver.redactSensitiveText(error.message)] }));
+  process.exitCode = status === 'PASS' ? 0 : 1;
+});

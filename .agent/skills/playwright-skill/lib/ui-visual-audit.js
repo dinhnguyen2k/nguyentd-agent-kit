@@ -34,6 +34,9 @@ async function auditUiSurface(page, options = {}) {
       };
 
       const findings = [];
+      const addSignal = (code, message, samples = [], category = 'taste') => findings.push({
+        code, severity: category === 'system_drift' ? 'system_drift' : 'review_signal', category, message, samples: samples.slice(0, 5),
+      });
       const rootEl = document.querySelector(rootSel) || document.body;
       const overlayEls = Array.from(
         document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"]'),
@@ -69,20 +72,16 @@ async function auditUiSurface(page, options = {}) {
       }
 
       if (uuidSamples.length > 0) {
-        findings.push({
-          code: 'raw_uuid_visible',
-          severity: 'broken',
-          message: 'Lộ chuỗi UUID/GUID thô trên giao diện người dùng.',
-          samples: uuidSamples,
-        });
+        addSignal('raw_uuid_visible', 'Có thể đang hiển thị định danh thô; cần người đánh giá xác nhận.', [{ count: uuidSamples.length }], 'system_drift');
       }
 
       if (tokenSamples.length > 0) {
         findings.push({
           code: 'raw_runtime_or_i18n_token',
-          severity: 'broken',
-          message: 'Lộ giá trị undefined/NaN/[object Object] hoặc khóa i18n chưa dịch.',
-          samples: tokenSamples,
+          severity: 'review_signal',
+          category: 'system_drift',
+          message: 'Có thể đang hiển thị giá trị runtime hoặc khóa dịch; cần người đánh giá xác nhận.',
+          samples: [{ count: tokenSamples.length }],
         });
       }
 
@@ -102,17 +101,16 @@ async function auditUiSurface(page, options = {}) {
       for (const overlay of overlayEls) {
         const rect = overlay.getBoundingClientRect();
         if (
-          rect.width > vw - 12 ||
-          rect.height > vh - 12 ||
-          rect.right > vw + 2 ||
-          rect.bottom > vh + 2 ||
-          rect.left < -2 ||
-          rect.top < -2
+          rect.right > vw ||
+          rect.bottom > vh ||
+          rect.left < 0 ||
+          rect.top < 0
         ) {
           overlayOverflow.push({
             element: describeEl(overlay),
             width: Math.round(rect.width),
             height: Math.round(rect.height),
+            bounds: { left: Math.round(rect.left), top: Math.round(rect.top), right: Math.round(rect.right), bottom: Math.round(rect.bottom) },
             viewport: { width: vw, height: vh },
           });
         }
@@ -158,12 +156,7 @@ async function auditUiSurface(page, options = {}) {
         }
       }
       if (nestedScrolls.length > 0) {
-        findings.push({
-          code: 'nested_vertical_scroll_trap',
-          severity: 'broken',
-          message: 'Phát hiện 2 vùng cuộn dọc lồng nhau gây kẹt thao tác.',
-          samples: nestedScrolls,
-        });
+        addSignal('nested_vertical_scroll_trap', 'Có vùng cuộn lồng nhau cần đánh giá khả năng gây kẹt thao tác.', nestedScrolls, 'system_drift');
       }
 
       const denseSplitSamples = [];
@@ -197,6 +190,7 @@ async function auditUiSurface(page, options = {}) {
         findings.push({
           code: 'dense_split_pane_overflow',
           severity: 'system_drift',
+          category: 'system_drift',
           message: 'Bảng quá nhiều cột (>= 9) bị nhồi vào khung thấp (< 420px) và tràn ngang lớn.',
           samples: denseSplitSamples.slice(0, 5),
         });
@@ -221,10 +215,42 @@ async function auditUiSurface(page, options = {}) {
         findings.push({
           code: 'raw_html_control',
           severity: 'system_drift',
-          message: 'Dùng thẻ <select> hoặc <table> HTML thô thay cho shared component chuẩn.',
-          samples: rawControls,
+          category: 'system_drift',
+          message: 'Có điều khiển HTML thô; cần đối chiếu với quy ước của màn hình.',
+          samples: rawControls.slice(0, 5),
         });
       }
+
+      const smallTargets = Array.from(document.querySelectorAll('button, a, input, select, textarea, [role="button"]'))
+        .filter((el) => isVisible(el) && (el.getBoundingClientRect().width < 24 || el.getBoundingClientRect().height < 24))
+        .slice(0, 5)
+        .map((el) => ({ element: describeEl(el), width: Math.round(el.getBoundingClientRect().width), height: Math.round(el.getBoundingClientRect().height) }));
+      if (smallTargets.length) addSignal('small_interaction_target', 'Có mục tiêu tương tác nhỏ hơn 24px; cần đánh giá ngữ cảnh và ngoại lệ.', smallTargets);
+
+      const possibleOcclusions = [];
+      for (const el of Array.from(document.querySelectorAll('button, a, input, select, textarea')).filter(isVisible).slice(0, 40)) {
+        const rect = el.getBoundingClientRect();
+        const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        if (top && top !== el && !el.contains(top)) possibleOcclusions.push({ element: describeEl(el), cover: describeEl(top) });
+        if (possibleOcclusions.length >= 5) break;
+      }
+      if (possibleOcclusions.length) addSignal('possible_interaction_occlusion', 'Có thể có lớp phủ lên mục tiêu tương tác; cần kiểm tra trực quan.', possibleOcclusions, 'system_drift');
+
+      const lowContrast = [];
+      const luminance = (rgb) => {
+        const channels = rgb.match(/[\d.]+/g)?.slice(0, 3).map((n) => Number(n) / 255) || [];
+        if (channels.length !== 3) return null;
+        const linear = channels.map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+      };
+      for (const el of Array.from(rootEl.querySelectorAll('p, span, label, button, a, h1, h2, h3')).filter(isVisible).slice(0, 40)) {
+        const style = window.getComputedStyle(el);
+        const fg = luminance(style.color);
+        const bg = luminance(style.backgroundColor);
+        if (fg !== null && bg !== null && Math.abs(fg - bg) < 0.12) lowContrast.push({ element: describeEl(el) });
+        if (lowContrast.length >= 5) break;
+      }
+      if (lowContrast.length) addSignal('possible_low_contrast', 'Một số nội dung có độ tương phản nghi thấp; phép đo DOM không đủ để kết luận.', lowContrast);
 
       return {
         viewport: { width: vw, height: vh },
@@ -234,12 +260,17 @@ async function auditUiSurface(page, options = {}) {
     { rootSelector, allowRawTable },
   );
 
-  const brokenCount = raw.findings.filter((f) => f.severity === 'broken').length;
-  const systemDriftCount = raw.findings.filter((f) => f.severity === 'system_drift').length;
+  const confirmedErrors = raw.findings.filter((f) => f.severity === 'broken');
+  const reviewSignals = raw.findings.filter((f) => f.severity !== 'broken');
+  const brokenCount = confirmedErrors.length;
+  const systemDriftCount = raw.findings.filter((finding) => finding.severity === 'system_drift').length;
   return {
-    pass: brokenCount === 0 && systemDriftCount === 0,
+    pass: brokenCount === 0,
     viewport: raw.viewport,
     findings: raw.findings,
+    confirmed_errors: confirmedErrors,
+    review_signals: reviewSignals,
+    unmet_preconditions: [],
     summary: {
       brokenCount,
       systemDriftCount,
@@ -290,7 +321,10 @@ async function mockApiStates(page, handlers = []) {
  *   outDir: string,
  *   viewports?: Array<{ width: number, height: number }>,
  *   beforeCapture?: (page: import('playwright').Page, ctx: { kind: 'exemplar' | 'target', viewport: { width: number, height: number } }) => Promise<void>,
- *   auditOptions?: { rootSelector?: string, allowRawTable?: boolean }
+ *   auditOptions?: { rootSelector?: string, allowRawTable?: boolean },
+ *   expectedRoute?: string,
+ *   precondition?: (page: import('playwright').Page, ctx: { kind: 'exemplar' | 'target', viewport: { width: number, height: number } }) => Promise<void>,
+ *   emptyStateSelector?: string
  * }} params
  */
 async function captureSideBySideEvidence(page, params) {
@@ -304,9 +338,17 @@ async function captureSideBySideEvidence(page, params) {
       { width: 1280, height: 800 },
     ],
     beforeCapture = null,
+    expectedRoute = null,
+    precondition = null,
+    emptyStateSelector = null,
     auditOptions = {},
   } = params;
 
+  if (!Array.isArray(viewports) || viewports.length === 0 || viewports.some((viewport) =>
+    !Number.isInteger(viewport?.width) || viewport.width < 320 ||
+    !Number.isInteger(viewport?.height) || viewport.height < 240)) {
+    throw new TypeError('viewports must contain valid viewport dimensions');
+  }
   fs.mkdirSync(outDir, { recursive: true });
   const screenshots = [];
   const audits = [];
@@ -315,7 +357,8 @@ async function captureSideBySideEvidence(page, params) {
     await page.setViewportSize(viewport);
 
     if (exemplarPath) {
-      await page.goto(`${baseUrl}${exemplarPath}`, { waitUntil: 'networkidle' }).catch(() => {});
+      await navigate(page, baseUrl, exemplarPath, expectedRoute || exemplarPath);
+      await assertPreconditions(page, precondition, emptyStateSelector, 'exemplar', viewport);
       if (typeof beforeCapture === 'function') {
         await beforeCapture(page, { kind: 'exemplar', viewport });
       }
@@ -324,7 +367,8 @@ async function captureSideBySideEvidence(page, params) {
       screenshots.push({ kind: 'exemplar', viewport, path: exPath });
     }
 
-    await page.goto(`${baseUrl}${targetPath}`, { waitUntil: 'networkidle' }).catch(() => {});
+    await navigate(page, baseUrl, targetPath, expectedRoute || targetPath);
+    await assertPreconditions(page, precondition, emptyStateSelector, 'target', viewport);
     if (typeof beforeCapture === 'function') {
       await beforeCapture(page, { kind: 'target', viewport });
     }
@@ -340,6 +384,26 @@ async function captureSideBySideEvidence(page, params) {
   const report = { pass, baseUrl, exemplarPath, targetPath, screenshots, audits };
   fs.writeFileSync(path.join(outDir, 'ui-audit-report.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
   return { pass, outDir, screenshots, audits };
+}
+
+async function navigate(page, baseUrl, route, expectedRoute) {
+  const url = new URL(route, baseUrl);
+  const response = await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  if (!response || response.status() >= 400) throw new Error(`Navigation failed: ${url.pathname}`);
+  const actual = new URL(page.url());
+  const expected = new URL(expectedRoute, baseUrl);
+  if (/authentik|login|sign-in/i.test(`${actual.hostname}${actual.pathname}`)) throw new Error('Navigation redirected to sign-in');
+  if (actual.origin !== url.origin || actual.origin !== expected.origin ||
+      actual.pathname !== expected.pathname || actual.search !== expected.search) {
+    throw new Error(`Unexpected route after navigation: ${actual.origin}${actual.pathname}${actual.search}`);
+  }
+}
+
+async function assertPreconditions(page, precondition, emptyStateSelector, kind, viewport) {
+  if (typeof precondition === 'function') await precondition(page, { kind, viewport });
+  if (emptyStateSelector && await page.locator(emptyStateSelector).count() > 0) {
+    throw new Error(`Empty-state precondition failed for ${kind} at ${viewport.width}x${viewport.height}`);
+  }
 }
 
 module.exports = {
