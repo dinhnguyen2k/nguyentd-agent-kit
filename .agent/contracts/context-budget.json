@@ -52,10 +52,10 @@
     ".planning/codebase/STACK.md"
   ],
   "limits": {
-    "entrypoint_max_bytes": 20000,
-    "profile_max_bytes": 5200,
-    "fast_max_estimated_tokens": 6000,
-    "standard_max_estimated_tokens": 9000,
-    "governed_core_max_estimated_tokens": 16500
+    "entrypoint_max_bytes": 26000,
+    "profile_max_bytes": 7200,
+    "fast_max_estimated_tokens": 8000,
+    "standard_max_estimated_tokens": 11500,
+    "governed_core_max_estimated_tokens": 20000
   }
 }

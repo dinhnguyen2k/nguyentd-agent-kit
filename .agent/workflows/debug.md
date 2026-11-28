@@ -25,7 +25,8 @@ $ARGUMENTS
 **Skill**: `debug`
 **Mission**: Isolate the exact point of failure and formulate a hypothesis from existing evidence and static code-path tracing.
 
-- **Action**: Read the Stack Trace or Terminal Logs. Trace the code path statically to locate the failing `file:line`.
+- **Action**: Read the Stack Trace or Terminal Logs. Trace **toàn trình chuỗi gọi, ranh giới giao dịch/bù trừ/retry, bộ nhớ đệm và sự kiện bất đồng bộ** từ đầu đến cuối thay vì dừng ngay ở dòng báo lỗi đầu tiên (`file:line`).
+- **Action**: Quét nhanh các hàm/dịch vụ anh em dùng cùng mẫu trong phân hệ (`rg` hoặc `node .agent/scripts/code-inventory.mjs --mode callers --symbol <Tên>`) để phát hiện luôn các điểm khác mắc cùng một lỗi gốc.
 - **Action**: Use "The 5 Whys" to form a hypothesis about the root cause.
 - **DNA Link**: Consult `rules/error-logging.md` to see if this is a known recurring issue.
 

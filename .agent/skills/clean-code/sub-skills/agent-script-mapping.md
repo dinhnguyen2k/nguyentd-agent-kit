@@ -3,6 +3,8 @@
 | Agent | Script | Command |
 |-------|--------|---------|
 | **backend-specialist** | LINQ/collection scan | `python3 .agent/skills/backend-csharp-optimization/scripts/scan-linq.py` |
+| **researcher** | Codebase & Git inventory | `node .agent/scripts/code-inventory.mjs` |
+| **reviewer** | Cross-service caller inventory | `node .agent/scripts/code-inventory.mjs --mode callers` |
 | **verifier** | Agent-system validation | `node .agent/scripts/validate-agent-system.mjs` |
 
 Only scripts that exist in the repository are listed here. Frontend browser,

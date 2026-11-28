@@ -66,7 +66,7 @@ Do not repeat scope/acceptance/checks between canonical metadata and prose; gene
    Source trái contract, thiếu symbol hoặc dependency không đáp ứng invariant thì trả Main; không redesign hoặc ghép acceptance từ TASK cha/lịch sử.
 2. The worker returns source evidence and validation status. It runs a command only
    when the user explicitly authorized that action and scope.
-3. The coordinator verifies returned source evidence against canonical TASK `allowed_paths`, `Reuse`, and `Acceptance`. Code review is performed only when explicitly requested by the user (using `code-reviewer` / `code-review` or optional read-only `reviewer`).
+3. The coordinator verifies returned source evidence against canonical TASK `allowed_paths`, `Reuse`, and `Acceptance`. Với bậc `governed` hoặc đợt chạy nhiều nhánh song song, Main bắt buộc thực hiện **Đối chiếu Khớp nối Liên nhánh (`Cross-Slice Seam & Parity Check`)** ngay khi thu bài (kiểm tra khớp ranh giới transaction ngoài - compensation trong, đúng chính xác chữ hoa/thường của query key prefix hiện hữu, không ghi đè callback bước duyệt, khớp tuyệt đối enum/nullability BE ↔ FE và đủ 100% caller dùng chung). Code review is performed only when explicitly requested by the user (using `code-reviewer` / `code-review` or optional read-only `reviewer`).
 4. When independent verification is active for governed work or explicitly requested, the read-only `verifier` checks a derived v2 manifest against canonical TASK and independently checks its criteria, returning
    `pass`, `fail`, or `blocked` with evidence.
 5. On implementation `fail` against a valid contract, return to the owning worker with one bounded retry within scope.

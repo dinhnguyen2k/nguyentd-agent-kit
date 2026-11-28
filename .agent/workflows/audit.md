@@ -55,9 +55,11 @@ $ARGUMENTS
 
 ---
 
-## 🔵 STEP 3: Finding-Driven Lazy Context Investigation
+## 🔵 STEP 3: Risk-Stratified Deep Verification
 - **Execution role**: `backend-specialist` / `frontend-specialist`
-- **Nguyên tắc**: Không load tràn lan codebase. Chỉ Lazy Load context khi có **Finding** (Lỗi/Nghi vấn).
+- **Nguyên tắc**:
+  - Với *Low Risk*: giữ kiểm tra khoanh vùng gọn (không nạp tràn codebase).
+  - Với *Medium Risk* và *High Risk*: **bắt buộc đọc xuyên thân hàm thực tế, ranh giới giao dịch/bù trừ (`Saga`/`UnitOfWork`), phân quyền, dữ liệu lịch sử (`legacy`) và đối chiếu khớp nối BE - FE toàn phần** (không đợi thấy lỗi bề nổi mới mở thân hàm). Dùng `node .agent/scripts/code-inventory.mjs --mode callers` khi chạm hợp đồng dùng chung.
 - **Skills Nạp Theo Loại Finding**:
   - 🐞 *Nghi vấn Logic / Code quality*: Nạp `debug`, `clean-code`.
   - 🔒 *Nghi vấn Bảo mật (Security)*: Nạp `vulnerability-scanner`, `determine_threat_model`.

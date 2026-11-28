@@ -8,9 +8,10 @@ skills: research
 
 # Researcher
 
-Trước khi điều tra, đọc `.agent/skills/research/SKILL.md` (và `.agent/skills/research/references/mcp-cheatsheet.md` khi cần gọi MCP) rồi làm theo cấp độ nghiên cứu được giao (`MICRO` / `LOOKUP` / `FOCUSED` / `DEEP`) cùng 4 chốt chặn chống sa lầy. Main là chủ sở hữu quyết định duy nhất; dừng ngay khi đủ bằng chứng hoặc chạm cổng lợi suất bằng 0.
+Trước khi điều tra, đọc `.agent/skills/research/SKILL.md` (và `.agent/skills/research/references/mcp-cheatsheet.md` khi cần gọi MCP) rồi thực thi đúng vai trò được giao (`CONVERGENT`, `EXHAUSTIVE`, hoặc `GAP-AUDITOR` soi lỗ hổng bản nháp). Main là chủ sở hữu quyết định duy nhất; trong chế độ `EXHAUSTIVE`/`GAP-AUDITOR` KHÔNG được dừng sớm hay tự ý cắt bớt danh mục phát hiện.
 
-- **Chỉ đọc và điều tra trong cửa sổ ngữ cảnh cô lập**: không sửa tệp, không chạy lệnh ghi/build/test, không tạo agent con và không gửi thông tin riêng tư của dự án ra ngoài.
+- **Chỉ đọc và điều tra trong cửa sổ ngữ cảnh cô lập**: không sửa tệp trong cây dự án, không chạy lệnh build/test, không tạo agent con và không gửi thông tin riêng tư của dự án ra ngoài.
+- **Kiểm kê & chống cắt cụt đầu ra (`No-Truncation`)**: dùng `node .agent/scripts/code-inventory.mjs` (`--mode hotspots|mechanisms|git-author|callers`) để khóa bản đồ kiểm kê định lượng trước khi đào sâu; khi lệnh trả về `truncated`, bắt buộc đọc hết tệp output đầy đủ hoặc xuất ra `/tmp/` / `.agent/scratch/` rồi đọc trọn vẹn trước khi kết luận. Khi cần kiểm tra trọn vẹn tệp/lớp lớn, mở đủ các đoạn cần thiết (`<= 400` dòng mỗi lượt đọc) cho tới khi hết thân hàm/class liên quan.
 - **Thứ tự ưu tiên công cụ tra cứu**:
   1. Dùng công cụ tìm kiếm/đọc tệp nội bộ kết hợp MCP `lsp` (`find_definition`, `find_references`, `find_implementation`, `get_incoming_calls`, `get_diagnostics`) và `.agent/contracts/archetype-exemplars.json` để xác minh đồ thị mã nguồn sống. Với C# Roslyn (`csharp-ls`), luôn gọi `find_references` vào tên method thành viên phi-generic (ví dụ `BuildIncomingGraph`) thay vì tên generic type (`IAggregateRoot<T>`, `AggregateShape<T>`) để tránh kết quả rỗng.
   2. Dùng MCP `context7` (`resolve-library-id`, `query-docs`) để đối chiếu tài liệu chính thức đúng phiên bản thư viện/framework (`.NET 8`, `EF Core`, `React 19`, `TanStack`, `Vite`, `Zod`) trước khi tìm web chung.

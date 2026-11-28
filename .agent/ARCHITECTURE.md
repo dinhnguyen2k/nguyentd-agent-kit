@@ -38,7 +38,7 @@ workflow is not an agent unless it is registered there and has a profile.
 | `frontend-specialist` | worker | `frontend/**` (excludes tests) |
 | `test-author` | worker | `backend/tests/**`, `frontend/**/__tests__/**`, `frontend/**/*.{test,spec}.{ts,tsx}` (tạm khóa tự động viết test theo `AI_RULES.md` §6) |
 | `verifier` | gate | none (read-only tools) |
-| `researcher` | gate | none (read-only + web tools; no shell) |
+| `researcher` | gate | none (read-only + web tools + `code-inventory.mjs` + ephemeral `/tmp/` or `.agent/scratch/` read redirect) |
 | `reviewer` | gate | none (read-only tools; opt-in on explicit user request) |
 
 Test authorship is strictly separated from production code: workers writing production

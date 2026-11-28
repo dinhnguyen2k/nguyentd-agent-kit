@@ -19,15 +19,18 @@ $ARGUMENTS
 
 ## Main discovery
 
+Khi giao một thiết kế UI mới hoặc redesign, dùng brief bảy điểm và nghiên cứu theo nhiệm vụ tại `.agent/skills/frontend-design/decision-trees.md` và `enterprise-ux-research.md`; không chép bộ câu hỏi vào mọi contract. Explore là phương pháp nghiên cứu cho cả redesign lẫn màn mới, Operate là mục tiêu tác vụ. Dùng source/app theme làm bằng chứng và chỉ mở quyết định workflow quan trọng thực sự còn chưa chốt.
+
 1. Chốt yêu cầu, invariant và ngoài scope từ user/source/luật; lấy hành vi và contract hiện hữu làm baseline. Main được tư vấn phương án tốt hơn có evidence/tradeoff; tách bạch requirement của user, proposal của Main và approved scope, không tự mở scope.
    Không coi phần user chưa mô tả là quyền tự thêm dữ liệu bắt buộc, đổi hành vi nghiệp vụ gốc hoặc phá tương thích ngược public contract.
-   Áp dụng **Phân tầng tự quyết 3 vùng** (`AI_RULES.md` §3): Vùng Xanh và Vùng Vàng bắt buộc tự tra cứu (`lsp` + `archetype-exemplars.json` + tối đa 2 tệp chuẩn cùng phân hệ + `context7` + `OPINION.md`) để tự chốt (Vùng Vàng ghi vào bảng `Quyết định kỹ thuật đã tự chốt` tối đa 5 mục ở báo cáo bàn giao); doc/comment cũ lệch runtime code mà luồng code đã rõ thì tin runtime code. Chỉ điểm thuộc **Vùng Đỏ** chưa có tiền lệ mới đưa vào `Hộp thư Quyết định` (treo riêng nhánh đó, tiếp tục chạy các nhánh độc lập).
-2. Trace flow thật tới điểm sở hữu hành vi; trước dispatch xác định đúng owner và ranh giới caller/consumer theo mức độ rủi ro, không quét workspace hoặc load lại context đã có.
+   Áp dụng **Phân tầng tự quyết 3 vùng** (`AI_RULES.md` §3): Vùng Xanh và Vùng Vàng bắt buộc tự tra cứu (`lsp` + `archetype-exemplars.json` + tiền lệ cùng phân hệ + `context7` + `OPINION.md`) để tự chốt (Vùng Vàng ghi vào bảng `Quyết định kỹ thuật đã tự chốt` tối đa 5 mục ở báo cáo bàn giao); doc/comment cũ lệch runtime code mà luồng code đã rõ thì tin runtime code. Với quy tắc nghiệp vụ xuất hiện ở nhiều luồng (tạo mới, sửa tab, import Excel, chuyển bước duyệt, preview/submit), bắt buộc truy vết và đối chiếu tất cả các luồng cùng sở hữu quy tắc đó thay vì dừng ở 1-2 tệp mẫu. Chỉ điểm thuộc **Vùng Đỏ** chưa có tiền lệ mới đưa vào `Hộp thư Quyết định` (treo riêng nhánh đó, tiếp tục chạy các nhánh độc lập).
+2. Trace flow thật tới điểm sở hữu hành vi; trước dispatch xác định đúng owner và ranh giới caller/consumer theo mức độ rủi ro, không quét lại context đã có.
    Gom các vùng khai báo độc lập vào cùng lượt đọc; khi nội dung còn trong context, không đọc lại cùng vùng chỉ để xác nhận lần nữa.
    Chỉ mở lại vùng đó khi source đổi, nội dung không còn trong context hoặc có mâu thuẫn/failure mode mới; worker đọc chi tiết thân hàm tại điểm sửa và dependency trực tiếp, không chạy lại khảo sát toàn module.
-3. **Khám phá theo ranh giới (Boundary-First Discovery)**: khi giao specialist thực thi, Main chỉ đọc khai báo gốc (signature/DTO/interface/props) ở ranh giới bằng `path:line` (dùng LSP cho definition/type/reference khi có) để khóa recipe và gói giao việc, không đọc sâu toàn bộ thân cài đặt nội bộ thay phần của worker nhằm tránh đọc trùng hai đầu.
-   Kiểm kiểu input/output, tham số, field thực tế và điều kiện gọi cần cho điểm sửa; chỉ đọc thân cài đặt hoặc caller trực tiếp khi khai báo gốc chưa chứng minh được semantics hoặc nhánh lỗi.
-   Không suy khả năng của helper từ tên, shape từ lời kể hoặc giao trước rồi mới kiểm chứng seam đã khẳng định trong contract.
+3. **Khám phá Phân tầng theo Rủi ro & Đọc xuyên Thân hàm Trọng yếu (`Risk-Stratified Deep Discovery`)**:
+   - Chỉ đọc khai báo ranh giới (`signature`/`DTO`/`interface`/`props` tại `path:line`) khi chạm helper hiển thị hoặc CRUD đơn giản không có tác dụng phụ.
+   - **Bắt buộc đọc sâu toàn bộ thân hàm cài đặt và chuỗi caller/callee** khi chạm một trong các vùng nhạy cảm: (a) ranh giới giao dịch DB (`ExecuteInTransactionAsync`, nested `UnitOfWork`) và phạm vi bù trừ từ xa (`IWorkItemLifecycleService`, `IWorkItemCompensationScope`, `RevertToken`), (b) luồng ghi `AggregateShape`, `BuildIncomingGraph`, thu thập `Snapshot` và `Import`, (c) kiểm tra phân quyền, khóa chứng từ sau ban hành/đóng (`Released`/`Closed`) và đường dữ liệu cũ (`legacy`), (d) tiền tố khóa bộ nhớ đệm TanStack Query thực tế đang dùng trong toàn ứng dụng, hợp nhất callback chuyển bước (`CustomCallbacks`) và điều kiện khóa nút cấp trang so với cấp dòng.
+   - Không suy khả năng của helper từ tên, shape từ lời kể hoặc giao trước rồi mới kiểm chứng seam đã khẳng định trong contract.
 4. Chốt input/output, business key/default/enum/nullability, thứ tự và nhánh lỗi liên quan.
    Rà soát các caller cùng quy tắc và nhánh lỗi; chỉ chốt khi khả thi.
    Mapping phải dựa trên DTO/type, FK và flow đã đọc: phân biệt ID của thực thể nguồn với ID của dòng đích, quan hệ 1:1/1:N và khóa giữ các dòng trùng công đoạn.
@@ -56,8 +59,8 @@ Dispatch specialist triển khai code theo mặc định tại `AI_RULES.md` §6
 ## Solution Critic - Phản biện trước triển khai
 
 Sau research và đề xuất giải pháp, Main tự phản biện một lượt theo bốn góc dưới đây trước khi implement hoặc dispatch.
-Việc nhỏ rà ngắn, rủi ro cao mới đào sâu; thay đổi thuần cơ học không cần dựng phase riêng.
-Không ép sinh bốn phương án, không tự mở agent review độc lập.
+Việc nhỏ (`fast`/`standard`) rà ngắn tại Main, không dựng phase riêng hay mở thêm agent; thay đổi thuần cơ học chỉ cần kiểm chứng caller.
+Với bài toán kiến trúc lớn, tính năng mới đa phân hệ hoặc nhiều TASK (`governed`): sau khi lên bản thảo kế hoạch/TASK, Main chạy **1 lượt kiểm toán phần khuyết độc lập** (giao `researcher` ngữ cảnh sạch ở vai trò `Plan Gap-Auditor`) soi trực tiếp bản kế hoạch vào mã nguồn thật để bắt sớm lệch phạm vi giao dịch/bù trừ, lệch tiền tố cache, sót nhánh dữ liệu cũ (`legacy`) hoặc thiếu điểm nối giao diện trước khi giao specialist viết code.
 
 | Góc | Cần xác định |
 | --- | --- |
@@ -190,7 +193,7 @@ Không đọc lại nội dung đã có trong context khi source không đổi v
 Sau khi sửa, worker đối chiếu delta với acceptance và bàn giao kết quả; không tự mở vòng audit toàn module hoặc cải tiến ngoài contract.
 
 Worker tự quyết chi tiết cục bộ tương đương (tên biến, guard clause, chuẩn hóa nullability/biểu thức tương đương bảo toàn bất biến trong `allowed_paths`).
-Khi gặp lệch nhỏ chữ ký/type/hành vi thư viện, worker chạy **vi-xác minh có trần** (`MICRO` <= 3 bước `lsp`/`context7`/source): xử lý được trong `allowed_paths` mà giữ nguyên bất biến thì làm tiếp và ghi nhận vào `assumptions`; cần vượt `allowed_paths`, đổi public contract, transaction/compensation boundary hoặc quy tắc nghiệp vụ thì dừng riêng phần liên quan, gửi kèm gói `path:line + expected/actual + đề xuất sửa chính xác` về Main trong 1 nhịp, phần độc lập vẫn hoàn tất trọn vẹn.
+Khi gặp lệch nhỏ chữ ký/type/hành vi thư viện, worker chạy **vi-xác minh thích ứng** (tra khai báo gốc/`lsp`/`context7`/thân hàm trực tiếp đến khi chứng minh rõ chữ ký và tác dụng phụ; đọc hết khi output bị cắt đoạn): xử lý được trong `allowed_paths` mà giữ nguyên bất biến thì làm tiếp và ghi nhận vào `assumptions`; cần vượt `allowed_paths`, đổi public contract, transaction/compensation boundary hoặc quy tắc nghiệp vụ thì dừng riêng phần liên quan, gửi kèm gói `path:line + expected/actual + đề xuất sửa chính xác` về Main trong 1 nhịp, phần độc lập vẫn hoàn tất trọn vẹn.
 Khi phát hiện trong cùng phân hệ đã có helper hoặc component chuẩn thuộc `[skill:cogain-screen-archetypes]` mà contract bỏ sót hoặc bắt import chéo nội bộ route khác (`_components`/`-components`), worker phải dừng và báo ngay cho Main kèm `path:line` trước khi tự chế hoặc sao chép code.
 Đây là stop condition mặc định, không cần diễn giải lại ở nhiều section.
 
@@ -204,8 +207,8 @@ Nhánh phụ thuộc chỉ chờ đúng phần nó cần, không chờ toàn b�
   Field còn chưa chắc thì chưa được đưa vào giao diện dùng chung.
 - **Giao diện cho FE nằm ngay trong TASK FE**: Main ghi shape đã chốt vào `execution`/`acceptance` của TASK FE gồm field và kiểu, enum số trùng BE kèm nhãn, nullability từng ID, endpoint (path, method, `ApiResponse<T>`), khóa permission/resource và key i18n, đối chiếu `.agent/rules/domain-parity.md`.
   FE tự viết `*.type.ts` từ shape này vì repo không sinh type từ BE, nên TASK FE để `dependencies: []` và chạy song song với BE từ đầu.
-- **Neo Màn Hình Anh Em (`Sibling Visual Anchor`)**: trước khi giao tạo mới/mở rộng màn hình FE, Main chỉ định 1 màn hình thực tế gần nhất cùng họ nghiệp vụ trong cùng app làm chuẩn thị giác và chốt Layout Contract (khung layout, tab & bộ lọc bước/trạng thái trên `TableToolbar`, số cột & `tableMinWidth`, đặt history/diff trong `Sheet`/`Dialog` thay vì nhồi inline, `ActionStack`, hiển thị `-` thay cho UUID thô).
-- **Kiểm thử trình duyệt 2 chặng (khi user yêu cầu E2E/browser)**: tách thành `UI-GATE` (chạy ngay sau FE dùng dữ liệu dev hoặc `mockApiStates` + `auditUiSurface` + đọc đối chiếu ảnh chụp đặt cạnh màn anh em; `allowed_paths: []`, script tạm tại `/tmp/playwright-*.js`) và `BIZ-E2E` (chạy sau khi BE + DB migration lên môi trường dev).
+- **Tham chiếu màn nội bộ**: chọn màn gần nhiệm vụ để hiểu component, theme và workflow hiện tại; đó là bằng chứng tham khảo, không phủ quyết hướng thiết kế đã duyệt theo yêu cầu và nghiên cứu.
+- **Kiểm thử trình duyệt 2 chặng (chỉ khi user yêu cầu E2E/browser)**: tách `UI-GATE` khỏi `BIZ-E2E`. Với UI gate, dùng lệnh cố định `node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan <plan.json> --out <artifact-directory>` theo `.agent/skills/playwright-skill/sub-skills/ui-visual-gate.md`; review dùng cùng runner với subcommand `review`. Không tự tạo script tạm. Ưu tiên dữ liệu dev hiện có hoặc seed được cấp phép trong môi trường test/dev có provenance; mock là lựa chọn khi cần và phù hợp, không phải điều kiện bắt buộc. Chỉ chạy capture/review khi được yêu cầu rõ. `BIZ-E2E` chạy sau khi BE và DB migration sẵn sàng trên môi trường dev.
 - **TASK M0 khi bên tiêu thụ cần symbol C#**: khi tính năng hoặc service khác phải biên dịch với entity/DTO/enum/interface của tính năng đang làm, tách một TASK M0 riêng chỉ gồm khai báo: entity và cấu hình EF, DTO, enum, chữ ký service/controller, route, message proto nếu có; không chứa logic.
   Main nghiệm thu M0 bằng đọc khai báo; TASK logic của chính tính năng và các TASK tiêu thụ cùng phụ thuộc `"<TASK M0>:type"` và được giao song song.
   M0 là phần chốt thật, không phải stub; M0 đổi sau nghiệm thu thì tăng `contract_version` và supersede các TASK đã giao dựa trên nó.
@@ -226,7 +229,7 @@ Nhánh phụ thuộc chỉ chờ đúng phần nó cần, không chờ toàn b�
   - BE: `ocelot.json`, `*DbContext.cs` (`DbSet`), `*ModelSnapshot.cs` và migration, `MappingProfile.cs`, `ServiceExtensions.cs`/`ConfigureServices.cs`, `Program.cs`, `appsettings.json` (tiền tố sinh mã), `*InfoGrpcService.cs`.
   - FE: `src/i18n/index.ts`, `permission.enum.ts`, `parent-sidebar-constants.ts`, các barrel `index.ts` trong `frontend/shared`.
   - `routeTree.gen.ts` được sinh tự động và bị gitignore nên không thuộc danh sách này.
-  - Khi sửa `BuildingBlocks/**`, `frontend/shared/**` hoặc `.proto`, bắt buộc quét hết caller liên service/app bằng `rg`/`find_references` để đưa vào danh sách sửa; trong `MappingProfile.cs`, `opt.MapFrom(...)` phải giữ cú pháp cây biểu thức (`==`/`||`, cấm `is ... or/and`, rule `R10`).
+  - Khi sửa `BuildingBlocks/**`, `frontend/shared/**` hoặc `.proto`, bắt buộc quét hết 100% caller liên service/app bằng `node .agent/scripts/code-inventory.mjs --mode callers --symbol <Tên>` kết hợp `find_references` để đưa vào danh sách sửa; trong `MappingProfile.cs`, `opt.MapFrom(...)` phải giữ cú pháp cây biểu thức (`==`/`||`, cấm `is ... or/and`, rule `R10`).
 - **Lịch giao**: task index trong overview ghi phụ thuộc kèm loại và thêm một dòng đường găng (chuỗi phụ thuộc chặn dài nhất).
   Main ưu tiên giao TASK trên đường găng và TASK mở khóa nhiều nhánh nhất, giữ trần 2-4 nhánh song song.
   TASK M0 và pilot được nghiệm thu ngay khi bàn giao vì nhiều nhánh đang chờ chúng.
@@ -283,7 +286,7 @@ Trước khi giao sửa tiếp, phân loại finding từ bằng chứng:
 - **Contract/discovery**: recipe thiếu/sai, reuse không đáp ứng invariant hoặc acceptance không thể đạt trong scope; Main giải quyết phần thiếu trước khi giao tiếp.
 - **Requirement change**: user làm rõ hoặc đổi hành vi so với baseline; cập nhật yêu cầu, không tính thành lỗi worker nếu implementation đúng contract trước đó.
 
-Rework bằng continuation đúng agent handle/session hiện hữu tối đa **2 vòng** (hoặc dưới ~60 turn tích lũy); vượt 2 vòng sửa mà chưa xong thì dừng nuôi handle cũ, tóm tắt gọn 5 trường `Phase Snapshot` và giao sang một specialist mới có ngữ cảnh sạch để tránh phình ngữ cảnh và độ trễ luỹ tiến ở worker/advisor.
+Rework bằng continuation đúng agent handle/session hiện hữu tối đa **3 vòng** (hoặc dưới ~90 turn tích lũy); vượt 3 vòng sửa mà chưa xong thì dừng nuôi handle cũ, tóm tắt gọn 5 trường `Phase Snapshot` và giao sang một specialist mới có ngữ cảnh sạch để tránh phình ngữ cảnh và độ trễ luỹ tiến ở worker/advisor.
 Không resume được hoặc đã chạm trần nghỉ hưu handle thì ghi nhận chuyển giao sang worker mới; không gọi đó là resume hoặc suy rằng có cache hit.
 Các lượt vá lỗi biên dịch thuần túy (`BuildFix`) giữ nguyên phạm vi `allowed_paths` và `acceptance` gốc được dùng contract inline gọn mà không cần tăng `contract_version` hay chạy lại supersession.
 Chỉ gửi delta: finding với expected/actual và evidence, điểm sửa/cách sửa, mapping thay đổi, source/version và invariant cần giữ; không gửi lại toàn bộ lịch sử hoặc chỉ nhắn “tiếp tục TASK”.

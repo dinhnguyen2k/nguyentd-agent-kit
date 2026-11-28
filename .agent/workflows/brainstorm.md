@@ -20,12 +20,12 @@ $ARGUMENTS
 
 - Main giao một câu hỏi nghiên cứu có phạm vi rõ ràng cho `researcher` sẵn có khi cần so sánh nguồn, xử lý bằng chứng mâu thuẫn hoặc tìm phản ví dụ; không tự lặp lại nghiên cứu đó. Dữ kiện đơn giản Main tự tra; nếu không có Researcher phù hợp hoặc không thể đọc nguồn an toàn, nêu rõ giới hạn và không giả định đã nghiên cứu.
 - Load `.agent/skills/research/SKILL.md` before web research.
-- Set `mode: FOCUSED` by default and read only `.agent/skills/research/references/focused.md`.
-- Before browsing, prepare one in-memory research brief with one decision, at most 3 decision-changing questions, relevant constraints, and explicit exclusions.
+- Set `mode: FOCUSED` by default for narrow single-domain decisions (read `.agent/skills/research/references/focused.md`).
+- Automatically escalate to `mode: DEEP` (`DEEP-DECISION` or `DEEP-EXHAUSTIVE` with `node .agent/scripts/code-inventory.mjs` + `Gap-Audit`) whenever the problem touches cross-service architecture, distributed transactions/`Saga`/compensation, large-scale performance, or a new subsystem design.
+- Before browsing, prepare one in-memory research brief with one decision, relevant constraints, and explicit exclusions.
 - Analysis returns an answer with citations; do not persist the brief, evidence ledger, or options automatically, including when the research skill suggests an artifact.
 - If the request reduces to one isolated factual question, stop this workflow and route it to `mode: LOOKUP`.
-- DO NOT escalate to `mode: DEEP` unless the user explicitly requests deep research.
-- Source budgets are upper bounds, not completion targets; stop as soon as the decision-changing claims have sufficient evidence.
+- Do not cap sources below what is needed when options still have unresolved contradictions.
 
 ## 🟡 PHASE 2+3: Ideation & Self-Critique
 

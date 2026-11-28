@@ -730,7 +730,7 @@
       "id": "R4-invalid-researcher-rg-redirect-outside-quotes",
       "payload": {
         "tool_name": "Bash",
-        "tool_input": { "command": "rg -n \"CreateMap<[^,]+,\\s*(TripOrder)>\" backend/src > /tmp/maps.txt" }
+        "tool_input": { "command": "rg -n \"CreateMap<[^,]+,\\s*(TripOrder)>\" backend/src > backend/src/maps.txt" }
       },
       "options": { "envRole": "researcher" },
       "expected_decision": "deny",
@@ -1076,7 +1076,7 @@
       "expected_decision": "allow"
     },
     {
-      "id": "R4-invalid-researcher-rg-redirect-tmp",
+      "id": "R4-valid-researcher-rg-redirect-tmp",
       "payload": {
         "tool_name": "Bash",
         "tool_input": {
@@ -1084,8 +1084,30 @@
         }
       },
       "options": { "envRole": "researcher" },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R4-invalid-researcher-rg-redirect-repo",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "rg -n \"CreateMap<.*>\" backend/src > backend/src/out.txt"
+        }
+      },
+      "options": { "envRole": "researcher" },
       "expected_decision": "deny",
       "expected_rule": "R4-gate-readonly-shell"
+    },
+    {
+      "id": "R4-valid-researcher-code-inventory",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "node .agent/scripts/code-inventory.mjs --mode mechanisms"
+        }
+      },
+      "options": { "envRole": "researcher" },
+      "expected_decision": "allow"
     },
     {
       "id": "R8-valid-dotnet-build-server-shutdown",

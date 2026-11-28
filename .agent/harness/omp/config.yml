@@ -21,8 +21,8 @@ skills:
     - update
 # Số đo thực tế 28-30/09: tách tải verifier/researcher khỏi pool chính để chống cạn hạn mức.
 compaction:
-  # Đo 28/09-03/10: request main trên 200k context chiếm 30% cost; mốc 180k kết hợp tỉa gọn compaction giữ mạch kế hoạch dài qua đêm mà không phình tới 703k.
-  thresholdTokens: 180000
+  # Nâng ngưỡng lên 220k để giữ đủ ngữ cảnh cho phân tích sâu mà vẫn gọn khi phiên kéo dài qua đêm.
+  thresholdTokens: 220000
 advisor:
   # Main (Opus) là nơi chốt; advisor main chiếm ~12.7% cost. Luật cứng máy kiểm được nằm ở boundary-guard (R1-R6); vẫn bật tay được bằng `/advisor on`.
   enabled: false
@@ -55,18 +55,18 @@ task:
     security-reviewer: "off"
     verifier: "off"
   # Ngân sách request theo vai trò (OMP 18.22+ dừng cứng ở 1.5x): kết hợp 3-Beat Tool Batching và chia nhỏ slice <= 2-3 aggregate/worker, vẫn đủ trần cho aggregate lớn (~28 tệp).
-  softRequestBudget: 60
+  softRequestBudget: 90
   agentSoftRequestBudget:
-    backend-specialist: 90
-    frontend-specialist: 90
-    test-author: 80
-    verifier: 60
-    reviewer: 60
-    security-reviewer: 60
-    researcher: 65
-    task: 55
-    sonic: 45
-    scout: 40
+    backend-specialist: 130
+    frontend-specialist: 130
+    test-author: 100
+    verifier: 90
+    reviewer: 100
+    security-reviewer: 90
+    researcher: 120
+    task: 80
+    sonic: 60
+    scout: 60
   # Mặc định OMP tắt LSP cho subagent; không bật thì worker không có `xd://lsp` và `lsp.diagnosticsOnEdit` ở trên vô tác dụng.
   enableLsp: true
 edit:

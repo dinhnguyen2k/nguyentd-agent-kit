@@ -33,10 +33,14 @@ Khi gặp điểm chưa tường minh hoặc doc/comment cũ lệch code, phân 
 - Tuyệt đối không để lộ secret/token trong code, log, hay báo cáo.
 - Thay đổi phải cục bộ nhỏ nhất và tương thích ngược.
 - Ranh giới vai trò và quyền chạy test: `.agent/rules/test-enforcement.md`, cưỡng chế bằng hook chứ không bằng lời dặn.
+- Quyền dùng dữ liệu thật/seed và trạng thái kiểm định giao diện `PASS`/`FAIL`/`BLOCKED`/`NOT_RUN` theo [cổng UI local](.agent/skills/playwright-skill/sub-skills/ui-visual-gate.md); không làm phát sinh quyền chạy browser/build/test.
 
 ## 5. Chọn Giải Pháp & Nghiên Cứu Liên Hồi
 Xếp hạng theo correctness, simplicity, robustness, maintainability; không lấy chi phí phát triển (số dòng diff, số bước, token) làm tiêu chí chọn phương án (`.agent/rules/solution-complexity.md`).
-- Kích hoạt **vi-nghiên cứu có trần** (tối đa 3 bước tra `lsp`/`context7`/source) ngay khi chạm thực tế lộ lệch chữ ký/type, tác dụng phụ ẩn, hành vi biên thư viện hoặc điểm nghẽn hiệu năng để tự hội tụ phương án tối ưu thay vì làm đại hoặc dừng luồng.
+- **Nghiên cứu Liên hồi Thích ứng (`Adaptive Research`)**:
+  - Lệch nhỏ cục bộ trong một tệp đơn lẻ: xác minh nhanh tại khai báo gốc + `lsp`/`context7`.
+  - Khi chạm **giao dịch DB, bù trừ liên dịch vụ (`Saga` / `Lifecycle` / `Compensation`), đồng bộ bảng con / `Snapshot`, phân quyền, bộ nhớ đệm hoặc hợp đồng dùng chung**: bắt buộc đọc xuyên thân hàm thực tế và truy vết trọn vẹn chuỗi caller/callee cùng tác dụng phụ đến tận gốc, không áp trần cắt ngang.
+  - Với yêu cầu nghiên cứu diện rộng, kiểm kê hệ thống, khảo sát nghiệp vụ liên phân hệ hoặc điều tra lỗi phức tạp: bắt buộc chạy quy trình **Vét cạn & Kiểm toán Phần khuyết (`EXHAUSTIVE` + `Gap-Audit`)** tại `.agent/skills/research/SKILL.md` (lập bản đồ định lượng toàn cục trước, đọc hết 100% đầu ra bị cắt đoạn, và đối chiếu ngược với kho mã để lấp kín mọi phần khuyết trước khi trả lời).
 - **Chống dao động (`Hysteresis`)**: cấm đổi phương án đang chọn khi không có bằng chứng ngoại sinh mới (`file:line`, chẩn đoán tĩnh, tài liệu gốc); chỉ thay phương án đương nhiệm khi chứng minh được nó sai/vi phạm bất biến hoặc phương án mới đơn giản hơn rõ rệt.
 
 ## 6. Định Tuyến
@@ -48,7 +52,7 @@ Xếp hạng theo correctness, simplicity, robustness, maintainability; không l
   Yêu cầu `sửa`/`fix`/`triển khai`, mức độ `gấp`, ít dòng hoặc giải pháp đã rõ không cấp quyền Main code; quyền của task trước không tự áp cho task sau.
 - Khi chưa có quyền Main code: `backend/**` → `backend-specialist`, `frontend/**` → `frontend-specialist`, kể cả một slice; không gọi thêm agent chỉ để đủ quy trình.
   Nếu một nhánh không thể dispatch specialist thì chỉ treo riêng nhánh đó kèm blocker, hoàn tất các nhánh độc lập còn lại, không tự chuyển sang Main code.
-- Review dùng skill hoặc reviewer khi user yêu cầu rõ; ý định chỉ đọc vẫn không cấp quyền sửa.
+- Review code dùng skill hoặc reviewer khi user yêu cầu rõ; ý định chỉ đọc vẫn không cấp quyền sửa. Riêng lượt đối chiếu phần khuyết chỉ đọc (`researcher` ở vai trò `Gap-Auditor`), Main được chủ động kích hoạt trước khi chốt nghiên cứu sâu hoặc kế hoạch liên phân hệ phức tạp.
 - Nhất quán BE ↔ FE (enum, nullable ID, public contract): `.agent/rules/domain-parity.md`.
 
 ## 7. Báo Cáo Cuối (bắt buộc)

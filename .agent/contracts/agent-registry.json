@@ -625,10 +625,10 @@
       ],
       "commands": {
         "allow": [
-          "rg, grep, find, git log/show/diff/blame (chỉ đọc)"
+          "rg, grep, find, git log/show/diff/blame, node .agent/scripts/code-inventory.mjs, chuyển hướng tạm chỉ đọc ra /tmp/* hoặc .agent/scratch/*"
         ],
         "deny": [
-          "mọi lệnh ghi/sửa tệp, build, test, cài gói (R4-gate-readonly-shell)"
+          "mọi lệnh ghi/sửa tệp vào cây dự án, build, test, cài gói (R4-gate-readonly-shell)"
         ]
       },
       "activation": "Main giao một cuộc điều tra có phạm vi cụ thể; Researcher trả lời kèm nguồn và không triển khai."
@@ -654,10 +654,10 @@
       ],
       "commands": {
         "allow": [
-          "git diff/log (chỉ đọc)"
+          "git diff/log, rg, node .agent/scripts/code-inventory.mjs, chuyển hướng tạm chỉ đọc ra /tmp/* hoặc .agent/scratch/*"
         ],
         "deny": [
-          "build, test, format"
+          "build, test, format, ghi tệp vào cây dự án"
         ]
       },
       "activation": "Chỉ khi user yêu cầu review rõ ràng và Main quyết định cần subagent read-only. Không tự kích hoạt sau task triển khai; dùng skill code-reviewer/code-review phù hợp phạm vi."

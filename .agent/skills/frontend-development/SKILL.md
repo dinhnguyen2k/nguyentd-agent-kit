@@ -26,11 +26,13 @@ Use this as a router, not a React textbook. `AI_RULES.md`, `.agent/rules/fronten
 | Explicit design/visual exploration                       | [skill:frontend-design]                                                  |
 | Browser behavior/E2E                                     | [skill:playwright-skill] or [skill:webapp-testing]                       |
 
+Với kiểm định UI local theo yêu cầu user, dùng quy trình và CLI chuẩn tại [UI Visual Gate](../playwright-skill/sub-skills/ui-visual-gate.md); không bắt buộc mock hay tự chạy kiểm định.
+
 Reuse this router and skills already in context; read only missing skills or needed sections not yet loaded.
 Every matching registry trigger requires its owning skill before the related decision, whether the trigger appears in the request or is discovered while inspecting relevant source/consumers.
 Matching a trigger does not authorize a worker to reopen design or expand scope.
 
-Load the smallest set that satisfies those mandatory triggers. Context reuse never replaces inspection of affected source, nearest patterns/tests, or shared consumers according to risk. When creating or expanding any screen, detail view, form, or dialog/sheet, MUST load [Cogain UI Guide](references/cogain-ui-guide.md) and [UI Review Taxonomy](references/ui-review-taxonomy.md) and anchor layout/toolbar/density to the nearest sibling screen of the same business family in the same app; skip visual/browser references only on pure non-UI hook/service/data edits.
+Load the smallest set that satisfies those mandatory triggers. Context reuse never replaces inspection of affected source, nearest patterns/tests, or shared consumers according to risk. When creating or expanding a screen, detail view, form, or dialog/sheet, load [Cogain UI Guide](references/cogain-ui-guide.md) and [UI Review Taxonomy](references/ui-review-taxonomy.md). A sibling screen is a baseline when useful; it does not veto a redesign in the settled brief/spec. Skip visual/browser references only on pure non-UI hook/service/data edits.
 
 Không nạp reference search/filter khi task chỉ sửa layout, màu sắc, form, mutation hoặc bảng không thay đổi hành vi tìm kiếm/lọc.
 
@@ -47,7 +49,7 @@ Read the Cogain-native references on demand when checking UI states, layout, con
 1. Determine analysis, proposal, or implementation mode.
 2. Main discovery/design: identify the package from `package.json`; trace affected route/search -> hook/query -> service -> API/shared primitive and nearest pattern/test according to risk.
    Settle interaction/data/cache semantics, reuse and consumer impact before dispatch under `.agent/workflows/plan.md`.
-3. Worker implementation: confirm the current contract against source at the affected boundary, not a full rediscovery or parent-TASK/history reconstruction. On Antigravity (`agy`), when Main runs on a heavy planner model or dispatches parallel slices, Main may invoke `swarm` (`action: "add"`, `model: "gemini-4-hydrogen-high"`, referencing `.agents/agents/frontend-specialist.md`) for fast execution.
+3. Worker implementation: confirm the current contract against source at the affected boundary, not a full rediscovery or parent-TASK/history reconstruction. On Antigravity (`agy`), when Main dispatches parallel slices via `swarm` (`action: "add"`, referencing `.agents/agents/frontend-specialist.md`), inherit the primary session's strong model for complex state/cache/form/multi-tab slices, and only pin `model: "gemini-4-hydrogen-high"` for routine mechanical work.
    Missing design, source mismatch, failed reuse or a needed scope change returns Main `file:line`, expected/actual and the decision; do not choose another endpoint/DTO/default, cache/interaction semantics or abstraction.
 4. Apply the settled recipe within scope; choose equivalent local details, never a guessed fallback.
    Read affected source/pattern/tests/consumers as risk requires; Main's conclusion cannot override conflicting source.
@@ -68,7 +70,7 @@ Read the Cogain-native references on demand when checking UI states, layout, con
 - The changed app follows route -> hook/query -> service boundaries.
 - Form/API and enum/nullability contracts remain aligned.
 - Shared changes were checked against multiple consumers.
-- When browser/E2E verification is requested for UI screens, run Stage 1 ([UI Visual Gate](../playwright-skill/sub-skills/ui-visual-gate.md)) right after FE completes (`auditUiSurface` + side-by-side screenshot `Read` critique against the sibling exemplar, using `mockApiStates` if BE/DB is not yet live) before Stage 2 (`Business E2E`).
+- When the user explicitly requests local UI verification, follow the fixed CLI and evidence states in [UI Visual Gate](../playwright-skill/sub-skills/ui-visual-gate.md). Use existing data, scoped seed, mock, or mixed data as appropriate; do not require mock or start verification automatically.
 - Validation status is explicit. Use `not run - not requested` when implementation
   was requested without validation. A skill or workflow cannot grant validation
   permission on the user's behalf.

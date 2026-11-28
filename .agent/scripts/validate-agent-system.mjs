@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { deflateSync } from 'node:zlib';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -817,6 +819,33 @@ function validateAutonomousContinuationGate() {
       errors.push(`stop-gate: unarmed Q&A session must allow stop, got ${JSON.stringify(qaRes)}`);
     }
 
+    // 1b. Tuyên bố PASS phải qua validator thật, kể cả phiên chưa arm hoặc đã mở cầu chì.
+    const invalidUiPass = evaluateMainStopGate(
+      tmpDir,
+      's-ui-pass',
+      {
+        lastAssistantText: [
+          'UI_GATE: PASS',
+          'UI_PLAN: .agent/reports/ui-evidence/missing/plan.json',
+          'UI_EVIDENCE: .agent/reports/ui-evidence/missing/evidence.json',
+          'UI_REVIEW: .agent/reports/ui-evidence/missing/review.json',
+        ].join('\n'),
+      },
+      opts
+    );
+    if (invalidUiPass.decision !== 'block' || !invalidUiPass.reason?.includes('[ui-evidence-gate]')) {
+      errors.push(`stop-gate: an unvalidated UI_GATE PASS must block, got ${JSON.stringify(invalidUiPass)}`);
+    }
+    const fencedUiExample = evaluateMainStopGate(
+      tmpDir,
+      's-ui-example',
+      { lastAssistantText: '```text\nUI_GATE: PASS\n```' },
+      opts
+    );
+    if (fencedUiExample.decision !== 'allow') {
+      errors.push(`stop-gate: fenced UI_GATE example must not be treated as a claim, got ${JSON.stringify(fencedUiExample)}`);
+    }
+
     // 2. Arm kế hoạch 2 TASK -> chặn dừng non lần 1
     armSessionContinuation(tmpDir, 's-main', { planDir: planRel }, opts);
     const stop1 = evaluateMainStopGate(tmpDir, 's-main', { lastAssistantText: 'Đã xong bước chuẩn bị.' }, opts);
@@ -839,6 +868,23 @@ function validateAutonomousContinuationGate() {
     const noProg2 = evaluateMainStopGate(tmpDir, 's-main', { lastAssistantText: 'Vẫn đang kẹt.' }, opts);
     if (noProg2.decision !== 'allow') {
       errors.push(`stop-gate: second consecutive zero-progress strike must trip circuit and allow stop, got ${JSON.stringify(noProg2)}`);
+    }
+
+    const trippedUiPass = evaluateMainStopGate(
+      tmpDir,
+      's-main',
+      {
+        lastAssistantText: [
+          'UI_GATE: PASS',
+          'UI_PLAN: .agent/reports/ui-evidence/missing/plan.json',
+          'UI_EVIDENCE: .agent/reports/ui-evidence/missing/evidence.json',
+          'UI_REVIEW: .agent/reports/ui-evidence/missing/review.json',
+        ].join('\n'),
+      },
+      opts
+    );
+    if (trippedUiPass.decision !== 'block') {
+      errors.push(`stop-gate: invalid UI_GATE PASS must block even after continuation trips, got ${JSON.stringify(trippedUiPass)}`);
     }
 
     // 5. Reset lượt user mới + toàn bộ nhánh còn lại vướng Vùng Đỏ -> allow stop
@@ -890,8 +936,8 @@ function validateAutonomousContinuationGate() {
         '[non-blocking-queue]',
         '[handle-retirement-cap]',
         '[audit-loop-cap]',
-        'MAX_REWORK_CONTINUATIONS_PER_HANDLE = 2',
-        'MAX_AUDIT_WAVES_PER_USER_TURN = 1',
+        'MAX_REWORK_CONTINUATIONS_PER_HANDLE = 3',
+        'MAX_AUDIT_WAVES_PER_USER_TURN = 2',
         'AI_RULES.md §8',
       ]) {
         if (!wfSrc.includes(requiredToken)) {
@@ -964,6 +1010,223 @@ validateDocHygieneAndExemplars();
 validateLspCircuitAndSlnf();
 validateMultiHarnessAgentConfigs();
 validateAutonomousContinuationGate();
+await validateUiEvidenceFixtures();
+
+async function validateUiEvidenceFixtures() {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'cogain-ui-evidence-repo-'));
+  try {
+    const appRoot = join(tmpRoot, 'frontend', 'bizdoc');
+    const appSrc = join(appRoot, 'src');
+    const appPublic = join(appRoot, 'public');
+    const shared = join(tmpRoot, 'frontend', 'shared');
+    const evidenceRoot = join(tmpRoot, '.agent', 'reports', 'ui-evidence');
+    mkdirSync(appSrc, { recursive: true });
+    mkdirSync(appPublic, { recursive: true });
+    mkdirSync(shared, { recursive: true });
+    mkdirSync(evidenceRoot, { recursive: true });
+    writeFileSync(join(tmpRoot, 'package.json'), '{"name":"ui-evidence-fixture","private":true}\n');
+    writeFileSync(join(tmpRoot, 'package-lock.json'), '{"name":"ui-evidence-fixture","lockfileVersion":3}\n');
+    writeFileSync(join(appRoot, 'package.json'), '{"name":"bizdoc-fixture","private":true}\n');
+    writeFileSync(join(appRoot, 'index.html'), '<html><body><div id="root"></div></body></html>\n');
+    writeFileSync(join(appRoot, 'vite.config.ts'), 'export default {};\n');
+    const sourceFile = join(appSrc, 'main.tsx');
+    writeFileSync(sourceFile, 'export const fixture = "original";\n');
+    writeFileSync(join(shared, 'shared.ts'), 'export const sharedFixture = true;\n');
+    const { computeUiSourceIdentity, digestUiEvidence, validateUiEvidenceFiles } = await import('./validate-ui-evidence.mjs');
+    const sourcePaths = [
+      'frontend/bizdoc/src', 'frontend/shared', 'frontend/bizdoc/public',
+      'package.json', 'package-lock.json', 'frontend/bizdoc/package.json',
+      'frontend/bizdoc/index.html', 'frontend/bizdoc/vite.config.ts',
+    ];
+    const image = createPng(320, 240, 31);
+    writeFileSync(join(appPublic, 'brand.png'), image);
+    execFileSync('git', ['init', '-q'], { cwd: tmpRoot, timeout: 5000 });
+    const identity = computeUiSourceIdentity(tmpRoot, sourcePaths);
+    const now = new Date().toISOString();
+    const imageDigest = digestUiEvidence(image);
+    const plan = {
+      kind: 'plan', version: 2, app: 'bizdoc', base_url: 'http://127.0.0.1:3003',
+      routes: [{ path: '/items', state: 'normal', ready_selector: 'main', dataset_confirmation: '[data-ready]' }],
+      viewports: [{ width: 320, height: 240 }],
+      data: { mode: 'existing', provenance: 'Existing local development data' },
+      source_paths: identity.source_paths, implementer: 'implementer',
+    };
+    const evidence = {
+      kind: 'capture', version: 2, plan_digest: digestUiEvidence(plan),
+      source_before: identity, source_after: identity, base_url: plan.base_url, data_mode: 'existing',
+      fixture_fulfillments: 0, captured_at: now,
+      captures: [{
+        route: '/items', state: 'normal', viewport: plan.viewports[0], actual_url: `${plan.base_url}/items`,
+        captured_at: now, image: 'target.png', image_digest: imageDigest, image_width: 320, image_height: 240,
+        confirmed_errors: [], review_signals: [], unmet_preconditions: [],
+      }],
+      runtime_errors: { consoleCounts: {}, serverErrors: [] }, unmet_preconditions: [],
+    };
+    const review = {
+      kind: 'review', version: 2, plan_digest: evidence.plan_digest,
+      evidence_digest: digestUiEvidence(evidence), reviewer: 'independent-reviewer',
+      reviewed_images: [imageDigest], findings: [], signal_assessments: [], decision: 'PASS',
+    };
+    const paths = {
+      plan: relative(tmpRoot, join(evidenceRoot, 'plan.json')),
+      evidence: relative(tmpRoot, join(evidenceRoot, 'evidence.json')),
+      review: relative(tmpRoot, join(evidenceRoot, 'review.json')),
+    };
+    const writeDocuments = (candidatePlan, candidateEvidence, candidateReview, { missingImage = false, missingReview = false, invalidReview = false, baselineImage = null } = {}) => {
+      writeFileSync(join(evidenceRoot, 'plan.json'), JSON.stringify(candidatePlan));
+      writeFileSync(join(evidenceRoot, 'evidence.json'), JSON.stringify(candidateEvidence));
+      if (missingReview) rmSync(join(evidenceRoot, 'review.json'), { force: true });
+      else if (invalidReview) writeFileSync(join(evidenceRoot, 'review.json'), '{"kind":');
+      else writeFileSync(join(evidenceRoot, 'review.json'), JSON.stringify(candidateReview));
+      if (missingImage) rmSync(join(evidenceRoot, 'target.png'), { force: true });
+      else writeFileSync(join(evidenceRoot, 'target.png'), image);
+      if (candidatePlan.baseline) writeFileSync(join(evidenceRoot, candidatePlan.baseline.path), baselineImage || image);
+    };
+    const expectStatus = (label, candidateEvidence, candidateReview, expected, options = {}, candidatePlan = plan) => {
+      writeDocuments(candidatePlan, candidateEvidence, candidateReview, options);
+      const outcome = validateUiEvidenceFiles(tmpRoot, paths.plan, paths.evidence, paths.review);
+      if (outcome.status !== expected) errors.push(`ui-evidence fixture ${label}: expected ${expected}, got ${JSON.stringify(outcome)}`);
+      return outcome;
+    };
+
+    expectStatus('valid PASS', evidence, review, 'PASS');
+    const lifecyclePass = evaluateMainStopGate(
+      tmpRoot,
+      's-ui-valid-pass',
+      {
+        lastAssistantText: [
+          'UI_GATE: PASS',
+          `UI_PLAN: ${paths.plan}`,
+          `UI_EVIDENCE: ${paths.evidence}`,
+          `UI_REVIEW: ${paths.review}`,
+        ].join('\n'),
+      },
+      { stateFile: join(tmpRoot, 'lifecycle-state.json'), sandbox: true }
+    );
+    if (lifecyclePass.decision !== 'allow') {
+      errors.push(`stop-gate: valid UI_GATE PASS should allow stop, got ${JSON.stringify(lifecyclePass)}`);
+    }
+    expectStatus('missing image', evidence, review, 'NOT_RUN', { missingImage: true });
+    const loginEvidence = { ...evidence, captures: [{ ...evidence.captures[0], actual_url: 'https://auth.cogain.com.vn/login' }] };
+    expectStatus('login redirect', loginEvidence, { ...review, evidence_digest: digestUiEvidence(loginEvidence) }, 'BLOCKED');
+    const emptyMatrix = { ...evidence, captures: [] };
+    expectStatus('empty capture matrix', emptyMatrix, { ...review, evidence_digest: digestUiEvidence(emptyMatrix) }, 'FAIL');
+    const emptyRoutes = { ...plan, routes: [] };
+    expectStatus('empty route plan', evidence, review, 'FAIL', {}, emptyRoutes);
+    const emptyViewports = { ...plan, viewports: [] };
+    expectStatus('empty viewport plan', evidence, review, 'FAIL', {}, emptyViewports);
+    const emptyStatePlan = { ...plan, routes: [{ ...plan.routes[0], state: '' }] };
+    const emptyStateEvidence = { ...evidence, captures: [{ ...evidence.captures[0], state: '' }] };
+    expectStatus('empty route state', emptyStateEvidence, { ...review, evidence_digest: digestUiEvidence(emptyStateEvidence) }, 'FAIL', {}, emptyStatePlan);
+    const originalSource = readFileSync(sourceFile, 'utf8');
+    writeFileSync(sourceFile, `${originalSource}export const changed = true;\n`);
+    expectStatus('source changed after capture', evidence, review, 'BLOCKED');
+    writeFileSync(sourceFile, originalSource);
+    const baselinePlan = { ...plan, baseline: { path: 'baseline.png', sha256: digestUiEvidence(image) } };
+    const baselineEvidence = {
+      ...evidence, plan_digest: digestUiEvidence(baselinePlan),
+      captures: [{ ...evidence.captures[0], baseline: baselinePlan.baseline }],
+    };
+    const baselineReview = {
+      ...review, plan_digest: baselineEvidence.plan_digest, evidence_digest: digestUiEvidence(baselineEvidence),
+    };
+    expectStatus('unchanged exemplar image', baselineEvidence, baselineReview, 'PASS', {}, baselinePlan);
+    expectStatus('changed exemplar image', baselineEvidence, baselineReview, 'BLOCKED', { baselineImage: createPng(320, 240, 57) }, baselinePlan);
+    const signalEvidence = {
+      ...evidence,
+      captures: [{
+        ...evidence.captures[0],
+        review_signals: [{ code: 'suspected_layout_issue', message: 'Needs independent visual review', category: 'broken', assessment: 'needs_follow_up' }],
+      }],
+    };
+    expectStatus('review category override', signalEvidence, {
+      ...review, evidence_digest: digestUiEvidence(signalEvidence),
+      signal_assessments: [{ code: 'suspected_layout_issue', message: 'Reviewer classified as visual preference', category: 'taste', assessment: 'dismissed' }],
+    }, 'PASS');
+    expectStatus('review error', evidence, { ...review, decision: 'FAIL' }, 'FAIL');
+    const missingReview = expectStatus('missing review', evidence, review, 'NOT_RUN', { missingReview: true });
+    if (missingReview.status === 'PASS') errors.push('ui-evidence fixture missing review: validator must not report PASS');
+    const invalidReview = expectStatus('invalid review JSON', evidence, review, 'FAIL', { invalidReview: true });
+    if (invalidReview.status === 'PASS') errors.push('ui-evidence fixture invalid review: validator must not report PASS');
+    for (const label of ['missing-review', 'invalid-review']) {
+      writeDocuments(plan, evidence, review, { [label === 'missing-review' ? 'missingReview' : 'invalidReview']: true });
+      const result = evaluateMainStopGate(tmpRoot, `s-ui-${label}`, {
+        lastAssistantText: ['UI_GATE: PASS', `UI_PLAN: ${paths.plan}`, `UI_EVIDENCE: ${paths.evidence}`, `UI_REVIEW: ${paths.review}`].join('\n'),
+      }, { stateFile: join(tmpRoot, `state-${label}.json`), sandbox: true });
+      if (result.decision !== 'block') errors.push(`stop-gate: ${label} must block UI_GATE PASS, got ${JSON.stringify(result)}`);
+    }
+    const unresolvedEvidence = {
+      ...evidence,
+      captures: [{
+        ...evidence.captures[0],
+        review_signals: [{ code: 'unresolved_review', message: 'Reviewer assessment is pending', category: 'broken', assessment: 'needs_follow_up' }],
+      }],
+    };
+    expectStatus('unresolved review signal', unresolvedEvidence, {
+      ...review, evidence_digest: digestUiEvidence(unresolvedEvidence),
+      signal_assessments: [{ code: 'unresolved_review', message: 'Reviewer assessment is pending', category: 'broken', assessment: 'needs_follow_up' }],
+    }, 'BLOCKED');
+    for (const [index, example] of [
+      '```text\nUI_GATE: PASS\n```',
+      '   ```long-fence\nUI_GATE: PASS\n   ```',
+      '~~~~\nUI_GATE: PASS\n~~~~',
+      '````js\nUI_GATE: PASS\n```',
+      '~~~text\nUI_GATE: PASS',
+    ].entries()) {
+      const result = evaluateMainStopGate(tmpRoot, `s-ui-fence-${index}`, { lastAssistantText: example }, {
+        stateFile: join(tmpRoot, `state-fence-${index}.json`), sandbox: true,
+      });
+      if (result.decision !== 'allow') errors.push(`stop-gate: fenced UI example ${index} must not be a PASS claim`);
+    }
+
+    function createPng(width, height, value) {
+      const crcTable = Array.from({ length: 256 }, (_, initial) => {
+        let crc = initial;
+        for (let bit = 0; bit < 8; bit++) crc = (crc & 1) ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+        return crc >>> 0;
+      });
+      const crc32 = (buffer) => {
+        let crc = 0xffffffff;
+        for (const byte of buffer) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+        return (crc ^ 0xffffffff) >>> 0;
+      };
+      const chunk = (type, data) => {
+        const name = Buffer.from(type);
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(data.length);
+        const checksum = Buffer.alloc(4);
+        checksum.writeUInt32BE(crc32(Buffer.concat([name, data])));
+        return Buffer.concat([length, name, data, checksum]);
+      };
+      const header = Buffer.alloc(13);
+      header.writeUInt32BE(width, 0);
+      header.writeUInt32BE(height, 4);
+      header.set([8, 6, 0, 0, 0], 8);
+      const rowLength = width * 4 + 1;
+      const pixels = Buffer.alloc(rowLength * height);
+      for (let y = 0; y < height; y++) {
+        const row = y * rowLength;
+        for (let x = 0; x < width; x++) {
+          const pixel = row + 1 + x * 4;
+          pixels[pixel] = value;
+          pixels[pixel + 1] = value ^ 0x5a;
+          pixels[pixel + 2] = value ^ 0xa5;
+          pixels[pixel + 3] = 255;
+        }
+      }
+      return Buffer.concat([
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+        chunk('IHDR', header),
+        chunk('IDAT', deflateSync(pixels)),
+        chunk('IEND', Buffer.alloc(0)),
+      ]);
+    }
+  } catch (error) {
+    errors.push(`ui-evidence fixtures could not exercise the validator: ${error.message}`);
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
 
 function writeCatalog() {
   const entries = [...skills.entries()].sort(([a], [b]) => a.localeCompare(b));

@@ -14,7 +14,10 @@ Rule miền trong `.agent/rules/` nạp theo trigger; không đọc lại nội 
 - Main chỉ code khi user giao rõ làm trực tiếp tại Main cho task hiện tại theo `AI_RULES.md` §6; không có ngoại lệ tự động cho task nhỏ/cơ học/gấp.
 - Không dispatch được specialist thì báo blocker, không tự chuyển sang Main code.
 - Cross-domain hoặc rủi ro cao -> `/orchestrate`
-- Dữ kiện đơn giản Main tự tra (`LOOKUP`). Nghiên cứu chuyên môn mặc định giao `researcher` (`FOCUSED`) theo chu trình **Nghiên cứu liên hồi 3 nhịp** (Định hình -> Vi-nghiên cứu khi lệch giả định -> Hội tụ bằng chứng ngoại sinh) tại `.agent/skills/research/SKILL.md` (ưu tiên `lsp` + `archetype-exemplars.json` -> `context7` -> `search_web`). Chỉ khi user yêu cầu hoặc quy trình cho phép rõ `DEEP`, Main mới chia nhiều nhánh `researcher` độc lập với ngân sách hữu hạn chốt trước. Researcher chỉ đọc, không tạo agent con; Main giữ quyền quyết định và chỉ mở lại câu hỏi khi có bằng chứng ngoại sinh mới.
+- Dữ kiện đơn giản Main tự tra (`LOOKUP`). Nghiên cứu chuyên môn chạy qua `researcher` theo 2 chế độ tại `.agent/skills/research/SKILL.md` (ưu tiên `lsp` + `archetype-exemplars.json` -> `context7` -> `search_web`):
+  - `CONVERGENT` (`FOCUSED`): cho quyết định kỹ thuật cục bộ hẹp.
+  - `EXHAUSTIVE` (`DEEP`): tự động kích hoạt khi khảo sát kiến trúc, tổng hợp đóng góp/hệ thống, thiết kế tính năng mới/liên phân hệ hoặc gỡ lỗi xuyên dịch vụ -> lập bản đồ định lượng bằng `node .agent/scripts/code-inventory.mjs` -> chia nhánh đa chiều (Thư mục x Cơ chế xuyên tầng) không cắt bớt danh mục -> chạy nhánh `Gap-Auditor` độc lập kiểm tra phần bỏ sót trước khi bàn giao.
+  Researcher chỉ đọc, không tạo agent con; Main giữ quyền quyết định.
 - Review code theo yêu cầu rõ ràng -> skill `code-reviewer` / `code-review` (hoặc `/merge-gate`, `/health` khi user gọi đích danh)
 - Trước khi giao specialist tạo mới hoặc mở rộng màn hình danh sách/form, luồng duyệt hoặc báo cáo: Main đối chiếu `.agent/skills/cogain-screen-archetypes/SKILL.md` và tự xác minh 5 bất biến nghiệp vụ theo `.agent/workflows/plan.md` từ source + `archetype-exemplars.json` + tiền lệ cùng phân hệ; chỉ điểm thực sự thuộc Vùng Đỏ chưa có tiền lệ mới đưa vào `Hộp thư Quyết định` (treo riêng nhánh đó, tiếp tục các nhánh độc lập khác).
 
@@ -32,7 +35,7 @@ Chỉ đọc `.agent/harness/README.md` khi sửa wiring; catalog `.agent/SKILLS
 | Hành vi rủi ro hoặc liên module | `CONCERNS.md` |
 | Triển khai một miền | 1 router + tối đa 2 skill đổi được quyết định |
 
-Không quét tràn service/module khác khi ranh giới đó không lỗi: ưu tiên đọc rule và các tệp mẫu đã duyệt trong `.agent/contracts/archetype-exemplars.json`; khi bài toán nằm ngoài các archetype đã đăng ký và rule chưa quy định, được mở tối đa 2 tệp chuẩn cùng phân hệ/service để xác minh tiền lệ thực tế thay vì đoán mò hoặc dừng hỏi user.
+Với tác vụ cục bộ đơn giản, ưu tiên đọc rule và các tệp mẫu đã duyệt trong `.agent/contracts/archetype-exemplars.json` kèm tiền lệ gần nhất thay vì quét tràn toàn bộ các service khác. Khi bài toán chạm quy tắc nghiệp vụ có nhiều biến thể hoặc luồng song hành (như create/update/import/transition, preview/submit, legacy/typed) hoặc ranh giới giao dịch/bù trừ/cache/phân quyền, bắt buộc mở và đối chiếu hết tất cả các luồng cùng sở hữu quy tắc đó để không bỏ sót điều kiện biên.
 Task Manifest và verifier độc lập chỉ dành cho governed work dưới `/orchestrate`.
 
 ## Workflow

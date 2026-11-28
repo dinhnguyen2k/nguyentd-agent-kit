@@ -331,7 +331,7 @@ export function evaluateBoundaryPayload(payload, options = {}) {
       const r2 = rules.test_write || {};
       const stripQuotes = (s) => s.replace(SHELL_QUOTE_RE, " ");
       const unquoted = stripQuotes(cmd);
-      const allowEphemeralLogRedirect = role !== "researcher" && role !== "reviewer";
+      const allowEphemeralLogRedirect = true;
       const baseStripped = unquoted
         .replace(/(^|[^\\])(\\\\)*\\[><]/g, "$1$2  ")
         .replace(/\d?>\s*&\s*\d/g, " ")

@@ -7,13 +7,13 @@ type CheckpointHookAPI = {
 };
 
 const ROLE_BUDGETS: Record<string, { soft: number; warn: number; checkpoint: number }> = {
-	"backend-specialist": { soft: 90, warn: 45, checkpoint: 70 },
-	"frontend-specialist": { soft: 90, warn: 45, checkpoint: 70 },
-	"test-author": { soft: 80, warn: 40, checkpoint: 60 },
-	verifier: { soft: 60, warn: 35, checkpoint: 48 },
-	reviewer: { soft: 60, warn: 35, checkpoint: 48 },
-	"security-reviewer": { soft: 60, warn: 35, checkpoint: 48 },
-	researcher: { soft: 65, warn: 40, checkpoint: 52 },
+	"backend-specialist": { soft: 130, warn: 70, checkpoint: 105 },
+	"frontend-specialist": { soft: 130, warn: 70, checkpoint: 105 },
+	"test-author": { soft: 100, warn: 55, checkpoint: 80 },
+	verifier: { soft: 90, warn: 50, checkpoint: 72 },
+	reviewer: { soft: 100, warn: 55, checkpoint: 80 },
+	"security-reviewer": { soft: 90, warn: 50, checkpoint: 72 },
+	researcher: { soft: 120, warn: 65, checkpoint: 96 },
 };
 
 /** Nhắc bàn giao theo đúng ngân sách từng vai trò, không ngắt non slice nền lớn ở turn 30/40. */
