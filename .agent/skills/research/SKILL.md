@@ -1,6 +1,6 @@
 ---
 name: research
-description: Conduct deep 2-phase exhaustive research for technical architecture, codebase inventories, cross-service flows, and design decisions. Always prioritizes full recall, structural inventory, deep implementation reading, and independent gap auditing.
+description: Conduct deep 2-phase exhaustive research. Use when investigating technical architecture, codebase inventories, cross-service flows, or design decisions with full recall and independent gap auditing.
 metadata:
   category: "research"
   source: "https://github.com/mattpocock/skills (MIT License, Copyright (c) 2026 Matt Pocock)"
