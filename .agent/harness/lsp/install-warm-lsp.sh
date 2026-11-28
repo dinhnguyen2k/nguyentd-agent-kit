@@ -40,9 +40,14 @@ elif command -v cc >/dev/null 2>&1; then
 fi
 
 if [ -n "$CC_BIN" ] && [ -f "$AGY_LSP_HOME/cogain-hook.c" ]; then
-  "$CC_BIN" -O3 -Wall -Wextra -Werror -s "$AGY_LSP_HOME/cogain-hook.c" -o "$AGY_LSP_HOME/bin/cogain-hook"
+  "$CC_BIN" -O2 -Wall -Wextra -Werror -s "$AGY_LSP_HOME/cogain-hook.c" -o "$AGY_LSP_HOME/bin/cogain-hook"
   chmod +x "$AGY_LSP_HOME/bin/cogain-hook"
   ln -sfn "$AGY_LSP_HOME/bin/cogain-hook" "$HOME/.local/bin/cogain-hook"
+fi
+
+if [ -n "$CC_BIN" ] && [ -f "$AGY_LSP_HOME/cogain-mcp-bridge.c" ]; then
+  "$CC_BIN" -O2 -Wall -Wextra -Werror -pthread -s "$AGY_LSP_HOME/cogain-mcp-bridge.c" -o "$AGY_LSP_HOME/bin/cogain-mcp-bridge"
+  chmod +x "$AGY_LSP_HOME/bin/cogain-mcp-bridge"
 fi
 
 ln -sfn "$AGY_LSP_HOME/lsp-cli.mjs" "$HOME/.local/bin/cogain-lsp"

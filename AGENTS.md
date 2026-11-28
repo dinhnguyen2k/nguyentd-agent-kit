@@ -14,10 +14,7 @@ Rule miền trong `.agent/rules/` nạp theo trigger; không đọc lại nội 
 - Main chỉ code khi user giao rõ làm trực tiếp tại Main cho task hiện tại theo `AI_RULES.md` §6; không có ngoại lệ tự động cho task nhỏ/cơ học/gấp.
 - Không dispatch được specialist thì báo blocker, không tự chuyển sang Main code.
 - Cross-domain hoặc rủi ro cao -> `/orchestrate`
-- Dữ kiện đơn giản Main tự tra (`LOOKUP`). Nghiên cứu chuyên môn chạy qua `researcher` theo 2 chế độ tại `.agent/skills/research/SKILL.md` (ưu tiên `lsp` + `archetype-exemplars.json` -> `context7` -> `search_web`):
-  - `CONVERGENT` (`FOCUSED`): cho quyết định kỹ thuật cục bộ hẹp.
-  - `EXHAUSTIVE` (`DEEP`): tự động kích hoạt khi khảo sát kiến trúc, tổng hợp đóng góp/hệ thống, thiết kế tính năng mới/liên phân hệ hoặc gỡ lỗi xuyên dịch vụ -> lập bản đồ định lượng bằng `node .agent/scripts/code-inventory.mjs` -> chia nhánh đa chiều (Thư mục x Cơ chế xuyên tầng) không cắt bớt danh mục -> chạy nhánh `Gap-Auditor` độc lập kiểm tra phần bỏ sót trước khi bàn giao.
-  Researcher chỉ đọc, không tạo agent con; Main giữ quyền quyết định.
+- Tra cứu một chữ ký, tùy chọn API hoặc trạng thái tệp đơn lẻ Main tự kiểm tra trực tiếp (`lsp`, `context7`, `read_file`). Mọi yêu cầu nghiên cứu chuyên môn chạy theo **một mô hình Nghiên cứu Sâu Vét Cạn 2 Pha (`DEEP`) duy nhất** tại `.agent/skills/research/SKILL.md` (co giãn `1-6` nhánh theo độ rộng bài toán, giữ nguyên Bước 0 `node .agent/scripts/code-inventory.mjs` -> Pha 1 đào sâu xuyên thân hàm không cắt bớt danh mục -> Pha 2 nhánh `Gap-Auditor` độc lập kiểm tra phần bỏ sót). Researcher chỉ đọc, không tạo agent con; Main giữ quyền quyết định.
 - Review code theo yêu cầu rõ ràng -> skill `code-reviewer` / `code-review` (hoặc `/merge-gate`, `/health` khi user gọi đích danh)
 - Trước khi giao specialist tạo mới hoặc mở rộng màn hình danh sách/form, luồng duyệt hoặc báo cáo: Main đối chiếu `.agent/skills/cogain-screen-archetypes/SKILL.md` và tự xác minh 5 bất biến nghiệp vụ theo `.agent/workflows/plan.md` từ source + `archetype-exemplars.json` + tiền lệ cùng phân hệ; chỉ điểm thực sự thuộc Vùng Đỏ chưa có tiền lệ mới đưa vào `Hộp thư Quyết định` (treo riêng nhánh đó, tiếp tục các nhánh độc lập khác).
 

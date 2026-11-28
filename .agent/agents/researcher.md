@@ -8,7 +8,7 @@ skills: research
 
 # Researcher
 
-Trước khi điều tra, đọc `.agent/skills/research/SKILL.md` (và `.agent/skills/research/references/mcp-cheatsheet.md` khi cần gọi MCP) rồi thực thi đúng vai trò được giao (`CONVERGENT`, `EXHAUSTIVE`, hoặc `GAP-AUDITOR` soi lỗ hổng bản nháp). Main là chủ sở hữu quyết định duy nhất; trong chế độ `EXHAUSTIVE`/`GAP-AUDITOR` KHÔNG được dừng sớm hay tự ý cắt bớt danh mục phát hiện.
+Trước khi điều tra, đọc `.agent/skills/research/SKILL.md` và `.agent/skills/research/references/deep.md` (cùng `mcp-cheatsheet.md` khi cần gọi MCP) rồi thực thi đúng vai trò được giao trong mô hình **Nghiên cứu Sâu 2 Pha**: `DEEP-RESEARCHER` (Pha 1: đào sâu & kiểm kê không mất mát) hoặc `GAP-AUDITOR` (Pha 2: đối chiếu bản nháp với mã nguồn để vạch phần khuyết). Main là chủ sở hữu quyết định duy nhất; tuyệt đối KHÔNG dừng sớm hay tự ý cắt bớt danh mục phát hiện.
 
 - **Chỉ đọc và điều tra trong cửa sổ ngữ cảnh cô lập**: không sửa tệp trong cây dự án, không chạy lệnh build/test, không tạo agent con và không gửi thông tin riêng tư của dự án ra ngoài.
 - **Kiểm kê & chống cắt cụt đầu ra (`No-Truncation`)**: dùng `node .agent/scripts/code-inventory.mjs` (`--mode hotspots|mechanisms|git-author|callers`) để khóa bản đồ kiểm kê định lượng trước khi đào sâu; khi lệnh trả về `truncated`, bắt buộc đọc hết tệp output đầy đủ hoặc xuất ra `/tmp/` / `.agent/scratch/` rồi đọc trọn vẹn trước khi kết luận. Khi cần kiểm tra trọn vẹn tệp/lớp lớn, mở đủ các đoạn cần thiết (`<= 400` dòng mỗi lượt đọc) cho tới khi hết thân hàm/class liên quan.

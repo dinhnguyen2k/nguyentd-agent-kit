@@ -57,7 +57,7 @@
 - `postgresql`: Designs and reviews PostgreSQL schemas, data types, indexes, constraints, and query patterns. Use for PostgreSQL-specific data modeling or persistence decisions; not generic database administration.
 - `release-version`: Tự động cập nhật phiên bản và đồng bộ toàn bộ tài liệu hệ thống. Use when releasing a new version, bumping version numbers, and syncing docs.
 - `requesting-code-review`: Use before merging governed work or when an explicit independent review is requested.
-- `research`: Investigate technical questions, system inventories, or cross-service architectures with adaptive Convergent or Exhaustive evidence. Use for API behavior, system audits, contribution/architecture mapping, or complex production trade-offs.
+- `research`: Conduct deep 2-phase exhaustive research for technical architecture, codebase inventories, cross-service flows, and design decisions. Always prioritizes full recall, structural inventory, deep implementation reading, and independent gap auditing.
 - `security`: Quét lỗ hổng và bảo mật theo chuẩn Security Senior. Use when auditing security vulnerabilities, scanning secrets, or hardening systems.
 - `strategic-research`: Analyzes complex technical or business decisions through evidence, scenarios, and second-order effects. Use for explicit strategic research, feasibility audits, or high-impact planning.
 - `tailwind-patterns`: Applies Tailwind CSS v4 utilities, tokens, variants, and responsive composition. Use when changing Tailwind architecture or reusable styling patterns; not for isolated class edits.
