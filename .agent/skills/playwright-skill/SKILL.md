@@ -9,34 +9,42 @@ metadata:
 
 Prefer the reusable Cogain CLIs over writing ad-hoc temporary scripts. Execute only when the user explicitly authorizes browser checks (`AI_RULES.md` §2).
 
-## 1. Reusable CLIs (Prefer These First)
+## 1. Mandatory Video Evidence Protocol (No Video = Unverified)
+
+Every Playwright verification run MUST record a real `.webm` session video for independent inspection. Reporting "tested with Playwright" or `PASS` without a verifiable video artifact + SHA-256 is prohibited.
+
+1. **`cogain-browser.cjs probe`**: automatically records a `.webm` video (custom `--video <file.webm>` or `.agent/scratch/playwright-videos/<app>-<ts>.webm`) and returns `video: { path, sha256, bytes }`. Attach that exact path + SHA-256 in your report.
+2. **`run-ui-gate.cjs capture` / `review`**: automatically records `<out>/session.webm`, embeds `video: { path: "session.webm", sha256, bytes }` into `evidence.json`, and requires `--video <sha256>` when running `review`. Missing/corrupt video fails `validate-ui-evidence`.
+3. **Custom script fallback (`run.js`)**: must pass `recordVideo: { dir: '.agent/scratch/playwright-videos', size: { width: 1440, height: 900 } }` to `browser.newContext(...)`, keep `const video = page.video()`, call `await context.close()` before `await video.path()`, and cite the saved `.webm` path + SHA-256 in the report.
+
+## 2. Reusable CLIs (Prefer These First)
 
 ### A. Quick Probe, Server Discovery & Chrome DevTools Performance (`scripts/cogain-browser.cjs`)
 ```bash
 # Detect running dev servers (ports 3001-3007)
 node .agent/skills/playwright-skill/scripts/cogain-browser.cjs detect-servers --json
 
-# Authenticated probe + DOM audit + console/HTTP capture + optional screenshot
-node .agent/skills/playwright-skill/scripts/cogain-browser.cjs probe --app bizdoc --route /sales-order --out .agent/scratch/probe.png --json
+# Authenticated probe + mandatory video (.webm) + DOM audit + console/HTTP capture
+node .agent/skills/playwright-skill/scripts/cogain-browser.cjs probe --app bizdoc --route /sales-order --out .agent/scratch/probe.png --video .agent/scratch/probe.webm --json
 
 # Chrome DevTools Protocol (CDP) metrics + resource waterfall
-node .agent/skills/playwright-skill/scripts/cogain-browser.cjs cdp-perf --app bizdoc --route /sales-order --json
+node .agent/skills/playwright-skill/scripts/cogain-browser.cjs cdp-perf --app bizdoc --route /sales-order --video .agent/scratch/perf.webm --json
 
 # Generate a schema-valid UI gate plan.json skeleton
 node .agent/skills/playwright-skill/scripts/cogain-browser.cjs draft-plan --app bizdoc --route /sales-order --source frontend/bizdoc/src/routes/_app/sales-order/index.tsx --out .agent/reports/ui-evidence/my-task/plan.json
 ```
 
 ### B. Formal UI Evidence Gate (`run-ui-gate.cjs`)
-Follow [UI Visual Gate](./sub-skills/ui-visual-gate.md) for formal evidence capture and independent review:
+Follow [UI Visual Gate](./sub-skills/ui-visual-gate.md) for formal evidence capture (screenshots + `session.webm` video) and independent review:
 ```bash
 node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan .agent/reports/ui-evidence/<task>/plan.json --out .agent/reports/ui-evidence/<task>
-node .agent/skills/playwright-skill/run-ui-gate.cjs review --evidence ... --output ... --reviewer <name> --decision PASS --image <sha256> --signal ...
+node .agent/skills/playwright-skill/run-ui-gate.cjs review --evidence ... --output ... --reviewer <name> --decision PASS --image <sha256> --video <video-sha256> --signal ...
 ```
 
 ### C. Custom Script Fallback (`run.js`)
-Only when `cogain-browser.cjs` and `run-ui-gate.cjs` cannot express a custom multi-step interaction: write to `/tmp/playwright-test-*.js` and execute via `node .agent/skills/playwright-skill/run.js /tmp/playwright-test-*.js` (runs in `os.tmpdir()` and cleans up automatically; never writes temp files into `.agent/` and never auto-installs packages).
+Only when `cogain-browser.cjs` and `run-ui-gate.cjs` cannot express a custom multi-step interaction: write to `/tmp/playwright-test-*.js` (with `recordVideo` enabled in `browser.newContext`) and execute via `node .agent/skills/playwright-skill/run.js /tmp/playwright-test-*.js` (runs in `os.tmpdir()` and cleans up automatically; never writes temp files into `.agent/` and never auto-installs packages).
 
-## 2. References & Modules
+## 3. References & Modules
 - Cogain login & monitor details: tệp nội bộ cogain-authenticated-e2e.md (nằm trong thư mục con của kỹ năng này tại repo dự án, không đồng bộ ra kit chung).
 - E2E coverage strategy & anti-patterns: [E2E Strategy](./references/e2e-strategy.md)
 - Visual gate contract: [UI Visual Gate](./sub-skills/ui-visual-gate.md)

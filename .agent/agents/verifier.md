@@ -66,7 +66,7 @@ Audit `backend/src/**` diff against the 4 gaming routes in `.agent/rules/test-en
 ### 6. Two-Stage Browser UI & E2E Gate (when browser check is authorized)
 
 - Follow `.agent/skills/playwright-skill/sub-skills/ui-visual-gate.md` and its fixed CLI only when browser use is authorized; do not create temporary scripts.
-- Read every `.png` and record an independent review tied to image digests and a reviewer other than the implementer. Main validates `PASS`; it means local visual assessment, not served-bundle proof or all E2E coverage.
+- Read every `.png` and verify the recorded Playwright `.webm` session video (`session.webm`, SHA-256 via `--video`), then record an independent review tied to image and video digests and a reviewer other than the implementer. Main validates `PASS`; never conclude `PASS` or report Playwright checks without video evidence.
 - `BLOCKED`, `NOT_RUN`, and `FAIL` are valid handoffs. Stage 2 requires separate authorization and ready dev backend/data.
 
 ## Report

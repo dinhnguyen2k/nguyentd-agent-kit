@@ -7,6 +7,16 @@
   "unevaluatedProperties": false,
   "$defs": {
     "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "video": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "bytes"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/digest" },
+        "bytes": { "type": "integer", "minimum": 1 }
+      }
+    },
     "viewport": {
       "type": "object",
       "additionalProperties": false,
@@ -169,7 +179,7 @@
     {
       "title": "Capture",
       "additionalProperties": false,
-      "required": ["kind", "version", "plan_digest", "source_before", "source_after", "base_url", "data_mode", "fixture_fulfillments", "captured_at", "captures", "runtime_errors", "unmet_preconditions"],
+      "required": ["kind", "version", "plan_digest", "source_before", "source_after", "base_url", "data_mode", "fixture_fulfillments", "captured_at", "captures", "video", "runtime_errors", "unmet_preconditions"],
       "properties": {
         "kind": { "const": "capture" },
         "version": { "const": 2 },
@@ -181,6 +191,7 @@
         "fixture_fulfillments": { "type": "integer", "minimum": 0 },
         "captured_at": { "type": "string", "format": "date-time" },
         "captures": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/capture" } },
+        "video": { "$ref": "#/$defs/video" },
         "runtime_errors": { "$ref": "#/$defs/runtimeMonitor" },
         "unmet_preconditions": { "type": "array", "items": { "type": "string" } }
       }
@@ -188,7 +199,7 @@
     {
       "title": "Review",
       "additionalProperties": false,
-      "required": ["kind", "version", "plan_digest", "evidence_digest", "reviewer", "reviewed_images", "findings", "signal_assessments", "decision"],
+      "required": ["kind", "version", "plan_digest", "evidence_digest", "reviewer", "reviewed_images", "reviewed_video", "findings", "signal_assessments", "decision"],
       "properties": {
         "kind": { "const": "review" },
         "version": { "const": 2 },
@@ -196,6 +207,7 @@
         "evidence_digest": { "$ref": "#/$defs/digest" },
         "reviewer": { "type": "string", "minLength": 1 },
         "reviewed_images": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/digest" } },
+        "reviewed_video": { "$ref": "#/$defs/digest" },
         "findings": {
           "type": "array",
           "items": {

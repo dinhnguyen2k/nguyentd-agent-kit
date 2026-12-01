@@ -107,6 +107,41 @@ pub fn make_valid_test_png(width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+pub fn make_valid_test_webm() -> Vec<u8> {
+    vec![
+        0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01, 0x42, 0xF7, 0x81, 0x01, 0x42, 0xF2,
+        0x81, 0x04, 0x42, 0xF3, 0x81, 0x08, 0x42, 0x82, 0x84, b'w', b'e', b'b', b'm', 0x42, 0x87,
+        0x81, 0x02, 0x42, 0x85, 0x81, 0x02,
+    ]
+}
+
+pub fn check_valid_webm(abs_path: &Path, root: &Path) -> Result<(u64, String), String> {
+    let meta = fs::symlink_metadata(abs_path)
+        .map_err(|_| format!("Video đối soát không tồn tại: {}", to_posix_rel(root, abs_path)))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "Video đối soát không được là symlink: {}",
+            to_posix_rel(root, abs_path)
+        ));
+    }
+    if !meta.is_file() {
+        return Err(format!(
+            "Video đối soát không phải tệp thường: {}",
+            to_posix_rel(root, abs_path)
+        ));
+    }
+    let bytes = fs::read(abs_path)
+        .map_err(|e| format!("Không đọc được video {}: {e}", to_posix_rel(root, abs_path)))?;
+    if bytes.len() < 4 || &bytes[0..4] != b"\x1A\x45\xDF\xA3" {
+        return Err(format!(
+            "Video đối soát sai định dạng WebM/EBML header: {}",
+            to_posix_rel(root, abs_path)
+        ));
+    }
+    let digest = sha256_hex(&bytes);
+    Ok((bytes.len() as u64, digest))
+}
+
 pub fn check_valid_png(abs_path: &Path, root: &Path) -> Result<(u32, u32), String> {
     let meta = fs::symlink_metadata(abs_path)
         .map_err(|_| format!("Screenshot không tồn tại: {}", to_posix_rel(root, abs_path)))?;
@@ -184,19 +219,60 @@ pub fn validate_ui_evidence_plan(root: &Path, plan: &Value) -> Vec<String> {
 }
 
 pub fn validate_ui_evidence(root: &Path, evidence: &Value) -> Vec<String> {
+    validate_ui_evidence_with_base(root, evidence, None)
+}
+
+pub fn validate_ui_evidence_with_base(
+    root: &Path,
+    evidence: &Value,
+    artifact_base: Option<&Path>,
+) -> Vec<String> {
     let mut errors = Vec::new();
     let Some(obj) = evidence.as_object() else {
         errors.push("ui-evidence phải là JSON object".to_string());
         return errors;
     };
 
-    let status = obj
-        .get("status")
-        .or_else(|| obj.get("gate_status"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if !matches!(status, "pass" | "PASS" | "ok" | "OK") {
-        errors.push(format!("ui-evidence status không đạt (`{status}`)"));
+    let kind = obj.get("kind").and_then(|v| v.as_str());
+    if kind == Some("plan") {
+        return validate_ui_evidence_plan(root, evidence);
+    }
+    if kind == Some("review") {
+        let dec = obj.get("decision").and_then(|v| v.as_str()).unwrap_or("");
+        if dec != "PASS" {
+            errors.push(format!("ui-evidence review decision không đạt (`{dec}`)"));
+        }
+        if obj
+            .get("reviewed_images")
+            .and_then(|v| v.as_array())
+            .map(|a| a.is_empty())
+            .unwrap_or(true)
+        {
+            errors.push("ui-evidence review thiếu `reviewed_images`".to_string());
+        }
+        let rev_vid = obj
+            .get("reviewed_video")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if rev_vid.len() != 64 || !rev_vid.chars().all(|c| c.is_ascii_hexdigit()) {
+            errors.push("ui-evidence review thiếu `reviewed_video` SHA-256 hợp lệ".to_string());
+        }
+        return errors;
+    }
+
+    if kind != Some("capture") {
+        let status = obj
+            .get("status")
+            .or_else(|| obj.get("gate_status"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !matches!(status, "pass" | "PASS" | "ok" | "OK") {
+            errors.push(format!("ui-evidence status không đạt (`{status}`)"));
+        }
+    } else if let Some(unmet) = obj.get("unmet_preconditions").and_then(|v| v.as_array()) {
+        if !unmet.is_empty() {
+            errors.push("ui-evidence capture còn `unmet_preconditions`".to_string());
+        }
     }
 
     if let Some(expected_digest) = obj.get("digest").and_then(|v| v.as_str()) {
@@ -286,6 +362,42 @@ pub fn validate_ui_evidence(root: &Path, evidence: &Value) -> Vec<String> {
         errors.push("ui-evidence chưa có screenshot PNG hợp lệ".to_string());
     }
 
+    let require_video = obj
+        .get("require_video")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(kind == Some("capture") || obj.get("screenshots").is_some() || obj.get("captures").is_some());
+    if require_video {
+        match obj.get("video").and_then(|v| v.as_object()) {
+            None => errors.push("ui-evidence bắt buộc phải có video đối soát (.webm)".to_string()),
+            Some(vid) => {
+                let rel = vid.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                let exp_sha = vid.get("sha256").and_then(|v| v.as_str()).unwrap_or("");
+                let exp_bytes = vid.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0);
+                if exp_sha.len() != 64 || exp_bytes == 0 {
+                    errors.push("ui-evidence `video` thiếu `sha256` hoặc `bytes` hợp lệ".to_string());
+                } else {
+                    let s = normalize_slash(rel);
+                    if s.is_empty() || s.starts_with('/') || s.contains("..") {
+                        errors.push(format!("Đường dẫn video phải relative trong repo: {rel}"));
+                    } else {
+                        let abs_vid = match artifact_base {
+                            Some(base) if base.join(&s).exists() => base.join(&s),
+                            _ => root.join(&s),
+                        };
+                        match check_valid_webm(&abs_vid, root) {
+                            Ok((actual_bytes, actual_sha)) => {
+                                if actual_bytes != exp_bytes || actual_sha != exp_sha {
+                                    errors.push("ui-evidence `video` mismatch bytes hoặc sha256".to_string());
+                                }
+                            }
+                            Err(e) => errors.push(e),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if let Some(plan) = obj.get("plan") {
         errors.extend(validate_ui_evidence_plan(root, plan));
     }
@@ -320,7 +432,7 @@ pub fn validate_ui_evidence_files(root: &Path, paths: &[String]) -> Result<(), V
             errors.push(format!("Tệp evidence không phải JSON hợp lệ: {p}"));
             continue;
         };
-        errors.extend(validate_ui_evidence(root, &val));
+        errors.extend(validate_ui_evidence_with_base(root, &val, abs.parent()));
     }
     if errors.is_empty() {
         Ok(())

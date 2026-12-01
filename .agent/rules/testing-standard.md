@@ -31,7 +31,7 @@ interruptMode: never
 2. **Integration Tests (20%)**:
    - Backend: **xUnit** + PostgreSQL thật qua `IntegrationTestBase` (bắt buộc cho hành vi phụ thuộc DB như case-sensitivity, JSON column, `EF.Functions`).
 3. **E2E Tests (10%)**:
-   - Frontend: **Playwright** (kịch bản đăng nhập Authentik và luồng người dùng theo `.agent/skills/playwright-skill`), chạy chỉ khi người dùng yêu cầu.
+   - Frontend: **Playwright** (kịch bản đăng nhập Authentik và luồng người dùng theo `.agent/skills/playwright-skill`), chạy chỉ khi người dùng yêu cầu; **bắt buộc quay video `.webm` đối soát** và đính kèm đường dẫn video + SHA-256 trong báo cáo (cấm báo cáo không có video minh chứng).
 
 ---
 

@@ -168,14 +168,22 @@ async function capture(root, planPath, outDir) {
   let context;
   let page;
   let monitors;
+  let video;
+  let videoInfo;
   let fixtureStats = { count: 0 };
   const captures = [];
   const startedAt = new Date().toISOString();
+  const os = require('node:os');
+  const videoTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogain-ui-video-'));
   try {
     try {
       browser = await chromium.launch({ headless: true });
-      context = await browser.newContext({ viewport: plan.viewports[0] });
+      context = await browser.newContext({
+        viewport: plan.viewports[0],
+        recordVideo: { dir: videoTempDir, size: plan.viewports[0] },
+      });
       page = await context.newPage();
+      video = page.video();
     } catch {
       throw fail('BLOCKED', 'Browser executable or page context is unavailable');
     }
@@ -274,15 +282,38 @@ async function capture(root, planPath, outDir) {
         unmet_preconditions: audit.unmet_preconditions,
       });
     }
+    monitors?.detach();
+    await page?.close().catch(() => {});
+    await context?.close().catch(() => {});
+    await browser?.close().catch(() => {});
+    browser = null;
+    const rawVideoPath = video ? await video.path().catch(() => null) : null;
+    if (!rawVideoPath || !fs.existsSync(rawVideoPath)) {
+      throw fail('BLOCKED', 'Playwright verification video recording (.webm) was not produced');
+    }
+    const videoBuf = fs.readFileSync(rawVideoPath);
+    if (videoBuf.length < 4 || videoBuf[0] !== 0x1a || videoBuf[1] !== 0x45 || videoBuf[2] !== 0xdf || videoBuf[3] !== 0xa3) {
+      throw fail('BLOCKED', 'Playwright verification video recording is not a valid WebM/EBML file');
+    }
+    const videoFilename = 'session.webm';
+    const videoDest = path.join(artifactDir, videoFilename);
+    writeOnce(root, videoDest, videoBuf);
+    videoInfo = {
+      path: videoFilename,
+      sha256: sha(videoBuf),
+      bytes: videoBuf.length,
+    };
   } finally {
     monitors?.detach();
     await browser?.close().catch(() => {});
+    fs.rmSync(videoTempDir, { recursive: true, force: true });
   }
   if (['mock', 'mixed'].includes(plan.data.mode) && fixtureStats.count === 0) throw fail('BLOCKED', 'Mock mode did not fulfill any planned fixture request');
   const after = await localSourceIdentity(root, plan.source_paths);
   const evidence = {
     kind: 'capture', version: 2, plan_digest: files.digestUiEvidence(plan),
     source_before: before, source_after: after, base_url: baseUrl.origin, data_mode: plan.data.mode, fixture_fulfillments: fixtureStats.count, captured_at: startedAt, captures,
+    video: videoInfo,
     runtime_errors: safeMonitorResult(monitors),
     unmet_preconditions: JSON.stringify(before) !== JSON.stringify(after) ? ['Local UI source changed during capture'] : [],
   };
@@ -299,7 +330,7 @@ function parseReviewArguments(args) {
     if (option === '--image') values.images.push(value);
     else if (option === '--finding') values.findings.push(value);
     else if (option === '--signal') values.signals.push(value);
-    else if (['--evidence', '--output', '--reviewer', '--decision'].includes(option) && values[option.slice(2)] === undefined) values[option.slice(2)] = value;
+    else if (['--evidence', '--output', '--reviewer', '--decision', '--video'].includes(option) && values[option.slice(2)] === undefined) values[option.slice(2)] = value;
     else throw fail('NOT_RUN', `Unsupported review option: ${option}`);
   }
   return values;
@@ -307,8 +338,8 @@ function parseReviewArguments(args) {
 
 function recordReview(root, args) {
   const values = parseReviewArguments(args);
-  if (!values.evidence || !values.output || !values.reviewer || !['PASS', 'FAIL'].includes(values.decision) || !values.images.length) {
-    throw fail('NOT_RUN', 'Review requires evidence, output, reviewer, decision, and at least one explicit --image digest');
+  if (!values.evidence || !values.output || !values.reviewer || !['PASS', 'FAIL'].includes(values.decision) || !values.images.length || !values.video) {
+    throw fail('NOT_RUN', 'Review requires evidence, output, reviewer, decision, --video <sha256>, and at least one explicit --image digest');
   }
   const evidencePath = safeLocal(root, values.evidence, 'evidence');
   const evidence = JSON.parse(fs.readFileSync(evidencePath, 'utf8'));
@@ -340,9 +371,12 @@ function recordReview(root, args) {
   if (values.decision === 'PASS' && signalAssessments.some((item) => item.assessment === 'confirmed' && item.category !== 'taste')) throw fail('FAIL', 'PASS review cannot confirm broken/system-drift signals');
   const review = {
     kind: 'review', version: 2, plan_digest: evidence.plan_digest,
-    reviewer: values.reviewer, reviewed_images: values.images, findings, signal_assessments: signalAssessments,
+    reviewer: values.reviewer, reviewed_images: values.images, reviewed_video: values.video, findings, signal_assessments: signalAssessments,
     decision: values.decision,
   };
+  if (!evidence.video?.sha256 || values.video !== evidence.video.sha256) {
+    throw fail('FAIL', 'Review must reference the recorded capture video digest via --video <sha256>');
+  }
   return api().then(({ digestUiEvidence }) => {
     review.evidence_digest = digestUiEvidence(evidence);
     const expectedSignals = new Set((evidence.captures || []).flatMap((capture) => capture.review_signals.map((signal) => signal.code)));
@@ -361,7 +395,7 @@ function printHelp() {
 
 Usage:
   node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan <plan.json> --out <directory>
-  node .agent/skills/playwright-skill/run-ui-gate.cjs review --evidence <capture.json> --output <review.json> --reviewer <name> --decision <PASS|FAIL> --image <sha256> [--finding <category:severity:message>] [--signal <code=category:assessment>]
+  node .agent/skills/playwright-skill/run-ui-gate.cjs review --evidence <capture.json> --output <review.json> --reviewer <name> --decision <PASS|FAIL> --image <sha256> --video <sha256> [--finding <category:severity:message>] [--signal <code=category:assessment>]
   node .agent/skills/playwright-skill/run-ui-gate.cjs --help`);
 }
 

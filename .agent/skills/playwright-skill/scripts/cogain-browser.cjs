@@ -50,6 +50,7 @@ Options:
   --route </path>        Đường dẫn route bắt đầu bằng '/' (vd: /sales-order)
   --viewport <WxH>       Kích thước viewport (mặc định: 1440x900)
   --out <file>           Đường dẫn lưu PNG (probe) hoặc plan.json (draft-plan)
+  --video <file.webm>    Đường dẫn lưu video đối soát (.webm; probe tự động ghi nếu bỏ trống)
   --source <csv>         Danh sách source_paths (cho draft-plan)
   --implementer <name>   Tên implementer (mặc định: frontend-specialist, cho draft-plan)
   --root <dir>           Thư mục gốc checkout đích (mặc định: git toplevel hoặc cwd)
@@ -99,6 +100,7 @@ function parseArgs(argv) {
     route: '/',
     viewport: '1440x900',
     out: null,
+    video: null,
     source: [],
     implementer: 'frontend-specialist',
     root: null,
@@ -111,6 +113,7 @@ function parseArgs(argv) {
     else if (arg === '--route' && argv[i + 1]) opts.route = argv[++i];
     else if (arg === '--viewport' && argv[i + 1]) opts.viewport = argv[++i];
     else if (arg === '--out' && argv[i + 1]) opts.out = argv[++i];
+    else if (arg === '--video' && argv[i + 1]) opts.video = argv[++i];
     else if (arg === '--implementer' && argv[i + 1]) opts.implementer = argv[++i];
     else if (arg === '--root' && argv[i + 1]) opts.root = argv[++i];
     else if (arg === '--source' && argv[i + 1]) {
@@ -227,13 +230,44 @@ async function runProbeOrPerf(opts, targetRoot) {
   }
 
   const { auditUiSurface } = require(path.join(SKILL_DIR, 'lib', 'ui-visual-audit.js'));
+  const crypto = require('node:crypto');
+  const shouldRecordVideo = opts.command === 'probe' || Boolean(opts.video);
+  let videoOutAbs = null;
+  if (shouldRecordVideo) {
+    const defaultRel = opts.out
+      ? opts.out.replace(/\.[a-z0-9]+$/i, '.webm')
+      : path.join('.agent', 'scratch', 'playwright-videos', `${opts.app}-${Date.now()}.webm`);
+    videoOutAbs = path.resolve(targetRoot, opts.video || defaultRel);
+    fs.mkdirSync(path.dirname(videoOutAbs), { recursive: true });
+    const realParent = fs.realpathSync(path.dirname(videoOutAbs));
+    if (realParent !== targetRoot && !realParent.startsWith(`${targetRoot}${path.sep}`)) {
+      return {
+        code: EXIT.POLICY_DENY,
+        payload: {
+          schema_version: SCHEMA_VERSION,
+          status: 'blocked',
+          error: 'Đường dẫn --video thoát ra ngoài checkout đích.',
+          scope: { command: opts.command },
+          findings: [],
+          changes: [],
+          skipped: [],
+          verification: { status: 'blocked' },
+        },
+      };
+    }
+  }
+  const videoTempDir = shouldRecordVideo ? fs.mkdtempSync(path.join(os.tmpdir(), 'cogain-browser-video-')) : null;
   let browser;
   let context;
   let monitors;
   try {
     browser = await pw.chromium.launch({ headless: true });
-    context = await browser.newContext({ viewport: opts.vp });
+    context = await browser.newContext({
+      viewport: opts.vp,
+      ...(shouldRecordVideo ? { recordVideo: { dir: videoTempDir, size: opts.vp } } : {}),
+    });
     const page = await context.newPage();
+    const pageVideo = shouldRecordVideo ? page.video() : null;
     let cdp = null;
     if (opts.command === 'cdp-perf') {
       cdp = await context.newCDPSession(page);
@@ -274,6 +308,41 @@ async function runProbeOrPerf(opts, targetRoot) {
         await page.screenshot({ path: outAbs, fullPage: false });
         savedShot = path.relative(targetRoot, outAbs);
       }
+      let savedVideo = null;
+      monitors?.detach();
+      await page.close().catch(() => {});
+      await context.close().catch(() => {});
+      await browser.close().catch(() => {});
+      browser = null;
+      if (shouldRecordVideo && pageVideo && videoOutAbs) {
+        const rawVid = await pageVideo.path().catch(() => null);
+        if (rawVid && fs.existsSync(rawVid)) {
+          const vbuf = fs.readFileSync(rawVid);
+          if (vbuf.length >= 4 && vbuf[0] === 0x1a && vbuf[1] === 0x45 && vbuf[2] === 0xdf && vbuf[3] === 0xa3) {
+            fs.writeFileSync(videoOutAbs, vbuf);
+            savedVideo = {
+              path: path.relative(targetRoot, videoOutAbs),
+              sha256: crypto.createHash('sha256').update(vbuf).digest('hex'),
+              bytes: vbuf.length,
+            };
+          }
+        }
+      }
+      if (!savedVideo) {
+        return {
+          code: EXIT.FAIL,
+          payload: {
+            schema_version: SCHEMA_VERSION,
+            status: 'failed',
+            error: 'Playwright probe bắt buộc quay video đối soát (.webm) nhưng không ghi được video hợp lệ.',
+            scope: { command: 'probe', app: opts.app, route: opts.route },
+            findings: [],
+            changes: [],
+            skipped: [],
+            verification: { status: 'failed' },
+          },
+        };
+      }
       return {
         code: EXIT.OK,
         payload: {
@@ -284,6 +353,7 @@ async function runProbeOrPerf(opts, targetRoot) {
             {
               final_url: driver.safeUrl(page.url()),
               screenshot: savedShot,
+              video: savedVideo,
               confirmed_errors: audit.confirmed_errors,
               review_signals: audit.review_signals,
               console_errors: monitors.consoleErrors.map((e) => ({ type: e.type, text: redactText(e.text) })),
@@ -364,6 +434,7 @@ async function runProbeOrPerf(opts, targetRoot) {
   } finally {
     monitors?.detach();
     await browser?.close().catch(() => {});
+    if (videoTempDir) fs.rmSync(videoTempDir, { recursive: true, force: true });
   }
 }
 

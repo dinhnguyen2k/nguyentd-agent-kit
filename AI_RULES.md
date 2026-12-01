@@ -34,6 +34,7 @@ Khi gặp điểm chưa tường minh hoặc doc/comment cũ lệch code, phân 
 - Thay đổi phải cục bộ nhỏ nhất và tương thích ngược.
 - Ranh giới vai trò và quyền chạy test: `.agent/rules/test-enforcement.md`, cưỡng chế bằng hook chứ không bằng lời dặn.
 - Quyền dùng dữ liệu thật/seed và trạng thái kiểm định giao diện `PASS`/`FAIL`/`BLOCKED`/`NOT_RUN` theo [cổng UI local](.agent/skills/playwright-skill/sub-skills/ui-visual-gate.md); không làm phát sinh quyền chạy browser/build/test.
+- **Minh chứng video Playwright (bắt buộc)**: mọi lần chạy Playwright kiểm định giao diện hoặc luồng người dùng (`run-ui-gate.cjs`, `cogain-browser.cjs probe`, hoặc script qua `run.js`) **bắt buộc phải quay video `.webm` đối soát**, đính kèm đường dẫn file video + SHA-256 trong báo cáo và đối chiếu qua `cogain-fast validate-ui-evidence`. Cấm báo cáo đã kiểm tra Playwright hoặc kết luận `PASS` khi không có video đối soát.
 
 ## 5. Chọn Giải Pháp & Nghiên Cứu Liên Hồi
 Xếp hạng theo correctness, simplicity, robustness, maintainability; không lấy chi phí phát triển (số dòng diff, số bước, token) làm tiêu chí chọn phương án (`.agent/rules/solution-complexity.md`).

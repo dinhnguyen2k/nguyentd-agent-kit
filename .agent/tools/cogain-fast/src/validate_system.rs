@@ -18,8 +18,8 @@ use crate::ui_audit::{
     inspect_app_palette_pub, validate_ux_blueprint_pub,
 };
 use crate::ui_evidence::{
-    compute_ui_source_identity, digest_ui_evidence, make_valid_test_png, validate_ui_evidence,
-    validate_ui_evidence_files,
+    compute_ui_source_identity, digest_ui_evidence, make_valid_test_png, make_valid_test_webm,
+    validate_ui_evidence, validate_ui_evidence_files,
 };
 use rayon::prelude::*;
 use regex::Regex;
@@ -2487,6 +2487,11 @@ fn validate_ui_evidence_fixtures(ctx: &mut ValidatorCtx) {
     let _ = fs::write(troot.join(target_png_rel), &valid_png);
     let _ = fs::write(app_pub.join("brand.png"), &valid_png);
 
+    let valid_webm = make_valid_test_webm();
+    let target_webm_rel = ".agent/reports/ui-evidence/session.webm";
+    let _ = fs::write(troot.join(target_webm_rel), &valid_webm);
+    let webm_sha = sha256_hex(&valid_webm);
+
     let source_paths = vec![
         "frontend/bizdoc/src/main.tsx".to_string(),
         "frontend/bizdoc/index.html".to_string(),
@@ -2501,6 +2506,11 @@ fn validate_ui_evidence_fixtures(ctx: &mut ValidatorCtx) {
         "page_errors": 0,
         "failed_requests": 0,
         "screenshots": [target_png_rel],
+        "video": {
+            "path": target_webm_rel,
+            "sha256": webm_sha,
+            "bytes": valid_webm.len()
+        },
         "checks": [
             { "name": "render-list", "passed": true, "screenshot": target_png_rel }
         ],
@@ -2732,6 +2742,22 @@ fn validate_ui_evidence_fixtures(ctx: &mut ValidatorCtx) {
                 "ui-evidence fixture 18b (fenced UI example {idx}) must not block"
             ));
         }
+    }
+
+    // 19. Missing video or invalid WebM header must fail
+    let mut no_vid = base_ev.clone();
+    if let Some(m) = no_vid.as_object_mut() {
+        m.remove("video");
+    }
+    no_vid["digest"] = json!(digest_ui_evidence(&no_vid));
+    if validate_ui_evidence(troot, &no_vid).is_empty() {
+        ctx.errors
+            .push("ui-evidence fixture 19a (missing video) must fail".to_string());
+    }
+    let _ = fs::write(troot.join(target_webm_rel), b"NOT_A_WEBM_FILE");
+    if validate_ui_evidence(troot, &base_ev).is_empty() {
+        ctx.errors
+            .push("ui-evidence fixture 19b (invalid WebM video) must fail".to_string());
     }
 }
 
