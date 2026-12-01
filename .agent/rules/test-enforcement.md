@@ -33,7 +33,7 @@ description: "When the user explicitly requests running tests, authoring tests v
 
 ### Cưỡng chế ở runtime, không phải lời dặn
 
-Ba luật dưới đây do PreToolUse hook `bash .agent/scripts/cogain-fast.sh guard` (`.agent/tools/cogain-fast/src/guard.rs`, wiring tại `.claude/settings.json`) thực thi, đọc cấu hình từ `.agent/contracts/agent-registry.json`:
+Ba luật dưới đây do PreToolUse hook `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`, wiring tại `.claude/settings.json`) thực thi, đọc cấu hình từ `.agent/contracts/agent-registry.json`:
 
 | Rule | Chặn gì | Role được phép |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ Ba luật dưới đây do PreToolUse hook `bash .agent/scripts/cogain-fast.sh g
 | R3 | Sửa chính file cấu hình enforcement (registry, guard, settings) | `maintainer` |
 
 `verifier` và `test-author` là subagent thật trong `.claude/agents/`, nên `verifier` không được cấp Edit/Write ở tầng runtime.
-Harness không có hook (Codex, Antigravity, CI) dùng chung bộ luật qua CLI: `bash .agent/scripts/cogain-fast.sh guard --check-command "<cmd>"`, exit 2 là bị chặn.
+Harness không có hook (Codex, Antigravity, CI) dùng chung bộ luật qua CLI: `cogain-fast guard --check-command "<cmd>"`, exit 2 là bị chặn.
 
 Role mặc định là `implementer`, chặt nhất. Nếu cần chạy trực tiếp tại phiên chính, người dùng tự mở cổng bằng `! .agent/scripts/agent-role.sh verifier`; dùng `.agent/scripts/agent-role.sh show` để xem thời gian còn lại.
 Khai báo cho đúng một lệnh thì đặt `COGAIN_AGENT_ROLE=verifier` ở đầu dòng lệnh; cách này luôn hiện trong transcript nên không giấu được.

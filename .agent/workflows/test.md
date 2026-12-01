@@ -15,7 +15,7 @@ $ARGUMENTS
 - Viết/sửa test thuộc `test-author`; chạy test/coverage thuộc `verifier` hoặc `test-author` khi user yêu cầu rõ hành động và scope.
 - Không suy ra quyền chạy từ kế hoạch, risk level hay yêu cầu bàn giao; production writer không sửa test, test trái spec thì dừng với `test-spec-conflict`.
 - Single-slice chỉ lưu compact contract/checkpoint nếu cần handoff/resume; multi-slice dùng `.agent/planning/{task-slug}/00-OVERVIEW.md` và `TASK-*.md`.
-- Scope/acceptance chỉ nằm trong canonical TASK với metadata `task-contract`; reuse `bash .agent/scripts/cogain-fast.sh task-contract`, không tạo parser riêng.
+- Scope/acceptance chỉ nằm trong canonical TASK với metadata `task-contract`; reuse `cogain-fast task-contract`, không tạo parser riêng.
 - Chỉ coordinator cập nhật overview lifecycle/state, không sao chép acceptance vào overview.
 - Governed manifest được derive từ TASK metadata, không sửa tay; packet bàn giao mang contract snapshot identity và supersession để không dùng contract cũ.
 - Kịch bản, command thực sự chạy, kết quả RED/GREEN, Pass/Fail, coverage và giới hạn kiểm chứng được trả trong câu trả lời hoặc liên kết evidence đã được phép lưu.

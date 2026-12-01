@@ -31,7 +31,7 @@ Nếu target/version chưa xác định được từ repo và yêu cầu, hỏi
 Không gọi lệnh cũ, dựng script thay thế hoặc tuyên bố mọi version đã tự đồng bộ.
 Đọc producer release của target nếu có; thiếu producer cần thiết thì báo prerequisite còn thiếu, không giả lập kết quả.
 Đồng bộ tài liệu được yêu cầu theo `.agent/workflows/update-docs.md`.
-Catalog có producer riêng `bash .agent/scripts/cogain-fast.sh validate-system --write-catalog`, chỉ chạy khi được phép generation và static validation, không dùng nó như release engine.
+Catalog có producer riêng `cogain-fast validate-system --write-catalog`, chỉ chạy khi được phép generation và static validation, không dùng nó như release engine.
 Không sửa tay CHANGELOG ngay cả khi release notes được yêu cầu; dùng producer đã xác minh và được phép, hoặc trả nội dung đề xuất trong chat khi thiếu producer.
 
 ## 3. Bàn giao và xuất bản

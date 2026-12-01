@@ -11,10 +11,10 @@ metadata:
 Dùng CLI này thay cho lệnh `psql` kèm mật khẩu trực tiếp (chống lộ secret `R5-secret-inline`, chạy trong `BEGIN TRANSACTION READ ONLY` + timeout 5s + tự ẩn cột nhạy cảm):
 
 ```bash
-bash .agent/scripts/cogain-fast.sh pg-readonly tables --service ServiceDesk --json
-bash .agent/scripts/cogain-fast.sh pg-readonly columns --service ServiceDesk --table work_items --json
-bash .agent/scripts/cogain-fast.sh pg-readonly indexes --service ServiceDesk --table work_items --json
-bash .agent/scripts/cogain-fast.sh pg-readonly explain --service ServiceDesk --sql "SELECT id FROM work_items LIMIT 10" --json
+cogain-fast pg-readonly tables --service ServiceDesk --json
+cogain-fast pg-readonly columns --service ServiceDesk --table work_items --json
+cogain-fast pg-readonly indexes --service ServiceDesk --table work_items --json
+cogain-fast pg-readonly explain --service ServiceDesk --sql "SELECT id FROM work_items LIMIT 10" --json
 ```
 
 ## 2. Hard DoD Extension (Mandatory for Schema/Index/Query Changes)

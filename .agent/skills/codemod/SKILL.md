@@ -17,15 +17,15 @@ description: Apply safe AST-based codemods instead of manual repetitive edits. U
 
 ## 2. Cách chạy (Dry-run mặc định, ưu tiên Rust `cogain-fast`)
 ```bash
-bash .agent/scripts/cogain-fast.sh codemod list --json
+cogain-fast codemod list --json
 
 # Xem trước unified diff + lý do bỏ qua (không ghi đĩa)
-bash .agent/scripts/cogain-fast.sh codemod preview \
+cogain-fast codemod preview \
   --transform query-initial-loading \
   --paths frontend/bizdoc/src/routes/_app/foo/ --diff
 
 # Áp dụng thật (bắt buộc --paths tường minh; có thể kèm --mapping approved.json khóa sha256)
-bash .agent/scripts/cogain-fast.sh codemod apply \
+cogain-fast codemod apply \
   --transform zod-guid \
   --paths frontend/erp/src/routes/_app/foo/form.schema.ts --json
 ```

@@ -12,32 +12,32 @@ Sub-Skill này đi kèm với **Tool rà soát tự động bằng Rust (`cogain
 ### Cách sử dụng khi kiểm tra hiệu năng LINQ (on-demand):
 Chạy công cụ quét nhanh chỉ đọc trên các tệp C# phạm vi hẹp khi tối ưu hiệu năng hoặc theo yêu cầu user (`AI_RULES.md` §2):
 ```bash
-bash .agent/scripts/cogain-fast.sh scan-linq --no-report
+cogain-fast scan-linq --no-report
 ```
 
 Nếu cần quét đúng file đang xử lý:
 ```bash
-bash .agent/scripts/cogain-fast.sh scan-linq --files backend/src/Services/MasterData/MasterData.Services/Implement/Products/ProductService.Import.cs
+cogain-fast scan-linq --files backend/src/Services/MasterData/MasterData.Services/Implement/Products/ProductService.Import.cs
 ```
 
 Nếu cần quét full toàn bộ backend (legacy mode):
 ```bash
-bash .agent/scripts/cogain-fast.sh scan-linq --all
+cogain-fast scan-linq --all
 ```
 
 Nếu cần report JSON để parse tự động:
 ```bash
-bash .agent/scripts/cogain-fast.sh scan-linq --report-format json --report-file .agent/reports/scan-linq-report.json
+cogain-fast scan-linq --report-format json --report-file .agent/reports/scan-linq-report.json
 ```
 
 Nếu muốn tự động dọn `using` không còn dùng (unused usings) chỉ trong đúng scope file đang quét:
 ```bash
-bash .agent/scripts/cogain-fast.sh scan-linq --cleanup-unused-usings
+cogain-fast scan-linq --cleanup-unused-usings
 ```
 
 Khi cần dọn theo file cụ thể:
 ```bash
-bash .agent/scripts/cogain-fast.sh scan-linq --files backend/src/Services/MasterData/MasterData.Services/Implement/Production/SemiFinishedGoodService.Import.cs --cleanup-unused-usings
+cogain-fast scan-linq --files backend/src/Services/MasterData/MasterData.Services/Implement/Production/SemiFinishedGoodService.Import.cs --cleanup-unused-usings
 ```
 
 Nếu script phát hiện vi phạm, hãy tiến hành sửa mã nguồn theo đúng gợi ý của script trước khi bàn giao công việc.

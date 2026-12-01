@@ -9,7 +9,7 @@ description: "When updating documentation, adding new skills, workflows, rules, 
 - Skill hoạt động đặt tại `.agent/skills/<name>/SKILL.md` với `name` khớp tên thư mục và `description` nêu rõ điều kiện kích hoạt.
 - Khi cách ly skill sang `.agent/quarantine/skills/<name>`, cập nhật `.agent/knowledge/skill-governance.json` (`name`, `reason`, `ownerAfterCleanup`) và gỡ các tham chiếu `[skill:<name>]` cũ.
 - Cập nhật kịch bản eval trong `.agent/evals/cases/*.json` (bắt buộc với skill `cogain-*`) cùng các bảng định tuyến liên quan (`.agent/skills/<router>/SKILL.md`, `.agent/agents/*.md`).
-- CẤM sửa tay `.agent/SKILLS.md` (`AI_RULES.md` §8); chỉ chạy `bash .agent/scripts/cogain-fast.sh validate-system --write-catalog` để cập nhật catalog khi được phép.
+- CẤM sửa tay `.agent/SKILLS.md` (`AI_RULES.md` §8); chỉ chạy `cogain-fast validate-system --write-catalog` để cập nhật catalog khi được phép.
 
 ## 2. Khi đổi Workflow, Agent hoặc Harness Wiring
 - Khi thêm hoặc xóa workflow trong `.agent/workflows/*.md`, cập nhật bảng tra cứu tại `.agent/workflows/README.md`.

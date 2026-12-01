@@ -13,7 +13,7 @@ $ARGUMENTS
 - **Khớp `AI_RULES.md` §2 (dòng 21)**: Mặc định điều tra bằng bằng chứng hiện có (stack trace, log, mô tả lỗi user cung cấp) và trace code path tĩnh. **CẤM tự khởi động app, chạy build hoặc chạy test để reproduce bug hay kiểm chứng sau sửa** trừ khi người dùng yêu cầu đích danh lệnh và phạm vi đó.
 - Khi được yêu cầu sửa, single-slice chỉ cần compact contract/checkpoint nếu handoff/resume cần nó.
   Multi-slice dùng `.agent/planning/{task-slug}/00-OVERVIEW.md` và `TASK-*.md`; scope/acceptance chỉ editable trong TASK, coordinator sở hữu lifecycle/index/blocker/link evidence trong overview.
-- Governed manifest được sinh từ `task-contract` metadata qua `bash .agent/scripts/cogain-fast.sh task-contract`, không nhập tay bản sao.
+- Governed manifest được sinh từ `task-contract` metadata qua `cogain-fast task-contract`, không nhập tay bản sao.
   Packet mang contract version/hash và source snapshot identity; contract đổi thì phát packet mới và supersede packet cũ.
 - Không tạo PLAN/implementation_plan/walkthrough/handoff lặp nội dung.
   Research chỉ persist khi user yêu cầu, tại `.agent/artifacts`, không ghi mới vào reports/artifacts.
@@ -26,7 +26,7 @@ $ARGUMENTS
 **Mission**: Isolate the exact point of failure and formulate a hypothesis from existing evidence and static code-path tracing.
 
 - **Action**: Read the Stack Trace or Terminal Logs. Trace **toàn trình chuỗi gọi, ranh giới giao dịch/bù trừ/retry, bộ nhớ đệm và sự kiện bất đồng bộ** từ đầu đến cuối thay vì dừng ngay ở dòng báo lỗi đầu tiên (`file:line`).
-- **Action**: Quét nhanh các hàm/dịch vụ anh em dùng cùng mẫu trong phân hệ (`rg` hoặc `bash .agent/scripts/cogain-fast.sh inventory --mode callers --symbol <Tên>`) để phát hiện luôn các điểm khác mắc cùng một lỗi gốc.
+- **Action**: Quét nhanh các hàm/dịch vụ anh em dùng cùng mẫu trong phân hệ (`rg` hoặc `cogain-fast inventory --mode callers --symbol <Tên>`) để phát hiện luôn các điểm khác mắc cùng một lỗi gốc.
 - **Action**: Use "The 5 Whys" to form a hypothesis about the root cause.
 - **DNA Link**: Consult `rules/error-logging.md` to see if this is a known recurring issue.
 

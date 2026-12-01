@@ -21,7 +21,7 @@ Tài liệu này khóa giao thức lập kế hoạch, chia slice, giao việc (
 1. **Đọc đủ ngữ cảnh sống**:
    - Đọc mã nguồn trực tiếp tại điểm chạm, caller/consumer liên quan và test gần nhất thay vì đọc tràn cả repo.
    - Khi quy tắc nghiệp vụ có nhiều luồng song hành (tạo, cập nhật, tab con, import Excel, preview/submit, chuyển bước duyệt), bắt buộc đối chiếu hết tất cả các luồng cùng sở hữu quy tắc đó trước khi chốt recipe.
-   - Khi bài toán cần kiểm kê rộng (`DEEP`), dùng `bash .agent/scripts/cogain-fast.sh inventory` (`--mode hotspots|mechanisms|agent-system|frontend-ux-drift`) kết hợp `lsp` (`find_definition`, `find_references`) và `context7`.
+   - Khi bài toán cần kiểm kê rộng (`DEEP`), dùng `cogain-fast inventory` (`--mode hotspots|mechanisms|agent-system|frontend-ux-drift`) kết hợp `lsp` (`find_definition`, `find_references`) và `context7`.
 2. **5 Bất biến Nghiệp vụ Bắt buộc (khi tạo/mở rộng màn hình, form, luồng duyệt hoặc báo cáo)**:
    Đối chiếu `[skill:cogain-screen-archetypes]` và `.agent/contracts/archetype-exemplars.json` để khóa trước:
    1. Trạng thái vòng đời hợp lệ được tính số liệu (`EWorkItemStatus.Closed` so với trạng thái nội bộ).
@@ -53,7 +53,7 @@ Tài liệu này khóa giao thức lập kế hoạch, chia slice, giao việc (
 ## 4. Cổng Trước & Sau Dispatch
 
 1. **Pre-dispatch**:
-   - Đọc `readTaskContract(repoRoot, contractPath)` khi dùng TASK canonical; lane governed `/orchestrate` dẫn xuất manifest v2 qua `deriveTaskManifest(contract)` hoặc `bash .agent/scripts/cogain-fast.sh task-contract manifest --contract <TASK> --output <manifest>`.
+   - Đọc `readTaskContract(repoRoot, contractPath)` khi dùng TASK canonical; lane governed `/orchestrate` dẫn xuất manifest v2 qua `deriveTaskManifest(contract)` hoặc `cogain-fast task-contract manifest --contract <TASK> --output <manifest>`.
    - Đối chiếu `computeSourceIdentity` xem mã nguồn nền có đổi không.
    - Phân biệt `structural gate` (`dispatch-contract.ts` kiểm schema/field/độ tồn tại dòng evidence) với `semantic gate` (Main chịu trách nhiệm đọc đủ source, logic nghiệp vụ và `mapping`).
 2. **Nghiệm thu tại Main**:

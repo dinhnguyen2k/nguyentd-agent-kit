@@ -28,7 +28,7 @@ Sửa qua bất kỳ symlink nào cũng sửa nguồn chung và ảnh hưởng m
 
 Chuyển các Treehouse hiện có của cùng repo:
 ```bash
-COGAIN_AGENT_ROLE=maintainer bash .agent/scripts/cogain-fast.sh treehouse --all
+COGAIN_AGENT_ROLE=maintainer cogain-fast treehouse --all
 ```
 Chỉ chạy khi user cho phép rõ ràng bước maintainer; biến role chỉ có hiệu lực cho lệnh này, không lưu role state.
 Công cụ chỉ nhận linked worktree đang tồn tại dưới `~/.treehouse` và kiểm cùng Git common directory trước khi ghi.
@@ -62,10 +62,10 @@ Các harness còn lại dùng chung bộ luật qua CLI.
 Cùng registry, cùng luật, không phụ thuộc harness:
 
 ```bash
-bash .agent/scripts/cogain-fast.sh guard --check-command "dotnet test --filter X"
-bash .agent/scripts/cogain-fast.sh guard --check-write backend/tests/Foo.cs
-bash .agent/scripts/cogain-fast.sh guard --check-command "dotnet test" --role verifier
-bash .agent/scripts/cogain-fast.sh guard --sandbox --check-write frontend/erp/src/a.tsx --content "z.string().uuid()"
+cogain-fast guard --check-command "dotnet test --filter X"
+cogain-fast guard --check-write backend/tests/Foo.cs
+cogain-fast guard --check-command "dotnet test" --role verifier
+cogain-fast guard --sandbox --check-write frontend/erp/src/a.tsx --content "z.string().uuid()"
 ```
 
 exit 0 là cho phép, exit 2 là bị chặn kèm lý do ở stderr.
@@ -74,7 +74,7 @@ Luật thực thi gồm: R1 chạy test, R2 ghi cây test, R3 sửa file enforce
 R5/R6/R8/R9 khai báo bằng pattern và chạy trước các luật khác; R5 không in lệnh vào log.
 R5 cho phép đọc password từ file cấu hình vào env ngay trong lệnh, ví dụ `PGPASSWORD="$(jq -r '.ConnectionStrings.DefaultConnection' <appsettings.json> | sed -E 's/.*Password=([^;]*).*/\1/')" psql ...`, hoặc dùng `~/.pgpass`; không echo/in giá trị.
 Harness nào có cơ chế chạy lệnh trước mỗi tool call thì nối vào đây, không viết lại luật lần thứ hai.
-Nâng cấp luật/skill/harness thực hiện theo chu trình 6 bước `/upgrade-agent` (`.agent/workflows/upgrade-agent.md`) từ hộp thư `.agent/reports/agent-friction.jsonl` và `bash .agent/scripts/cogain-fast.sh summarize-friction`.
+Nâng cấp luật/skill/harness thực hiện theo chu trình 6 bước `/upgrade-agent` (`.agent/workflows/upgrade-agent.md`) từ hộp thư `.agent/reports/agent-friction.jsonl` và `cogain-fast summarize-friction`.
 
 ## Subagent thật và nạp theo chế độ (Mode-Specific Loading)
 
@@ -217,7 +217,7 @@ Rollout bảo thủ dùng agent/phiên OMP mới sau generation; không hứa ho
 | `cogain-fast hook` (`src/hook_runner.rs`) | Não xử lý chung cho cả 5 điểm hook trên AGY/Claude/Codex/OMP: đọc `agent-registry.json`, kiểm ranh giới `guard.rs`, kiểm hợp đồng `contracts.rs`, theo dõi `dirtyFiles`, `PostInvocation` tự kiểm lỗi qua Warm LSP Daemon (`127.0.0.1:48991`, tối đa 2 lần tự sửa/tệp), phát nhịp mỗi 30 lượt và gác cổng `Stop` |
 | `agy/agents/*.md` | Header mỏng AGY (`model: inherit`, `subagent: true`, không khóa cứng mảng `tools:` lệch tên giữa CLI/App để kế thừa ổn định MCP `lsp`/`context7`/`filesystem`; ranh giới chỉ đọc của `verifier`/`reviewer`/`researcher` cưỡng chế qua `cogain-fast guard` (`R4-gate-readonly`)) và phần "AGY runtime" cho cả 6 agent, được `install-harness-wiring.sh` ghép với thân chung `.agent/agents/<name>.md` thành `.agents/agents/<name>.md` |
 | `lsp/` | Wrapper `.agent/harness/lsp/*.sh` gọi lõi Rust `.agent/tools/cogain-fast/src/lsp_daemon.rs` (`cogain-fast lsp-daemon`, `cogain-fast lsp-mcp`, `cogain-fast lsp-cli`): giữ ấm `tsgo --lsp` + `csharp-ls` (`Cogain.Lsp.slnf`) trên `127.0.0.1:48991` qua `install-warm-lsp.sh`, phục vụ MCP stdio và CLI `cogain-fast lsp-cli` (`cogain-lsp`) cho worker `swarm` |
-| `ui-ux/` | Wrapper `.agent/harness/ui-ux/*.sh` gọi lõi Rust `.agent/tools/cogain-fast/src/ui_audit.rs` + `src/ui_mcp.rs` phục vụ cả MCP `ui-ux` (`cogain-fast ui-mcp`), CLI (`cogain-fast ui`, `cogain-fast ui-audit`) và hậu kiểm TSX tĩnh cho `agy`/`claude`/`omp` (`inspect_app_palette`, `catalog_ui_primitives`, `calculate_viewport_budget`, `audit_tsx_ux`, `validate_ux_blueprint`). Codex CLI hiện chỉ có `PreToolUse` nên hậu kiểm TSX dùng `bash .agent/scripts/cogain-fast.sh ui-audit` hoặc `cogain-fast lifecycle --check-staged`. |
+| `ui-ux/` | Wrapper `.agent/harness/ui-ux/*.sh` gọi lõi Rust `.agent/tools/cogain-fast/src/ui_audit.rs` + `src/ui_mcp.rs` phục vụ cả MCP `ui-ux` (`cogain-fast ui-mcp`), CLI (`cogain-fast ui`, `cogain-fast ui-audit`) và hậu kiểm TSX tĩnh cho `agy`/`claude`/`omp` (`inspect_app_palette`, `catalog_ui_primitives`, `calculate_viewport_budget`, `audit_tsx_ux`, `validate_ux_blueprint`). Codex CLI hiện chỉ có `PreToolUse` nên hậu kiểm TSX dùng `cogain-fast ui-audit` hoặc `cogain-fast lifecycle --check-staged`. |
 
 **Ma trận nạp lại (Reload Matrix) khi sửa `.agent/`:**
 - `agent-registry.json`: tự nạp lại ở lượt hook kế tiếp (`cogain-fast guard` / `cogain-fast hook`).

@@ -51,7 +51,7 @@
     "guard_modes": {
       "in_process": "đánh giá trực tiếp qua Rust cogain-fast (src/guard.rs & src/hook_runner.rs; OMP tool_call gọi cogain-fast hook omp-guard; AGY/Claude/Codex gọi cogain-fast hook)",
       "hook": "stdin JSON -> JSON quyết định (AGY/Claude/Codex/OMP PreToolUse)",
-      "cli": "bash .agent/scripts/cogain-fast.sh guard --check-command <cmd> | --check-write <path> [--content <text>] [--role <role>], exit 2 khi bị chặn"
+      "cli": "cogain-fast guard --check-command <cmd> | --check-write <path> [--content <text>] [--role <role>], exit 2 khi bị chặn"
     },
     "harness": {
       "canonical_wiring_dir": ".agent/harness",
@@ -87,7 +87,7 @@
     "role_semantics": "State file và inline chỉ CẤP THÊM năng lực (R1/R2). Ràng buộc write_paths (R4) chỉ áp khi role đến từ danh tính subagent thật hoặc env, để không gông nhầm seat đang chạy song song.",
     "fail_mode": "open-on-crash",
     "task_contract": {
-      "contract_engine": "bash .agent/scripts/cogain-fast.sh task-contract",
+      "contract_engine": "cogain-fast task-contract",
       "contract_requirement": "Dùng canonical TASK khi công việc yêu cầu contract lưu trên đĩa; task nhỏ có thể ghi allowed_paths, Reuse, Acceptance ngay trong assignment.",
       "checkpoint_owners": [
         "orchestrator",
@@ -650,7 +650,7 @@
       ],
       "commands": {
         "allow": [
-          "rg, grep, find, git log/show/diff/blame, bash .agent/scripts/cogain-fast.sh inventory, chuyển hướng tạm chỉ đọc ra /tmp/* hoặc .agent/scratch/*"
+          "rg, grep, find, git log/show/diff/blame, cogain-fast inventory, chuyển hướng tạm chỉ đọc ra /tmp/* hoặc .agent/scratch/*"
         ],
         "deny": [
           "mọi lệnh ghi/sửa tệp vào cây dự án, build, test, cài gói (R4-gate-readonly-shell)"
@@ -680,7 +680,7 @@
       ],
       "commands": {
         "allow": [
-          "git diff/log, rg, bash .agent/scripts/cogain-fast.sh inventory, chuyển hướng tạm chỉ đọc ra /tmp/* hoặc .agent/scratch/*"
+          "git diff/log, rg, cogain-fast inventory, chuyển hướng tạm chỉ đọc ra /tmp/* hoặc .agent/scratch/*"
         ],
         "deny": [
           "build, test, format, ghi tệp vào cây dự án"

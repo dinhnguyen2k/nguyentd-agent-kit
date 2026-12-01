@@ -33,7 +33,7 @@ $ARGUMENTS
 Dùng checklist docs-update để chọn đúng section cần sửa trong README/hướng dẫn hiện có, không cập nhật mọi guide một cách máy móc.
 Không sửa tay `CHANGELOG.md`, catalog hoặc profile auto-generated.
 `.agent/scripts/update-docs.js` không có trong source hiện tại, không gọi hoặc dựng script thay thế.
-Producer catalog hiện có là `bash .agent/scripts/cogain-fast.sh validate-system --write-catalog`; chỉ chạy khi user cho phép generation và static validation, vì command thực hiện cả hai.
+Producer catalog hiện có là `cogain-fast validate-system --write-catalog`; chỉ chạy khi user cho phép generation và static validation, vì command thực hiện cả hai.
 Không tự chạy install, codegen, validation, commit hoặc push từ yêu cầu sửa docs.
 
 ## 3. Bàn giao

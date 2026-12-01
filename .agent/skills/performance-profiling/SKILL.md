@@ -13,14 +13,14 @@ Measure, analyze, optimize - in that order. No Lighthouse runner is bundled; exe
 ## 1. Reusable CLIs (`cogain-fast` & Browser)
 ```bash
 # Kiểm độ mới DLL backend & tiến trình Vite so với HEAD trước khi đo (tránh đo nhầm bản cũ)
-bash .agent/scripts/cogain-fast.sh runtime-freshness check --service <Svc> --port <3001..3007> --json
+cogain-fast runtime-freshness check --service <Svc> --port <3001..3007> --json
 
 # Tính median/min/max/p95/delta% và kiểm n >= 7 lượt, drift <= 15%
-bash .agent/scripts/cogain-fast.sh runtime-freshness bench-stats --input <bench.json> --json
+cogain-fast runtime-freshness bench-stats --input <bench.json> --json
 
 # Thu Chrome DevTools metrics + waterfall / SQL EXPLAIN ANALYZE
 node .agent/skills/playwright-skill/scripts/cogain-browser.cjs cdp-perf --app <app> --route </...> --json
-bash .agent/scripts/cogain-fast.sh pg-readonly explain --service <Svc> --sql "SELECT ..." --analyze --json
+cogain-fast pg-readonly explain --service <Svc> --sql "SELECT ..." --analyze --json
 ```
 
 ## 2. Cogain Diagnostic Protocol

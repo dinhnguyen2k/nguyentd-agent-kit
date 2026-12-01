@@ -73,8 +73,8 @@ fn print_help() {
         "Cogain Dispatch Pre-Flight & Disjoint Slice Checker CLI (chỉ đọc)
 
 Cách dùng:
-  bash .agent/scripts/cogain-fast.sh check-dispatch validate --role <backend-specialist|frontend-specialist> --paths-a <csv> [--paths-b <csv>] [--acceptance \"...\"] [--json]
-  bash .agent/scripts/cogain-fast.sh check-dispatch validate --brief <file.md> [--role <role>] [--json]
+  cogain-fast check-dispatch validate --role <backend-specialist|frontend-specialist> --paths-a <csv> [--paths-b <csv>] [--acceptance \"...\"] [--json]
+  cogain-fast check-dispatch validate --brief <file.md> [--role <role>] [--json]
 
 Options:
   --role <name>        Role specialist dự kiến giao (mặc định tự suy từ brief hoặc bắt buộc nếu dùng --paths-a)

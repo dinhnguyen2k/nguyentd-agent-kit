@@ -17,7 +17,7 @@ Repository stack facts live in `.planning/codebase/STACK.md`; CRUD/Excel/Child-S
 
 ## Fast Audit Focus
 - **Contract**: return `Result` / `Result<T>` / `PagedResult<T>`; business failures use 400 (`Result.Failure`); controllers stay thin.
-- **Lifecycle & Hooks**: extend `BaseService` hooks (verify signatures via `bash .agent/scripts/cogain-fast.sh inspect-hooks`); never override `ImportFromExcel`/`Export*`.
+- **Lifecycle & Hooks**: extend `BaseService` hooks (verify signatures via `cogain-fast inspect-hooks`); never override `ImportFromExcel`/`Export*`.
 - **Data**: `.AsNoTracking()` on read-only paths; projection/explicit `Include`; skip empty gRPC batches; `.HasFilter("\"deleted_date\" IS NULL")` on soft-delete unique indexes; propagate `CancellationToken`.
 - **Consistency & Security**: use `ExecuteInTransactionAsync`/`ExecuteResultInTransactionAsync` (no manual Begin/Commit); declare compensation/outbox for cross-service writes; enforce `[HasPermission]` + `X-Employee-Id`; no empty `catch {}`.
 

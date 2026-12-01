@@ -7,7 +7,7 @@ Main điều phối, giữ quyền quyết định và tổng hợp cuối cùng
 ## 1. Bước 0 Bắt buộc: Bản đồ Kiểm kê Định lượng (`Baseline Structural Census`)
 
 Trước khi chia nhánh hoặc kết luận bất kỳ điều gì:
-- Main chạy `bash .agent/scripts/cogain-fast.sh inventory`:
+- Main chạy `cogain-fast inventory`:
   - `--mode hotspots` để khóa danh sách các tệp mã nguồn thuần lớn nhất theo từng phân hệ và các thư mục đặc biệt ngoài luồng chính (`.agent/`, `.planning/`, `docs/adr/`).
   - `--mode mechanisms` để quét 5 trục cơ chế xuyên phân hệ (`Saga/Lifecycle/Compensation`, `AggregateShape/Snapshot/Import`, `MassTransit/ScheduledTasks/PubSub`, `Permission/Lock/Auth`, `BuildingBlocks/Shared`).
   - `--mode git-author` (khi tổng hợp đóng góp theo tác giả/thời gian) để có số liệu từng tháng/quý, từng phân hệ và top 30 tệp đóng góp nhiều nhất, triệt tiêu thiên kiến chỉ nhìn tháng cuối hoặc nhìn `docs/adr/`.

@@ -23,7 +23,7 @@ Explore là cách tìm hiểu và kiểm tra vấn đề, có thể áp dụng c
 
 ## Brief và hợp đồng thiết kế
 
-Trước khi triển khai, chốt các quyết định thực sự ảnh hưởng đến công việc: phân cấp nội dung và hành động chính phục vụ tiện ích người dùng; khóa semantic color tokens của app đích (`inspect_app_palette` hoặc CLI `bash .agent/scripts/cogain-fast.sh ui palette <app>`) và tính ngân sách chiều ngang (`calculate_viewport_budget` hoặc `bash .agent/scripts/cogain-fast.sh ui budget`); tái sử dụng primitive `@shared` an toàn (`cogain-fast ui primitives`); kiểm tra TSX tĩnh (`cogain-fast ui-audit <files...>`); trạng thái `loading/fetching/empty/error/locked`; accessibility. Màn hình cũ chỉ là bằng chứng hiện trạng, không bắt buộc sao chép bố cục nếu thiết kế mới giúp giảm thao tác và rõ ràng hơn. Không yêu cầu nghi thức thiết kế cho sửa giao diện cục bộ.
+Trước khi triển khai, chốt các quyết định thực sự ảnh hưởng đến công việc: phân cấp nội dung và hành động chính phục vụ tiện ích người dùng; khóa semantic color tokens của app đích (`inspect_app_palette` hoặc CLI `cogain-fast ui palette <app>`) và tính ngân sách chiều ngang (`calculate_viewport_budget` hoặc `cogain-fast ui budget`); tái sử dụng primitive `@shared` an toàn (`cogain-fast ui primitives`); kiểm tra TSX tĩnh (`cogain-fast ui-audit <files...>`); trạng thái `loading/fetching/empty/error/locked`; accessibility. Màn hình cũ chỉ là bằng chứng hiện trạng, không bắt buộc sao chép bố cục nếu thiết kế mới giúp giảm thao tác và rõ ràng hơn. Không yêu cầu nghi thức thiết kế cho sửa giao diện cục bộ.
 
 ## Ranh giới và xác minh
 

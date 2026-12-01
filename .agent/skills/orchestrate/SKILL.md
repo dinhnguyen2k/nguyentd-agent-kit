@@ -9,5 +9,5 @@ Procedure owner: `.agent/workflows/orchestrate.md`.
 Đọc `.agent/workflows/orchestrate.md` và `AI_RULES.md` §6 trước khi điều phối; không duy trì quy trình song song trong adapter.
 
 - Chỉ tạo Task Manifest và gọi verifier độc lập cho luồng `governed`; task nhỏ giữ route gọn theo `AI_RULES.md` §6.
-- Trước khi giao việc song song, kiểm đủ `allowed_paths` + `acceptance` + không chồng lấn vùng ghi qua `bash .agent/scripts/cogain-fast.sh check-dispatch validate --role <role> --paths-a <csv> [--paths-b <csv>] --acceptance "..." --json`.
+- Trước khi giao việc song song, kiểm đủ `allowed_paths` + `acceptance` + không chồng lấn vùng ghi qua `cogain-fast check-dispatch validate --role <role> --paths-a <csv> [--paths-b <csv>] --acceptance "..." --json`.
 - Với chuyển đổi AST lặp lại trên nhiều tệp, ưu tiên `[skill:codemod]` thay vì giao sửa tay; không tự chạy build/test (`AI_RULES.md` §2).

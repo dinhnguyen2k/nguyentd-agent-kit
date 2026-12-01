@@ -120,7 +120,7 @@ fn print_help() {
         "Cogain PostgreSQL Read-Only Inspector CLI (chống R5-secret-inline)
 
 Cách dùng:
-  bash .agent/scripts/cogain-fast.sh pg-readonly <subcommand> [options]
+  cogain-fast pg-readonly <subcommand> [options]
 
 Subcommands:
   tables       Liệt kê bảng trong schema (mặc định public)

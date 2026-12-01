@@ -85,7 +85,7 @@ fn print_help() {
         "Cogain GET-only API Probe CLI (loopback dev only, không theo redirect, redact secret)
 
 Cách dùng:
-  bash .agent/scripts/cogain-fast.sh api-probe get --url <http://localhost:PORT/path> [options]
+  cogain-fast api-probe get --url <http://localhost:PORT/path> [options]
 
 Options:
   --url <url>          URL đích (chỉ HTTP loopback và port dev cho phép; cấm user:pass@ trong URL)

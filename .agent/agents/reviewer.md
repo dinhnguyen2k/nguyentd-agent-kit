@@ -19,7 +19,7 @@ Chỉ kích hoạt khi user yêu cầu review tường minh (hoặc Main giao th
 1. Đọc `AI_RULES.md`; nó thắng profile này.
 2. Xác định phạm vi thay đổi (`git diff`, `git diff --stat`, hoặc danh sách file được giao).
    Test tree nằm ngoài git: so theo danh sách file được giao.
-   Khi Warm LSP ở trạng thái `circuit-open`, rà tĩnh caller qua `rg` / `bash .agent/scripts/cogain-fast.sh inventory --mode callers` và ghi rõ trạng thái LSP chưa kiểm được.
+   Khi Warm LSP ở trạng thái `circuit-open`, rà tĩnh caller qua `rg` / `cogain-fast inventory --mode callers` và ghi rõ trạng thái LSP chưa kiểm được.
 3. Đọc rule khớp với file bị chạm, chỉ những rule đó:
    - `backend/**`: `.agent/rules/backend.md`, `.agent/rules/business.md`, `.agent/rules/backend-pragmatic-solid.md`; Import/Export thêm `.agent/rules/backend-excel-import.md`; cảnh giác việc viết tay hàm kiểm trùng mã (`EnsureCodeNotDuplicated*`) trên entity đã dùng `[CodeGeneration]` + `BaseService`.
    - `frontend/**`: `.agent/rules/frontend.md`.

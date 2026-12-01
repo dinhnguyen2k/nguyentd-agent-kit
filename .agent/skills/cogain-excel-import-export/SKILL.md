@@ -18,4 +18,4 @@ metadata:
 
 ## 2. Export & Verification
 - Re-importable: `ExcelDataExporter.WriteBytes`; báo cáo phân tích: `ExcelReportWriter.Write` với `FilterLabels` đọc được (không xuất GUID thô, secret, audit nội bộ).
-- Bảo đảm đối xứng cột Template <-> Parser <-> Validation <-> Export; không ép giá trị lỗi về default; benchmark tuân thủ `.agent/rules/backend-excel-import.md` §5 (`>= 7` lượt, tính toán qua `bash .agent/scripts/cogain-fast.sh runtime-freshness bench-stats`).
+- Bảo đảm đối xứng cột Template <-> Parser <-> Validation <-> Export; không ép giá trị lỗi về default; benchmark tuân thủ `.agent/rules/backend-excel-import.md` §5 (`>= 7` lượt, tính toán qua `cogain-fast runtime-freshness bench-stats`).

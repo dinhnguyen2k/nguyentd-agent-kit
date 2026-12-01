@@ -70,7 +70,7 @@ fn print_help() {
         "Thu gọn và thống nhất các tệp phân tích, kế hoạch, báo cáo và bản nháp cũ quá N ngày (mặc định 10 ngày).
 
 Cách dùng:
-  bash .agent/scripts/cogain-fast.sh prune-state [--days 10] [--check|--dry-run] [--no-treehouse] [--json] [--root <dir>]"
+  cogain-fast prune-state [--days 10] [--check|--dry-run] [--no-treehouse] [--json] [--root <dir>]"
     );
 }
 

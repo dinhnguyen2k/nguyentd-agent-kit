@@ -11,7 +11,7 @@ metadata:
 ## 1. Query Key Graph CLI (`cogain-fast query-key-graph`)
 Trước khi thêm/sửa `queryKey` hoặc `invalidateQueries`, chạy CLI AST chỉ đọc để liệt kê toàn bộ producer (`useQuery`/`queryOptions`) và consumer (`invalidateQueries`/`setQueryData`) cùng family:
 ```bash
-bash .agent/scripts/cogain-fast.sh query-key-graph --path frontend/<app>/src --key <baseKey> --json
+cogain-fast query-key-graph --path frontend/<app>/src --key <baseKey> --json
 ```
 
 Common Cogain families (giữ nguyên key hiện hữu của app trừ khi migrate toàn bộ producer + consumer):

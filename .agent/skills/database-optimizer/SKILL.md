@@ -11,8 +11,8 @@ metadata:
 ## Read-Only Query & Plan Inspection
 Use `cogain-fast pg-readonly` to inspect indexes/constraints and collect `EXPLAIN` plans without leaking credentials (`R5`):
 ```bash
-bash .agent/scripts/cogain-fast.sh pg-readonly indexes --service <Service> --table <table> --json
-bash .agent/scripts/cogain-fast.sh pg-readonly explain --service <Service> --sql "SELECT ..." --analyze --json
+cogain-fast pg-readonly indexes --service <Service> --table <table> --json
+cogain-fast pg-readonly explain --service <Service> --sql "SELECT ..." --analyze --json
 ```
 
 ## Hard Output Contract (Mandatory)

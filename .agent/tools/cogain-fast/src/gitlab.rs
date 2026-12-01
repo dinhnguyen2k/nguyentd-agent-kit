@@ -1335,7 +1335,7 @@ fn print_mr_help() {
         "Cogain GitLab MR CLI
 
 Cách dùng:
-  bash .agent/scripts/cogain-fast.sh gitlab-mr <command> [options]
+  cogain-fast gitlab-mr <command> [options]
 
 Commands:
   inspect            Kiểm tra nhánh, commits, files, service đổi và tín hiệu gRPC/version
@@ -1615,8 +1615,8 @@ fn print_tag_help() {
         "Cogain GitLab Tag CLI (tối đa {MAX_CONCURRENT_TAGS} tag/đợt)
 
 Cách dùng:
-  bash .agent/scripts/cogain-fast.sh gitlab-tag <merged-mr-iid> [--batch-size 1..4] [--services s1,s2] [--no-wait]
-  bash .agent/scripts/cogain-fast.sh gitlab-tag --help"
+  cogain-fast gitlab-tag <merged-mr-iid> [--batch-size 1..4] [--services s1,s2] [--no-wait]
+  cogain-fast gitlab-tag --help"
     );
 }
 

@@ -77,7 +77,7 @@ TRIAGED -> PLANNED -> IMPLEMENTING -> VALIDATING -> REVIEWING -> READY
 
 Single-slice work keeps a compact contract or checkpoint. Multi-slice work tracks
 structured lifecycle in `.agent/planning/{task-slug}/00-OVERVIEW.md` and slice contracts
-in `TASK-*.md` with `task-contract` blocks (validated by `bash .agent/scripts/cogain-fast.sh task-contract`).
+in `TASK-*.md` with `task-contract` blocks (validated by `cogain-fast task-contract`).
 Governed task manifests are derived from canonical TASK metadata rather than edited by hand.
 
 Task checkpoints and verification:
@@ -90,7 +90,7 @@ Task checkpoints and verification:
 
 Context cost is a quality and latency constraint. The tracked budget is
 `.agent/contracts/context-budget.json`; run
-`bash .agent/scripts/cogain-fast.sh report-context` before and after policy changes.
+`cogain-fast report-context` before and after policy changes.
 The report measures static bytes and estimates tokens conservatively. Runtime token
 usage, tool calls, validation outcome, and rework must be recorded when the harness
 exposes them; byte estimates are a fallback, not a billing metric.
@@ -157,10 +157,10 @@ New harness profiles take effect only in a new session; live profiles in an acti
 Run:
 
 ```bash
-bash .agent/scripts/cogain-fast.sh validate-system
+cogain-fast validate-system
 ```
 
-The validator checks skill frontmatter/names, local reference links, cross-skill references, specialist skill dependencies, eval coverage, prompt-size warnings, and harness links. Use `bash .agent/scripts/cogain-fast.sh validate-system --write-catalog` after adding/removing a skill to regenerate `.agent/SKILLS.md` and validate. No catalog count claim is made before authorized generation proves actual metadata.
+The validator checks skill frontmatter/names, local reference links, cross-skill references, specialist skill dependencies, eval coverage, prompt-size warnings, and harness links. Use `cogain-fast validate-system --write-catalog` after adding/removing a skill to regenerate `.agent/SKILLS.md` and validate. No catalog count claim is made before authorized generation proves actual metadata.
 
 Behavior cases live in `.agent/evals/cases/`. Static validation proves the package is connected; behavior evals prove instructions improve decisions. Model and routing evaluations run in isolated agent sessions using canonical cases before publishing changes to skills, models, or MCP configuration.
 ## Design Decisions

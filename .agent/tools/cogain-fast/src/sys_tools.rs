@@ -69,7 +69,7 @@ fn print_sys_watcher_help() {
         "System Stats Watcher for WezTerm Status Bar (đọc /proc/stat & /proc/meminfo).
 
 Cách dùng:
-  bash .agent/scripts/cogain-fast.sh sys-watcher [--once] [--daemon] [--interval <sec>] [--out <path>] [-h|--help]
+  cogain-fast sys-watcher [--once] [--daemon] [--interval <sec>] [--out <path>] [-h|--help]
 
 Tùy chọn:
   --once             Đo 1 mẫu nhanh rồi in JSON ra stdout và ghi ~/.sys_stats.json (mặc định nếu không --daemon)
@@ -265,7 +265,7 @@ fn print_treehouse_help() {
         "Nối policy dùng chung vào Treehouse worktree (~/.treehouse); không dùng chung trạng thái riêng.
 
 Cách dùng:
-  bash .agent/scripts/cogain-fast.sh treehouse (--all | --worktree <path>) [--seed] [--check] [-h|--help]"
+  cogain-fast treehouse (--all | --worktree <path>) [--seed] [--check] [-h|--help]"
     );
 }
 

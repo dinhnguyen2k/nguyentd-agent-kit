@@ -13,4 +13,4 @@ alwaysApply: true
    - Không gọi lặp lại cùng tool + tham số quá 3 lần khi kết quả không đổi; giới hạn đệ quy đọc thư mục <= 5 cấp.
    - Timeout mặc định <= 60s; lệnh dài được phép (`add-migration`, build/test) đặt trần tối đa 10 phút, kill tiến trình con nếu treo > 5 phút không output.
    - Ưu tiên cờ không tương tác an toàn (`--yes`, `--non-interactive`); tránh cờ phá hủy (`--force`, `--skip-prompts`) trên git/migrate/delete trừ khi an toàn và được phép. Kẹt prompt 2 lần coi như treo và dừng.
-4. **Phục Hồi Sự Cố**: Khi treo/lặp -> Dừng ngay, đọc log cuối, dọn temp/zombie process, ghi `.planning/errors/ERRORS.md` qua `bash .agent/scripts/cogain-fast.sh append-error` nếu cần.
+4. **Phục Hồi Sự Cố**: Khi treo/lặp -> Dừng ngay, đọc log cuối, dọn temp/zombie process, ghi `.planning/errors/ERRORS.md` qua `cogain-fast append-error` nếu cần.

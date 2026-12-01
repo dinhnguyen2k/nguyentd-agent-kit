@@ -6,10 +6,10 @@ Dùng trực tiếp các mẫu tham số chuẩn dưới đây với `call_mcp_t
 
 - **Kiểm tra chẩn đoán tĩnh 1 tệp (`get_diagnostics`)**:
   - `ServerName`: `"lsp"`, `ToolName`: `"get_diagnostics"`, `Arguments`: `{ "file_path": "<đường_dẫn_tuyệt_đối>" }`.
-  - Trong `swarm` hoặc shell nhanh: `bash .agent/scripts/cogain-fast.sh lsp-cli check <file1> [file2...]` (đồng bộ trực tiếp nội dung mới nhất trên đĩa, phản hồi mili-giây với `tsgo`).
+  - Trong `swarm` hoặc shell nhanh: `cogain-fast lsp-cli check <file1> [file2...]` (đồng bộ trực tiếp nội dung mới nhất trên đĩa, phản hồi mili-giây với `tsgo`).
 - **Tìm định nghĩa / tham chiếu / bản cài đặt (`find_definition` | `find_references` | `find_implementation` | `get_incoming_calls`)**:
   - `ServerName`: `"lsp"`, `ToolName`: `"find_references"`, `Arguments`: `{ "file_path": "<đường_dẫn_tuyệt_đối>", "symbol_name": "<TênHàmHoặcKiểu>" }` (có thể kèm `"line": <số_dòng_1_based>`).
-  - Trong `swarm` hoặc shell nhanh: `bash .agent/scripts/cogain-fast.sh lsp-cli definition|references <file> <line> <character>`.
+  - Trong `swarm` hoặc shell nhanh: `cogain-fast lsp-cli definition|references <file> <line> <character>`.
 - **Quy tắc thực chiến C# Roslyn (`csharp-ls`) & TS (`tsgo`)**:
   - Shared Warm Daemon giữ ấm sẵn `tsgo --lsp` (TS/TSX) và `csharp-ls` (`backend/Cogain.Lsp.slnf`), tự đồng bộ `didChange` theo `sha1` trên đĩa trước mọi truy vấn nên không bị trả cache cũ sau `edit_file`.
   - **Không** gọi `find_references` trực tiếp vào tên generic interface (`IAggregateRoot<TSelf>`); luôn gọi vào **tên member phi-generic** (`Shape`, `BuildIncomingGraph`) để lấy đủ 100% điểm tham chiếu toàn workspace.

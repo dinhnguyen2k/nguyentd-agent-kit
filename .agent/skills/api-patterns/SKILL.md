@@ -13,13 +13,13 @@ Cogain defaults to REST (`Result<T>` / `PagedResult<T>`, `api/v{version:apiVersi
 ## 1. Reusable Contract & Probe CLIs (`cogain-fast` + `scripts/`)
 ```bash
 # Kiểm tra BE <-> FE enum parity ([Description], lệch số nguyên, enum trùng ở app FE)
-bash .agent/scripts/cogain-fast.sh check-parity enums --json
+cogain-fast check-parity enums --json
 
 # Kiểm tra thay đổi .proto là backward-compatible hay breaking so với develop
-bash .agent/scripts/cogain-fast.sh check-parity proto --base origin/develop --json
+cogain-fast check-parity proto --base origin/develop --json
 
 # Gọi thử endpoint GET loopback dev (chỉ đọc, no-redirect, kiểm AutoFilter params, redact secret)
-bash .agent/scripts/cogain-fast.sh api-probe get --url http://localhost:5000/api/... --check-autofilter --json
+cogain-fast api-probe get --url http://localhost:5000/api/... --check-autofilter --json
 ```
 
 ## 2. Design Decision Checklist

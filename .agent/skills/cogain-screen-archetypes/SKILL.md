@@ -13,16 +13,16 @@ Nguồn chân lý máy đọc được: `.agent/contracts/archetype-exemplars.js
 ## 1. CLI Kiểm Tra Archetype & UI Budget
 ```bash
 # Liệt kê archetypes & 5 bất biến toàn cục từ archetype-exemplars.json
-bash .agent/scripts/cogain-fast.sh audit-archetype list --json
-bash .agent/scripts/cogain-fast.sh audit-archetype info --archetype crud-list --json
+cogain-fast audit-archetype list --json
+cogain-fast audit-archetype info --archetype crud-list --json
 
 # Rà tĩnh 5 bất biến Cogain trên phạm vi file/thư mục sửa
-bash .agent/scripts/cogain-fast.sh audit-archetype audit --paths frontend/bizdoc/src/routes/_app/foo/ --json
+cogain-fast audit-archetype audit --paths frontend/bizdoc/src/routes/_app/foo/ --json
 
 # Quét AST UI-UX & khóa token / chiều ngang UI
-bash .agent/scripts/cogain-fast.sh ui-audit frontend/bizdoc/src/routes/_app/foo/
-bash .agent/scripts/cogain-fast.sh ui palette <app>
-bash .agent/scripts/cogain-fast.sh ui budget --help
+cogain-fast ui-audit frontend/bizdoc/src/routes/_app/foo/
+cogain-fast ui palette <app>
+cogain-fast ui budget --help
 ```
 
 - Khi sửa hàng loạt `loading={*.isFetching}` trên `CustomTable`/`ReportDetailTable` hoặc `meta.sortKey` chết, gọi `[skill:codemod]` thay vì sửa tay.

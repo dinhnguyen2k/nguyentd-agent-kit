@@ -122,7 +122,7 @@ fn print_help() {
         "Fetch C#/.NET official feed proposals into .agent/scratch/csharp-standards-proposals/ (parallel curl).
 
 Cách dùng:
-  bash .agent/scripts/cogain-fast.sh csharp-docs-sync [--only dotnet|efcore|csharp|aspnet|azure] [--out-dir <dir>] [-h|--help]"
+  cogain-fast csharp-docs-sync [--only dotnet|efcore|csharp|aspnet|azure] [--out-dir <dir>] [-h|--help]"
     );
 }
 
