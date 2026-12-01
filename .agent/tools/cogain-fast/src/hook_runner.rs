@@ -382,13 +382,16 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
         .get("conversationId")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let state = load_agy_sessions(&root);
     let agent_name = payload
         .get("agentName")
         .or_else(|| payload.get("agent_type"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .or_else(|| {
+            if conv_id.is_empty() || !root.join(AGY_SESSIONS_REL).exists() {
+                return None;
+            }
+            let state = load_agy_sessions(&root);
             state
                 .pointer(&format!("/conversations/{conv_id}/role"))
                 .and_then(|v| v.as_str())

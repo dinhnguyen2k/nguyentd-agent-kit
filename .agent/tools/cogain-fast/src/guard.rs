@@ -2,7 +2,7 @@ use crate::common::{
     resolve_target_root, sha256_hex, smart_regex_is_match, to_posix_rel, EXIT_FAIL, EXIT_OK,
     EXIT_POLICY_DENY,
 };
-use regex::{Regex, RegexBuilder};
+use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -64,12 +64,102 @@ struct R10Rule {
 }
 
 #[derive(Clone, Debug)]
+struct CompiledGroup {
+    plain_set: Option<RegexSet>,
+    smart_patterns: Vec<String>,
+    deny_message: String,
+}
+
+#[derive(Clone, Debug)]
 struct RegistryCache {
     mtime_ms: u128,
     raw: Value,
+    groups: HashMap<String, CompiledGroup>,
 }
 
 static REGISTRY_CACHE: OnceLock<Mutex<HashMap<PathBuf, RegistryCache>>> = OnceLock::new();
+
+fn build_compiled_group(val: &Value, group: &str) -> CompiledGroup {
+    let deny_message = val
+        .pointer(&format!("/enforcement/rules/{group}/deny_message"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(group)
+        .to_string();
+    let pats = string_list_at(val, &format!("/enforcement/rules/{group}/patterns"));
+    let mut plain = Vec::new();
+    let mut smart = Vec::new();
+    for p in pats {
+        if p.contains("(?!") || p.contains("(?=") || p.contains("(?<") || p.contains("\\2") {
+            smart.push(p);
+        } else {
+            plain.push(p);
+        }
+    }
+    let plain_set = if plain.is_empty() {
+        None
+    } else {
+        match RegexSetBuilder::new(&plain).case_insensitive(true).build() {
+            Ok(s) => Some(s),
+            Err(_) => {
+                smart.extend(plain);
+                None
+            }
+        }
+    };
+    CompiledGroup {
+        plain_set,
+        smart_patterns: smart,
+        deny_message,
+    }
+}
+
+fn load_registry_cached(root: &Path) -> Option<RegistryCache> {
+    let reg_path = root.join(REGISTRY_REL);
+    let mtime = file_mtime_ms(&reg_path)?;
+    let mutex = REGISTRY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = mutex.lock() {
+        if let Some(hit) = guard.get(&reg_path) {
+            if hit.mtime_ms == mtime {
+                return Some(hit.clone());
+            }
+        }
+    }
+    let text = fs::read_to_string(&reg_path).ok()?;
+    let val: Value = serde_json::from_str(&text).ok()?;
+    let mut groups = HashMap::new();
+    for g in [
+        "test_runner",
+        "build_runner",
+        "secret_inline",
+        "db_destructive",
+        "migration_runner",
+    ] {
+        groups.insert(g.to_string(), build_compiled_group(&val, g));
+    }
+    let entry = RegistryCache {
+        mtime_ms: mtime,
+        raw: val,
+        groups,
+    };
+    if let Ok(mut guard) = mutex.lock() {
+        guard.insert(reg_path, entry.clone());
+    }
+    Some(entry)
+}
+
+fn group_matches(cache: &RegistryCache, group: &str, text: &str) -> bool {
+    let Some(cg) = cache.groups.get(group) else {
+        return false;
+    };
+    if let Some(ref set) = cg.plain_set {
+        if set.is_match(text) {
+            return true;
+        }
+    }
+    cg.smart_patterns
+        .iter()
+        .any(|pat| smart_regex_is_match(pat, text, true))
+}
 
 fn now_ms() -> u128 {
     SystemTime::now()
@@ -85,31 +175,6 @@ fn file_mtime_ms(path: &Path) -> Option<u128> {
         .duration_since(UNIX_EPOCH)
         .ok()
         .map(|d| d.as_millis())
-}
-
-fn load_registry(root: &Path) -> Option<Value> {
-    let reg_path = root.join(REGISTRY_REL);
-    let mtime = file_mtime_ms(&reg_path)?;
-    let mutex = REGISTRY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = mutex.lock() {
-        if let Some(hit) = guard.get(&reg_path) {
-            if hit.mtime_ms == mtime {
-                return Some(hit.raw.clone());
-            }
-        }
-    }
-    let text = fs::read_to_string(&reg_path).ok()?;
-    let val: Value = serde_json::from_str(&text).ok()?;
-    if let Ok(mut guard) = mutex.lock() {
-        guard.insert(
-            reg_path,
-            RegistryCache {
-                mtime_ms: mtime,
-                raw: val.clone(),
-            },
-        );
-    }
-    Some(val)
 }
 
 fn normalize_slash(s: &str) -> String {
@@ -552,7 +617,13 @@ struct ResolvedRole {
 }
 
 fn extract_inline_role(command_str: &str) -> Option<String> {
-    let re = Regex::new(r"(?:^|[;&|(`])\s*(?:env\s+)?COGAIN_AGENT_ROLE=([A-Za-z0-9_-]+)").ok()?;
+    if !command_str.contains("COGAIN_AGENT_ROLE=") {
+        return None;
+    }
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?:^|[;&|(`])\s*(?:env\s+)?COGAIN_AGENT_ROLE=([A-Za-z0-9_-]+)").unwrap()
+    });
     let caps = re.captures(command_str)?;
     Some(caps.get(1)?.as_str().to_string())
 }
@@ -816,24 +887,29 @@ fn string_list_at(registry: &Value, ptr: &str) -> Vec<String> {
 }
 
 fn strip_ephemeral_log_redirects(command: &str) -> String {
-    let mut cleaned = command.to_string();
-    if let Ok(re1) = Regex::new(
-        r#"(?:&|\d?)>>?\s*(?:/dev/null|/tmp/[^\s;&|)'"`]+|(?:\./)?\.agent/scratch/[^\s;&|)'"`]+)"#,
-    ) {
-        cleaned = re1
-            .replace_all(&cleaned, |caps: &regex::Captures| {
-                let m = caps.get(0).map(|x| x.as_str()).unwrap_or("");
-                if m.contains("..") || m.contains(".agent/scratch/.runtime") {
-                    m.to_string()
-                } else {
-                    " ".to_string()
-                }
-            })
-            .to_string();
+    if !command.contains('>') && !command.contains("tee") {
+        return command.to_string();
     }
-    if let Ok(re2) = Regex::new(
-        r#"\|\s*tee\s+(?:-a\s+)?(?:/tmp/[^\s;&|)'"`]+|(?:\./)?\.agent/scratch/[^\s;&|)'"`]+)"#,
-    ) {
+    static RE1: OnceLock<Regex> = OnceLock::new();
+    static RE2: OnceLock<Regex> = OnceLock::new();
+    static RE3: OnceLock<Regex> = OnceLock::new();
+    let re1 = RE1.get_or_init(|| {
+        Regex::new(r#"(?:&|\d?)>>?\s*(?:/dev/null|/tmp/[^\s;&|)'"`]+|(?:\./)?\.agent/scratch/[^\s;&|)'"`]+)"#).unwrap()
+    });
+    let mut cleaned = re1
+        .replace_all(command, |caps: &regex::Captures| {
+            let m = caps.get(0).map(|x| x.as_str()).unwrap_or("");
+            if m.contains("..") || m.contains(".agent/scratch/.runtime") {
+                m.to_string()
+            } else {
+                " ".to_string()
+            }
+        })
+        .to_string();
+    if cleaned.contains("tee") {
+        let re2 = RE2.get_or_init(|| {
+            Regex::new(r#"\|\s*tee\s+(?:-a\s+)?(?:/tmp/[^\s;&|)'"`]+|(?:\./)?\.agent/scratch/[^\s;&|)'"`]+)"#).unwrap()
+        });
         cleaned = re2
             .replace_all(&cleaned, |caps: &regex::Captures| {
                 let m = caps.get(0).map(|x| x.as_str()).unwrap_or("");
@@ -845,8 +921,8 @@ fn strip_ephemeral_log_redirects(command: &str) -> String {
             })
             .to_string();
     }
-    // Strip harmless `2>&1` / `1>&2`
-    if let Ok(re3) = Regex::new(r"\b\d>&\d\b") {
+    if cleaned.contains(">&") {
+        let re3 = RE3.get_or_init(|| Regex::new(r"\b\d>&\d\b").unwrap());
         cleaned = re3.replace_all(&cleaned, " ").to_string();
     }
     cleaned
@@ -1119,17 +1195,45 @@ fn command_looks_like_writing_path(cmd_after_ephemeral_strip: &str, target: &str
 }
 
 fn extract_shell_c_bodies(cmd: &str) -> Vec<String> {
+    if !cmd.contains(" -") {
+        return Vec::new();
+    }
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(?:^|[;&|`(])\s*(?:env\s+)?(?:bash|sh|zsh|dash)(?:\s+--?[A-Za-z0-9_-]+)*\s+-[A-Za-z]*c\s+(?:"([^"]*)"|'([^']*)')"#,
+        )
+        .unwrap()
+    });
     let mut out = Vec::new();
-    let re = Regex::new(
-        r#"(?i)(?:^|[;&|`(])\s*(?:env\s+)?(?:bash|sh|zsh|dash)(?:\s+--?[A-Za-z0-9_-]+)*\s+-[A-Za-z]*c\s+(?:"([^"]*)"|'([^']*)')"#,
-    )
-    .unwrap();
     for cap in re.captures_iter(cmd) {
         if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
             out.push(m.as_str().to_string());
         }
     }
     out
+}
+
+fn command_has_any_write_hint(low_cmd: &str) -> bool {
+    low_cmd.contains('>')
+        || [
+            "tee",
+            "rm",
+            "mv",
+            "cp",
+            "sed",
+            "perl",
+            "touch",
+            "truncate",
+            "chmod",
+            "chown",
+            "ln",
+            "writefile",
+            "writealltext",
+            "open(",
+        ]
+        .iter()
+        .any(|k| low_cmd.contains(k))
 }
 
 #[derive(Debug, Clone)]
@@ -1153,13 +1257,14 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             }
         },
     };
-    let Some(registry) = load_registry(&root) else {
+    let Some(reg_cache) = load_registry_cached(&root) else {
         return GuardDecision {
             blocked: false,
             rule_id: None,
             reason: None,
         };
     };
+    let registry = &reg_cache.raw;
 
     let tool_name = payload
         .get("tool_name")
@@ -1182,8 +1287,8 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         "Bash" | "bash" | "RunCommand" | "run_command" | "shell"
     ) || (!raw_command.is_empty() && tool_input.get("file_path").is_none());
 
-    let resolved = resolve_role(options, raw_command, &root, &registry);
-    let protected_paths = collect_protected_paths(&registry);
+    let resolved = resolve_role(options, raw_command, &root, registry);
+    let protected_paths = collect_protected_paths(registry);
     let test_paths = string_list_at(&registry, "/test_paths");
     let mig_paths = string_list_at(&registry, "/migration_paths");
 
@@ -1323,6 +1428,8 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
     let quote_stripped = strip_quotes_for_command_match(&body_stripped);
     let eph_stripped_body = strip_ephemeral_log_redirects(&body_stripped);
     let eph_stripped_quote = strip_ephemeral_log_redirects(&quote_stripped);
+    let lower_eph_body = eph_stripped_body.to_lowercase();
+    let lower_eph_quote = eph_stripped_quote.to_lowercase();
 
     if resolved.inline_clamped
         && matches!(resolved.base_role.as_str(), "verifier" | "researcher" | "reviewer")
@@ -1338,8 +1445,8 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         };
     }
 
-    // R3 self-protect shell
-    if resolved.role != "maintainer" {
+    // R3 self-protect shell (short-circuit if no write verb in command!)
+    if resolved.role != "maintainer" && command_has_any_write_hint(&lower_eph_body) {
         for p in &protected_paths {
             let p_clean = expand_tilde_and_env(p.trim_end_matches('/'));
             if command_looks_like_writing_path(&eph_stripped_body, &p_clean) {
@@ -1368,119 +1475,113 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
     // Unwrap quoted shell -c "..." so R1/R8 inspect actual shell sub-commands without triggering on rg/grep literals
     let shell_c_inner = extract_shell_c_bodies(&eph_stripped_body);
 
-    // R1 test-runner BEFORE R2 test-write-shell
+    // R1 test-runner BEFORE R2 test-write-shell (RegexSet + smart patterns)
     if !matches!(resolved.role.as_str(), "verifier" | "test-author" | "maintainer") {
-        let deny_msg = registry
-            .pointer("/enforcement/rules/test_runner/deny_message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Chỉ verifier/test-author được chạy test runner");
-        for pat in string_list_at(&registry, "/enforcement/rules/test_runner/patterns") {
-            if smart_regex_is_match(&pat, &eph_stripped_quote, true)
-                || shell_c_inner
-                    .iter()
-                    .any(|s| smart_regex_is_match(&pat, s, true))
-            {
-                return GuardDecision {
-                    blocked: true,
-                    rule_id: Some("R1-test-runner".to_string()),
-                    reason: Some(deny_msg.to_string()),
-                };
-            }
+        let hit = group_matches(&reg_cache, "test_runner", &eph_stripped_quote)
+            || shell_c_inner
+                .iter()
+                .any(|s| group_matches(&reg_cache, "test_runner", s));
+        if hit {
+            let deny_msg = reg_cache
+                .groups
+                .get("test_runner")
+                .map(|g| g.deny_message.as_str())
+                .unwrap_or("Chỉ verifier/test-author được chạy test runner");
+            return GuardDecision {
+                blocked: true,
+                rule_id: Some("R1-test-runner".to_string()),
+                reason: Some(deny_msg.to_string()),
+            };
         }
     }
 
-    // R8 build-runner
+    // R8 build-runner (RegexSet + smart patterns)
     if !matches!(resolved.role.as_str(), "verifier" | "test-author" | "maintainer") {
-        let deny_msg = registry
-            .pointer("/enforcement/rules/build_runner/deny_message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Chỉ verifier/maintainer được chạy build/typecheck");
-        for pat in string_list_at(&registry, "/enforcement/rules/build_runner/patterns") {
-            if smart_regex_is_match(&pat, &eph_stripped_quote, true)
-                || shell_c_inner
-                    .iter()
-                    .any(|s| smart_regex_is_match(&pat, s, true))
-            {
-                return GuardDecision {
-                    blocked: true,
-                    rule_id: Some("R8-build-runner".to_string()),
-                    reason: Some(deny_msg.to_string()),
-                };
-            }
+        let hit = group_matches(&reg_cache, "build_runner", &eph_stripped_quote)
+            || shell_c_inner
+                .iter()
+                .any(|s| group_matches(&reg_cache, "build_runner", s));
+        if hit {
+            let deny_msg = reg_cache
+                .groups
+                .get("build_runner")
+                .map(|g| g.deny_message.as_str())
+                .unwrap_or("Chỉ verifier/maintainer được chạy build/typecheck");
+            return GuardDecision {
+                blocked: true,
+                rule_id: Some("R8-build-runner".to_string()),
+                reason: Some(deny_msg.to_string()),
+            };
         }
     }
 
-    // R2 test-write-shell (skip harmless scratch/tmp redirects already stripped!)
+    // R2 test-write-shell (only evaluate mutating tokens when test marker is actually present!)
     if !matches!(resolved.role.as_str(), "test-author" | "maintainer") {
-        let markers = string_list_at(&registry, "/enforcement/rules/test_write/shell_path_markers");
-        let tokens = string_list_at(&registry, "/enforcement/rules/test_write/shell_mutating_tokens");
-        let lower_body = eph_stripped_body.to_lowercase();
-        let lower_quote = eph_stripped_quote.to_lowercase();
-        let hits_marker = markers.iter().any(|m| lower_body.contains(&m.to_lowercase()));
-        let hits_mut = tokens.iter().any(|t| shell_mutating_token_hits(&lower_quote, t));
-        if hits_marker && hits_mut {
-            return GuardDecision {
-                blocked: true,
-                rule_id: Some("R2-test-write-shell".to_string()),
-                reason: Some(
-                    "R2-test-write-shell: lệnh shell sửa/xóa tệp test phải do `test-author` thực hiện."
-                        .to_string(),
-                ),
-            };
+        let markers = string_list_at(registry, "/enforcement/rules/test_write/shell_path_markers");
+        let hits_marker = markers.iter().any(|m| lower_eph_body.contains(&m.to_lowercase()));
+        if hits_marker {
+            let tokens = string_list_at(registry, "/enforcement/rules/test_write/shell_mutating_tokens");
+            let hits_mut = tokens.iter().any(|t| shell_mutating_token_hits(&lower_eph_quote, t));
+            if hits_mut {
+                return GuardDecision {
+                    blocked: true,
+                    rule_id: Some("R2-test-write-shell".to_string()),
+                    reason: Some(
+                        "R2-test-write-shell: lệnh shell sửa/xóa tệp test phải do `test-author` thực hiện."
+                            .to_string(),
+                    ),
+                };
+            }
         }
     }
 
-    // R7 migration-write-shell
+    // R7 migration-write-shell (only evaluate mutating tokens when migration marker is actually present!)
     if resolved.role != "maintainer" {
-        let lower_body = eph_stripped_body.to_lowercase();
-        let lower_quote = eph_stripped_quote.to_lowercase();
-        let hits_mig = lower_body.contains("/migrations/")
-            || lower_body.contains(".designer.cs")
-            || lower_body.contains("modelsnapshot.cs");
-        let tokens = string_list_at(&registry, "/enforcement/rules/test_write/shell_mutating_tokens");
-        let hits_mut = tokens.iter().any(|t| shell_mutating_token_hits(&lower_quote, t));
-        if hits_mig && hits_mut {
-            return GuardDecision {
-                blocked: true,
-                rule_id: Some("R7-migration-write-shell".to_string()),
-                reason: Some(
-                    "R7-migration-write-shell: cấm sửa/xóa tay file migration EF Core qua shell."
-                        .to_string(),
-                ),
-            };
+        let hits_mig = lower_eph_body.contains("/migrations/")
+            || lower_eph_body.contains(".designer.cs")
+            || lower_eph_body.contains("modelsnapshot.cs");
+        if hits_mig {
+            let tokens = string_list_at(registry, "/enforcement/rules/test_write/shell_mutating_tokens");
+            let hits_mut = tokens.iter().any(|t| shell_mutating_token_hits(&lower_eph_quote, t));
+            if hits_mut {
+                return GuardDecision {
+                    blocked: true,
+                    rule_id: Some("R7-migration-write-shell".to_string()),
+                    reason: Some(
+                        "R7-migration-write-shell: cấm sửa/xóa tay file migration EF Core qua shell."
+                            .to_string(),
+                    ),
+                };
+            }
         }
     }
 
-    // R5 secret_inline, R6 db_destructive, R9 migration_runner
-    let pattern_groups = [
+    // R5 secret_inline, R6 db_destructive, R9 migration_runner (RegexSet + smart patterns)
+    for (group, rule_id) in [
         ("secret_inline", "R5-secret-inline"),
         ("db_destructive", "R6-db-destructive"),
         ("migration_runner", "R9-migration-runner"),
-    ];
-    for (group, rule_id) in pattern_groups {
+    ] {
         if group == "migration_runner" && resolved.role == "maintainer" {
             continue;
         }
-        let deny_msg = registry
-            .pointer(&format!("/enforcement/rules/{group}/deny_message"))
-            .and_then(|v| v.as_str())
-            .unwrap_or(rule_id);
-        for pat in string_list_at(&registry, &format!("/enforcement/rules/{group}/patterns")) {
-            let matched = if group == "secret_inline" {
-                smart_regex_is_match(&pat, &eph_stripped_body, true)
-            } else {
-                smart_regex_is_match(&pat, &eph_stripped_quote, true)
-                    || smart_regex_is_match(&pat, &eph_stripped_body, true)
+        let matched = if group == "secret_inline" {
+            group_matches(&reg_cache, group, &eph_stripped_body)
+        } else {
+            group_matches(&reg_cache, group, &eph_stripped_quote)
+                || group_matches(&reg_cache, group, &eph_stripped_body)
+        };
+        if matched && !is_allowlisted(&root, registry, options, rule_id, "", Some(&body_stripped)) {
+            let deny_msg = reg_cache
+                .groups
+                .get(group)
+                .map(|g| g.deny_message.as_str())
+                .unwrap_or(rule_id);
+            return GuardDecision {
+                blocked: true,
+                rule_id: Some(rule_id.to_string()),
+                reason: Some(deny_msg.to_string()),
             };
-            if matched
-                && !is_allowlisted(&root, &registry, options, rule_id, "", Some(&body_stripped))
-            {
-                return GuardDecision {
-                    blocked: true,
-                    rule_id: Some(rule_id.to_string()),
-                    reason: Some(deny_msg.to_string()),
-                };
-            }
         }
     }
 

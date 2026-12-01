@@ -2,10 +2,11 @@ use ignore::WalkBuilder;
 use regex::{Regex, RegexBuilder};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const EXIT_OK: i32 = 0;
@@ -284,10 +285,32 @@ fn compile_smart_regex(pattern: &str, case_insensitive: bool) -> Result<(Regex, 
     Ok((main_re, neg_re))
 }
 
+static SMART_REGEX_CACHE: OnceLock<Mutex<HashMap<(String, bool), Option<(Regex, Option<Regex>)>>>> =
+    OnceLock::new();
+
 pub fn smart_regex_is_match(pattern: &str, text: &str, case_insensitive: bool) -> bool {
-    let Ok((main_re, neg_re)) = compile_smart_regex(pattern, case_insensitive) else {
-        return false;
+    let cache = SMART_REGEX_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (pattern.to_string(), case_insensitive);
+    let compiled = if let Ok(guard) = cache.lock() {
+        guard.get(&key).cloned()
+    } else {
+        None
     };
+    let pair = match compiled {
+        Some(Some(p)) => p,
+        Some(None) => return false,
+        None => {
+            let built = compile_smart_regex(pattern, case_insensitive).ok();
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(key, built.clone());
+            }
+            match built {
+                Some(p) => p,
+                None => return false,
+            }
+        }
+    };
+    let (main_re, neg_re) = pair;
     match neg_re {
         None => main_re.is_match(text),
         Some(neg) => main_re

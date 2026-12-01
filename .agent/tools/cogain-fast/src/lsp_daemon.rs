@@ -677,7 +677,6 @@ fn run_daemon_process(port: u16) -> i32 {
             return EXIT_FAIL;
         }
     };
-    let _ = listener.set_nonblocking(true);
 
     let ts_now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -758,6 +757,8 @@ fn run_daemon_process(port: u16) -> i32 {
                             c.restart_all();
                             c.shutdown.store(true, Ordering::SeqCst);
                             send_http(stream, "200 OK", &json!({ "ok": true }));
+                            // Wake blocking accept() loop cleanly
+                            let _ = TcpStream::connect(("127.0.0.1", c.port));
                         }
                         ("POST", "/check") => {
                             let val: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
@@ -785,11 +786,11 @@ fn run_daemon_process(port: u16) -> i32 {
                     }
                 });
             }
-            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(25));
-            }
             Err(_) => {
-                thread::sleep(Duration::from_millis(50));
+                if ctx.shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
             }
         }
     }
@@ -906,6 +907,12 @@ pub fn run_cli(args: &[String]) -> i32 {
         let _ = http_call(port, "POST", "/shutdown", Some(&json!({})), 2000);
         println!("{}", json!({ "ok": true, "stopped": true }));
         return EXIT_OK;
+    }
+    if sub == "status" {
+        if let Ok(v) = http_call(port, "GET", "/status", None, 2000) {
+            println!("{}", serde_json::to_string_pretty(&v).unwrap());
+            return EXIT_OK;
+        }
     }
     if let Err(e) = ensure_daemon(port) {
         eprintln!("✖ {e}");
