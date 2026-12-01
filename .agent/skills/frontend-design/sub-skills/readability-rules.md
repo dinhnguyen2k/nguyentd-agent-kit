@@ -5,7 +5,7 @@
 - **Contrast**: Check WCAG requirements
 - **Size**: 16px+ for body on web
 
-For detailed typography: [typography-system.md](typography-system.md)
+See [SKILL.md](../SKILL.md) and [decision-trees.md](../decision-trees.md) for typography and spacing tokens.
 
 ---
 

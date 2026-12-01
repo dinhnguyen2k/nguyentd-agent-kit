@@ -31,9 +31,8 @@ $ARGUMENTS
 ## Instructions
 
 - Clarify goals, constraints, and required inputs.
-- Apply relevant best practices and validate outcomes.
-- Provide actionable steps and verification.
-- If detailed examples are required, open `resources/implementation-playbook.md`.
+- Apply expand-contract zero-downtime patterns and verify lock/rollback safety (`backend.md` §4.6 via `./dev.sh add-migration`).
+- Never hand-edit generated EF Core migration/snapshot files (`R7`).
 
 ## Output Format
 
@@ -47,11 +46,5 @@ $ARGUMENTS
 
 Focus on production-ready SQL migrations with zero-downtime deployment strategies, comprehensive validation, and enterprise-grade safety mechanisms.
 
-## Resources
-
-- `resources/implementation-playbook.md` for detailed patterns and examples.
-
-
-## 🧠 Knowledge Modules (Fractal Skills)
-
-### 1. [implementation-playbook](./sub-skills/implementation-playbook.md)
+## Knowledge Modules
+- [implementation-playbook](./sub-skills/implementation-playbook.md)

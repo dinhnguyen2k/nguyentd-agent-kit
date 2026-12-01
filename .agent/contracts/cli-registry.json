@@ -1,0 +1,186 @@
+{
+  "schemaVersion": 1,
+  "description": "Registry các CLI entrypoint chính thức thuộc skills và công cụ dùng chung của Cogain.",
+  "clis": [
+    {
+      "id": "codemod",
+      "owner_skill": "codemod",
+      "entrypoint": ".agent/skills/codemod/scripts/codemod.mjs",
+      "runtime": "node",
+      "mode": "preview-apply",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "cogain-browser",
+      "owner_skill": "playwright-skill",
+      "entrypoint": ".agent/skills/playwright-skill/scripts/cogain-browser.cjs",
+      "runtime": "node",
+      "mode": "browser-gate",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "pg-readonly",
+      "owner_skill": "postgresql",
+      "entrypoint": ".agent/skills/postgresql/scripts/pg-readonly.mjs",
+      "runtime": "node",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "cogain-api",
+      "owner_skill": "api-patterns",
+      "entrypoint": ".agent/skills/api-patterns/scripts/cogain-api.mjs",
+      "runtime": "node",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "check-parity",
+      "owner_skill": "api-patterns",
+      "entrypoint": ".agent/skills/api-patterns/scripts/check-parity.mjs",
+      "runtime": "node",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "query-key-graph",
+      "owner_skill": "cogain-query-cache",
+      "entrypoint": ".agent/skills/cogain-query-cache/scripts/query-key-graph.mjs",
+      "runtime": "node",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "inspect-hooks",
+      "owner_skill": "cogain-baseservice-hooks",
+      "entrypoint": ".agent/skills/cogain-baseservice-hooks/scripts/inspect-hooks.mjs",
+      "runtime": "node",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "audit-archetype",
+      "owner_skill": "cogain-screen-archetypes",
+      "entrypoint": ".agent/skills/cogain-screen-archetypes/scripts/audit-archetype.mjs",
+      "runtime": "node",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "append-error",
+      "owner_skill": "log-error",
+      "entrypoint": ".agent/skills/log-error/scripts/append-error.mjs",
+      "runtime": "node",
+      "mode": "preview-apply",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "runtime-freshness",
+      "owner_skill": "performance-profiling",
+      "entrypoint": ".agent/skills/performance-profiling/scripts/runtime-freshness.mjs",
+      "runtime": "node",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "check-dispatch",
+      "owner_skill": "orchestrate",
+      "entrypoint": ".agent/skills/orchestrate/scripts/check-dispatch.mjs",
+      "runtime": "node",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "gitlab-mr",
+      "owner_skill": "cogain-gitlab-mr",
+      "entrypoint": ".agent/skills/cogain-gitlab-mr/scripts/gitlab-mr.mjs",
+      "runtime": "node",
+      "mode": "remote-mutation",
+      "standalone_kit": false,
+      "help_check": true
+    },
+    {
+      "id": "gitlab-tag",
+      "owner_skill": "cogain-gitlab-mr",
+      "entrypoint": ".agent/skills/cogain-gitlab-mr/scripts/gitlab-tag.mjs",
+      "runtime": "node",
+      "mode": "remote-mutation",
+      "standalone_kit": false,
+      "help_check": true
+    },
+    {
+      "id": "playwright-ui-gate",
+      "owner_skill": "playwright-skill",
+      "entrypoint": ".agent/skills/playwright-skill/run-ui-gate.cjs",
+      "runtime": "node",
+      "mode": "browser-gate",
+      "standalone_kit": false,
+      "help_check": true
+    },
+    {
+      "id": "playwright-runner",
+      "owner_skill": "playwright-skill",
+      "entrypoint": ".agent/skills/playwright-skill/run.js",
+      "runtime": "node",
+      "mode": "browser-gate",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "scan-linq",
+      "owner_skill": "backend-csharp-optimization",
+      "entrypoint": ".agent/skills/backend-csharp-optimization/scripts/scan-linq.py",
+      "runtime": "python3",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "csharp-standards-sync",
+      "owner_skill": "csharp-latest-standards",
+      "entrypoint": ".agent/skills/csharp-latest-standards/scripts/sync-all.py",
+      "runtime": "python3",
+      "mode": "proposal-fetch",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "cogain-ui",
+      "owner_skill": "frontend-design",
+      "entrypoint": ".agent/harness/ui-ux/ui-cli.mjs",
+      "runtime": "node",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "code-inventory",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/code-inventory.mjs",
+      "runtime": "node",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "cogain-fast",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    }
+  ]
+}

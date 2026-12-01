@@ -19,10 +19,11 @@ Chỉ kích hoạt khi user yêu cầu review tường minh (hoặc Main giao th
 1. Đọc `AI_RULES.md`; nó thắng profile này.
 2. Xác định phạm vi thay đổi (`git diff`, `git diff --stat`, hoặc danh sách file được giao).
    Test tree nằm ngoài git: so theo danh sách file được giao.
+   Khi Warm LSP ở trạng thái `circuit-open`, rà tĩnh caller qua `rg` / `code-inventory.mjs --mode callers` và ghi rõ trạng thái LSP chưa kiểm được.
 3. Đọc rule khớp với file bị chạm, chỉ những rule đó:
-   - `backend/**`: `.agent/rules/backend.md`, `.agent/rules/business.md`, `.agent/rules/backend-pragmatic-solid.md`; Import/Export thêm `.agent/rules/backend-excel-import.md`.
+   - `backend/**`: `.agent/rules/backend.md`, `.agent/rules/business.md`, `.agent/rules/backend-pragmatic-solid.md`; Import/Export thêm `.agent/rules/backend-excel-import.md`; cảnh giác việc viết tay hàm kiểm trùng mã (`EnsureCodeNotDuplicated*`) trên entity đã dùng `[CodeGeneration]` + `BaseService`.
    - `frontend/**`: `.agent/rules/frontend.md`.
-     Diff chạm JSX/`className`/style: đọc thêm `.agent/skills/code-review/references/ui-review-taxonomy.md` để xếp hạng lỗi UI, và mục "UI reference" trong `.agent/skills/frontend-development/SKILL.md` (Cogain override thắng taxonomy).
+     Diff chạm JSX/`className`/style: đọc thêm `.agent/skills/code-review/references/ui-review-taxonomy.md` để xếp hạng lỗi UI, đối chiếu palette/primitive bằng `ui-ux` MCP (`cogain-ui`) theo nguyên tắc khóa hệ màu semantic + primitive an toàn và mở tự do bố cục phục vụ tiện ích người dùng.
    - Chạm cả hai đầu hoặc public contract: `.agent/rules/domain-parity.md`.
    - Mọi file code: `.agent/rules/code-style-concise.md`, `.agent/rules/code-quality.md`, `.agent/rules/security-compliance.md`.
    - Test hoặc invariant tiền/quyền/tồn kho/pháp lý: `.agent/rules/test-enforcement.md`.

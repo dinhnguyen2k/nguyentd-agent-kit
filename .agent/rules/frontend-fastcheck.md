@@ -11,7 +11,7 @@ description: "When validating frontend changes, choosing between quick/full chec
 
 **DO NOT RUN THIS SCRIPT AUTOMATICALLY. ON-DEMAND ONLY.**
 
-Khi user yêu cầu kiểm tra CI/build, `.agent/scripts/ci-parity.sh` (dưới role `verifier`/`maintainer` theo `AI_RULES.md` §2) gọi script này và suy target từ diff theo rule `changes:` của CI.
+Khi user yêu cầu kiểm tra CI/build, `.agent/scripts/ci-parity.sh` (dưới role `verifier`/`maintainer` theo `AI_RULES.md` §2) hoặc `fast-check.sh` chạy ở chế độ nhanh mặc định.
 Agent triển khai gọi trực tiếp bị guard R8 chặn; user muốn tự kiểm thì chạy trong terminal hoặc mở role `verifier`.
 
 - Run it only when the user explicitly requests frontend typecheck or build validation.
@@ -21,52 +21,18 @@ Agent triển khai gọi trực tiếp bị guard R8 chặn; user muốn tự ki
 - Do not use `--all` unless the user explicitly requests all frontend apps.
 - **IDEMPOTENT:** do not repeat the same mode for unchanged relevant inputs.
 
-## Nấc 1 - Quick Mode
+## Đường chạy mặc định (Agent luôn chọn lệnh hẹp nhất)
 
-`./frontend/fast-check.sh <app> --quick` - typecheck bằng `tsgo` (mặc định) hoặc `tsc --incremental` khi thêm `--tsc`.
+1. Kiểm type cho 1 app (khi chỉ sửa logic/component TS): `./frontend/fast-check.sh <app> --quick` (chạy native `tsgo --incremental` cho cả `tsconfig.app.json` và `tsconfig.node.json`, ~`1s` ấm).
+2. Kiểm import/CSS/asset cho 1 app: `./frontend/fast-check.sh <app>` (chạy song song `tsgo` và Vite Fast-Check trên `/dev/shm`, thêm `--routes` chỉ khi file route đổi, ~`7 - 14s` ấm).
+3. Kiểm nhiều target hoặc trước khi đẩy nhánh: `bash .agent/scripts/ci-parity.sh` (mặc định đã chạy chế độ nhanh: `tsgo` + Vite Fast-Check + 1 wave Backend song song theo RAM).
+4. Biên dịch 1 service Backend: `bash backend/fast-build.sh backend/src/Services/<Svc>/<Svc>.API/<Svc>.API.csproj` (~`2,6s` ấm), hoặc `bash backend/fast-build.sh` cho `.local-aspire/dev-run.slnf` (dùng SHA-256 restore stamp trong `backend/obj/.fastbuild-restore.json`, không bật `-graph` mặc định do lỗi MSBuild 17.8.64 trả `exit=0` khi dependency lỗi).
 
-- Mặc định dùng `tsgo` (`@typescript/native-preview`, bản preview TypeScript 7), ghim version trong biến `TSGO_CMD`, chạy qua `pnpm dlx`, không có trong `package.json`.
-- Đo bizdoc 2026-11-16: `tsgo` 24s so với `tsc` 2:22, cùng 0 lỗi; RAM ~4,25 GB mỗi app nên `--all` chạy tuần tự.
-- CI vẫn chạy `tsc -b`, là kết quả chính thức. Kết quả `tsgo` lệch CI thì chạy lại với `--tsc` để đối chiếu.
+## Cờ đối chiếu thủ công (Agent KHÔNG tự bật trừ khi user yêu cầu rõ)
 
-Giới hạn: CHỈ bắt lỗi type. Không bắt được import CSS/asset sai đường dẫn, CJS/ESM
-export mismatch, hay lỗi resolve của TanStack Router. Đó là lỗi tầng Rollup, tsc mù
-hoàn toàn.
-
-## Nấc 2 - Full Mode
-
-`./frontend/fast-check.sh <app>` (typecheck + Vite build).
-
-Chỉ dùng full mode khi người dùng yêu cầu build/validation có kiểm tra import, CSS,
-asset hoặc module resolution. Thời gian phụ thuộc mạnh vào từng app: `erp` ~25s,
-`interactive` ~59s, lần build đầu khi cache Vite còn nguội có thể lên ~112s.
-
-Full mode bắt được lỗi import/CSS/asset/dynamic-import của Vite. Nó không phải điều
-kiện để báo implementation đã hoàn tất.
+- Các cờ chậm chỉ dùng khi user yêu cầu đối chiếu sát CI hoặc debug cache hiếm gặp: `--prod-parity` (tắt fast-check externalize, giữ full bundler và chạy tuần tự sau typecheck), `--tsc` / `--tsc-build` (dùng TypeScript 5 `tsc`), `--cold` (xóa cache incremental `.tsbuildinfo`), `--strict` trên `ci-parity.sh`, và `--sln` trên `fast-build.sh` (build cả 7 `*.Migrations`).
 
 ## LSP không thay được build
 
-- Script `build` của app chạy `tsc -b` rồi mới `vite build`; Vite (esbuild) không kiểm type, nên chạy riêng `vite build` không tái hiện được lỗi TS.
-- Khi user báo lỗi build và cho phép chạy, dùng `--quick` cho lỗi type, full mode khi lỗi ở tầng Vite/Rollup.
-- LSP chỉ kiểm file được mở, không thấy file không ai mở (ví dụ `__tests__`) mà `tsc -b` vẫn kiểm.
-- Diagnostics LSP theo glob chỉ chờ ~400ms mỗi file, single-file ~10s; kết quả `OK`/`no issues` lúc server còn nạp project không phải bằng chứng sạch. Kiểm từng file và kiểm lại khi lần đầu trả `OK` ngay sau khởi động.
-
-## Route Generation
-
-`./frontend/fast-check.sh <app> --routes` chỉ dùng khi route tree hoặc router config
-thay đổi và người dùng yêu cầu validation. `--quick` không tự generate routes.
-
-`--all` là lựa chọn explicit cho người dùng. Agent không tự dùng `--all` vì thay đổi
-shared hoặc vì không xác định được target app.
-
-## Ghi chú kỹ thuật (đừng "tối ưu" ngược lại)
-
-- `--incremental` của nhánh `--tsc` truyền qua CLI, KHÔNG sửa `tsconfig.app.json` (file này Git đang
-  theo dõi). `tsBuildInfoFile` đã có sẵn trong config nên cache hoạt động ngay.
-- Nhánh `tsgo` chạy `--incremental false` (đúng lệnh đã đo), không dùng chung `tsbuildinfo` với `tsc`.
-- Vite build trong script chạy `--minify false` và ghi ra
-  `node_modules/.tmp/fastcheck-dist`, nên KHÔNG đè `dist/` production và không làm
-  bẩn git status. Bỏ minify không giảm khả năng bắt lỗi vì lỗi import/CSS/route xảy
-  ra ở khâu resolve + bundle, trước minify.
-- Log tsc/vite bị nuốt, chỉ in khi FAIL (warning của `@tanstack/router-plugin` rất
-  ồn, ~87KB mỗi lần build). Khi PASS output chỉ còn vài dòng.
+- Script `build` của app chạy `tsc -b` rồi mới `vite build`.
+- LSP chỉ kiểm file được mở, không thấy toàn bộ các file ẩn hoặc test mà `tsc` vẫn kiểm.

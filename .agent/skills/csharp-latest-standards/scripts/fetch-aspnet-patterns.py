@@ -5,15 +5,31 @@ ASP.NET Core & Web API Patterns Sync Script
 - Tự động cập nhật aspnet-core-patterns.md
 """
 
+import argparse
 import os
 import re
+import subprocess
+import sys
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
+sys.dont_write_bytecode = True
+
 FEED_URL = "https://devblogs.microsoft.com/dotnet/category/asp-net/feed/"
-OUTPUT_FILE = os.path.join(os.path.dirname(__file__), "../references/aspnet-core-patterns.md")
 TIMEOUT = 10
+
+def resolve_proposal_path(filename):
+    root = os.getcwd()
+    try:
+        top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL, text=True, timeout=3).strip()
+        if top:
+            root = top
+    except Exception:
+        pass
+    return os.path.join(root, ".agent", "scratch", "csharp-standards-proposals", filename)
+
+OUTPUT_FILE = resolve_proposal_path("aspnet-core-patterns.md")
 
 KEYWORDS = ["asp.net", "api", "minimal api", "controller", "middleware", "authentication", "rate limiting", "openapi", "swagger"]
 
@@ -70,8 +86,8 @@ def generate_markdown(items):
 
     md.append("## 📌 Cogain BaseController Rules")
     md.append("- **Route Convention**: `api/v{version:apiVersion}/[controller]`")
-    md.append("- **Authorization**: Yêu cầu thuộc tính `[Authorize]` trên Controller.")
-    md.append("- **Standard Response**: Dùng `ApiResponse<T>` chuẩn hóa kết quả và mã lỗi.")
+    md.append("- **Authorization**: Yêu cầu thuộc tính `[Authorize]` hoặc `[HasPermission]` trên Controller.")
+    md.append("- **Standard Response**: Dùng `Result<T>` / `PagedResult<T>` chuẩn hóa kết quả và mã lỗi.")
     md.append("- **Built-in CRUD**: Tận dụng endpoint CRUD từ `BaseController<>`. Chỉ bổ sung endpoint custom.")
     md.append("\n---\n")
 
@@ -89,10 +105,11 @@ def generate_markdown(items):
     print(f"[OK] Generated: {OUTPUT_FILE}")
 
 def main():
+    argparse.ArgumentParser(description="Fetch ASP.NET Core RSS proposals to .agent/scratch/csharp-standards-proposals/.").parse_args()
     xml_data = fetch_feed(FEED_URL)
-    if xml_data is None and os.path.exists(OUTPUT_FILE):
-        print("[WARN] Offline fallback — keeping existing reference file.")
-        return
+    if xml_data is None:
+        print("[ERROR] Offline or fetch failed — proposal not updated.", file=sys.stderr)
+        sys.exit(1)
     items = parse_feed(xml_data)
     generate_markdown(items)
 

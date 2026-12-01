@@ -4,7 +4,7 @@
 - Respect reduced-motion preference
 - Test on low-end devices
 
-For animation patterns: [animation-guide.md](animation-guide.md), for advanced: [motion-graphics.md](motion-graphics.md)
+See [SKILL.md](../SKILL.md) for motion and visual token rules.
 
 ---
 

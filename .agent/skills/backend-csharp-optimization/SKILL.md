@@ -30,7 +30,7 @@ Optimize only after identifying a concrete hot path, allocation pattern, complex
 The optional scanner reports candidate patterns; it does not prove a bug:
 
 ```bash
-python3 .agent/skills/backend-csharp-optimization/scripts/scan-linq.py
+bash .agent/scripts/cogain-fast.sh scan-linq
 ```
 
 ## Boundaries

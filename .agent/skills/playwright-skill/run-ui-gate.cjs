@@ -2,8 +2,15 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const driver = require('./drivers/cogain-auth-driver.cjs');
 const { auditUiSurface } = require('./lib/ui-visual-audit.js');
+let cachedDriver = null;
+function getDriver() {
+  return cachedDriver || (cachedDriver = require('./drivers/cogain-auth-driver.cjs'));
+}
+function redactFallback(text) {
+  if (cachedDriver?.redactSensitiveText) return cachedDriver.redactSensitiveText(text);
+  return String(text || '').replace(/(?:password|secret|token|bearer)\s*[:=]\s*\S+/gi, '[REDACTED]');
+}
 const EVIDENCE_ROOT = '.agent/reports/ui-evidence';
 const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]']);
 let evidenceApi;
@@ -134,6 +141,7 @@ async function capture(root, planPath, outDir) {
       throw fail('BLOCKED', 'Browser executable or page context is unavailable');
     }
     fixtureStats = await installFixtures(page, plan, baseUrl);
+    const driver = getDriver();
     try { await driver.loginCogain(page, baseUrl.href, plan.routes[0].path); }
     catch { throw fail('BLOCKED', 'Authentication precondition could not be completed'); }
     monitors = driver.attachMonitors(page);
@@ -309,8 +317,22 @@ function recordReview(root, args) {
   });
 }
 
+function printHelp() {
+  console.log(`Cogain UI Visual Evidence Gate
+
+Usage:
+  node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan <plan.json> --out <directory>
+  node .agent/skills/playwright-skill/run-ui-gate.cjs review --evidence <capture.json> --output <review.json> --reviewer <name> --decision <PASS|FAIL> --image <sha256> [--finding <category:severity:message>] [--signal <code=category:assessment>]
+  node .agent/skills/playwright-skill/run-ui-gate.cjs --help`);
+}
+
 async function main() {
-  const [command, ...args] = process.argv.slice(2);
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help') || argv.includes('-h')) {
+    printHelp();
+    return;
+  }
+  const [command, ...args] = argv;
   const root = fs.realpathSync(process.cwd());
   if (command === 'capture' && args.length === 4 && args[0] === '--plan' && args[2] === '--out') return capture(root, args[1], args[3]);
   if (command === 'review') return recordReview(root, args);
@@ -319,6 +341,6 @@ async function main() {
 
 main().catch((error) => {
   const status = error.status || (['MODULE_NOT_FOUND', 'ENOENT'].includes(error.code) ? 'NOT_RUN' : 'FAIL');
-  console.log(JSON.stringify({ status, errors: [driver.redactSensitiveText(error.message)] }));
+  console.log(JSON.stringify({ status, errors: [redactFallback(error.message)] }));
   process.exitCode = status === 'PASS' ? 0 : 1;
 });

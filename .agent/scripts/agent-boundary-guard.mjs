@@ -46,6 +46,7 @@ const EXEC_WRAPPER_BEFORE_QUOTE_RE =
 const READONLY_INTERPRETER_MUTATION_RE =
   /\b(?:open\s*\([^)]*,\s*['"][wax+]|write_text\s*\(|write_bytes\s*\(|writeFileSync\s*\(|writeFile\s*\(|appendFileSync\s*\(|appendFile\s*\(|unlinkSync\s*\(|unlink\s*\(|rmSync\s*\(|rmdirSync\s*\(|mkdirSync\s*\(|renameSync\s*\(|copyFileSync\s*\(|shutil\s*\.|os\s*\.\s*(?:remove|unlink|rmdir|rename|replace|system|popen)|subprocess\b|child_process\b)/;
 const registryCache = new Map();
+const expiredRoleLogged = new Set();
 
 const HEREDOC_BODY_RE = /(<<-?[ \t]*(['"])([A-Za-z_]\w*)\2)([^\n]*)\n[\s\S]*?\n[ \t]*\3[ \t]*(?=\n|$)/g;
 const HEREDOC_INTERPRETER_RE =
@@ -139,8 +140,17 @@ function toRepoRelative(p, rootDir) {
   return normalized.replace(/^\/+/, "").replace(/^\.\//, "");
 }
 
+function isRecognizedCheckoutDir(dir) {
+  return (
+    existsSync(join(dir, ".git")) ||
+    existsSync(join(dir, ".jj")) ||
+    existsSync(join(dir, ".hg")) ||
+    existsSync(join(dir, ".agent", "contracts", "agent-registry.json"))
+  );
+}
+
 /**
- * Gốc checkout (thư mục chứa `.git`) gần nhất của đường dẫn tuyệt đối nằm ngoài root.
+ * Gốc checkout (thư mục chứa `.git`/worktree hoặc registry Cogain) gần nhất của đường dẫn tuyệt đối nằm ngoài root.
  * Sandbox truyền `knownRoots` để fixture không phụ thuộc đĩa thật.
  */
 function findCheckoutRoot(absPath, knownRoots) {
@@ -149,21 +159,30 @@ function findCheckoutRoot(absPath, knownRoots) {
     return roots.filter((r) => absPath.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0] ?? null;
   }
   for (let dir = dirname(absPath); dir !== dirname(dir); dir = dirname(dir)) {
-    if (existsSync(join(dir, ".git"))) return dir;
+    if (isRecognizedCheckoutDir(dir)) return dir;
   }
   return null;
 }
 
 /**
  * Quy đường dẫn ghi về dạng tương đối theo đúng checkout chứa nó (repo gốc, git worktree hoặc Treehouse),
- * để R2/R4/R7/R10 áp cùng glob `backend/**`, `frontend/**` thay vì lệch thành `home/...`.
+ * giữ nguyên đường dẫn tuyệt đối ngoài checkout để không cắt `/` làm mờ lỗi ranh giới.
  */
 function resolveWriteTarget(p, rootDir, knownRoots) {
   const normalized = String(p || "").replace(/\\/g, "/");
   const root = rootDir.replace(/\\/g, "/");
+  if (/^(?:home|Users|srv)\//.test(normalized)) {
+    const slashCandidate = `/${normalized}`;
+    if (slashCandidate.startsWith(`${root}/`)) {
+      return { base: rootDir, rel: toRepoRelative(slashCandidate, rootDir) };
+    }
+    const worktree = findCheckoutRoot(slashCandidate, knownRoots);
+    if (worktree) return { base: worktree, rel: toRepoRelative(slashCandidate, worktree) };
+  }
   if (/^(?:\/|[A-Za-z]:\/)/.test(normalized) && normalized !== root && !normalized.startsWith(`${root}/`)) {
     const checkout = findCheckoutRoot(normalized, knownRoots);
     if (checkout) return { base: checkout, rel: toRepoRelative(normalized, checkout) };
+    return { base: null, rel: normalized };
   }
   return { base: rootDir, rel: toRepoRelative(normalized, rootDir) };
 }
@@ -172,19 +191,30 @@ function knownRoles(registry) {
   return new Set([...(registry.agents || []).map((a) => a.name), DEFAULT_ROLE, "maintainer"]);
 }
 
-function readStateFileRole(roleFile, logFile, known, sandbox) {
-  if (sandbox) return null;
+function readStateFileRole(roleFile, logFile, known, sandbox, stateRoleOverride = null) {
+  if (sandbox) {
+    return stateRoleOverride && known.has(stateRoleOverride) ? stateRoleOverride : null;
+  }
   try {
     if (existsSync(roleFile)) {
-      const age = Date.now() - statSync(roleFile).mtimeMs;
+      const st = statSync(roleFile);
+      const age = Date.now() - st.mtimeMs;
       const value = readFileSync(roleFile, "utf8").trim();
       if (age <= ROLE_TTL_MS && known.has(value)) return value;
       if (age > ROLE_TTL_MS) {
-        appendLog(logFile, `ROLE-EXPIRED value=${value} age_h=${(age / 3.6e6).toFixed(1)}`);
+        const logKey = `${roleFile}:${Math.trunc(st.mtimeMs)}`;
+        if (!expiredRoleLogged.has(logKey)) {
+          expiredRoleLogged.add(logKey);
+          appendLog(logFile, `ROLE-EXPIRED value=${value} age_h=${(age / 3.6e6).toFixed(1)}`);
+        }
         try {
           unlinkSync(roleFile);
-        } catch {
-          /* ignore */
+        } catch (err) {
+          const errKey = `${logKey}:unlink`;
+          if (!expiredRoleLogged.has(errKey)) {
+            expiredRoleLogged.add(errKey);
+            appendLog(logFile, `ROLE-EXPIRED-UNLINK-FAILED code=${err?.code || "ERR"}`);
+          }
         }
       }
     }
@@ -194,16 +224,16 @@ function readStateFileRole(roleFile, logFile, known, sandbox) {
   return null;
 }
 
-function resolveRole(payload, registry, { roleFile, logFile, agentName, envRole, sandbox }) {
+function resolveRole(payload, registry, { roleFile, logFile, agentName, envRole, stateRole, sandbox }) {
   const known = knownRoles(registry);
-  const stateFileRole = readStateFileRole(roleFile, logFile, known, sandbox);
+  const stateFileRole = readStateFileRole(roleFile, logFile, known, sandbox, stateRole);
 
   const fromPayload =
     agentName || payload.agent_type || payload.agentType || payload.subagent_type || payload.agent_name;
-  if (fromPayload && known.has(fromPayload)) return { role: fromPayload, source: "subagent", stateFileRole };
+  if (fromPayload && known.has(fromPayload)) return { role: fromPayload, source: "subagent", stateFileRole: null };
 
   const fromEnv = sandbox ? envRole : envRole ?? process.env.COGAIN_AGENT_ROLE;
-  if (fromEnv && known.has(fromEnv)) return { role: fromEnv, source: "env", stateFileRole };
+  if (fromEnv && known.has(fromEnv)) return { role: fromEnv, source: "env", stateFileRole: null };
 
   if (stateFileRole) return { role: stateFileRole, source: "state-file", stateFileRole };
 
@@ -273,12 +303,13 @@ export function evaluateBoundaryPayload(payload, options = {}) {
       logFile,
       agentName: options.agentName,
       envRole: options.envRole,
+      stateRole: options.stateRole,
       sandbox,
     });
     const tool = payload?.tool_name || "";
     const input = payload?.tool_input || {};
     const rules = registry.enforcement?.rules || {};
-    const agentEntry = (registry.agents || []).find((a) => a.name === role) || null;
+    let agentEntry = (registry.agents || []).find((a) => a.name === role) || null;
 
     if (tool === "Bash") {
       const raw = String(input.command || "");
@@ -287,17 +318,26 @@ export function evaluateBoundaryPayload(payload, options = {}) {
       const inline = cmd.match(/^COGAIN_(?:AGENT_)?ROLE=([a-z-]+)\s+/);
       if (inline && knownRoles(registry).has(inline[1])) {
         const requestedRole = inline[1];
-        const canElevate =
-          !PRIVILEGED_INLINE_ROLES.has(requestedRole) ||
-          requestedRole === role ||
-          cliMode ||
-          stateFileRole === "maintainer";
-        if (canElevate) {
-          appendLog(logFile, `ROLE-INLINE role=${requestedRole} cmd=${cmd.slice(0, 120)}`);
-          role = requestedRole;
-          source = "inline";
+        if ((source === "subagent" || source === "env") && !cliMode) {
+          if (requestedRole === role) {
+            appendLog(logFile, `ROLE-INLINE role=${requestedRole} preserved_source=${source} cmd=${cmd.slice(0, 120)}`);
+          } else {
+            appendLog(logFile, `ROLE-INLINE-BLOCKED requested=${requestedRole} current=${role} source=${source} cmd=${cmd.slice(0, 120)}`);
+          }
         } else {
-          appendLog(logFile, `ROLE-INLINE-BLOCKED requested=${requestedRole} current=${role} source=${source} cmd=${cmd.slice(0, 120)}`);
+          const canElevate =
+            !PRIVILEGED_INLINE_ROLES.has(requestedRole) ||
+            requestedRole === role ||
+            cliMode ||
+            stateFileRole === "maintainer";
+          if (canElevate) {
+            appendLog(logFile, `ROLE-INLINE role=${requestedRole} cmd=${cmd.slice(0, 120)}`);
+            role = requestedRole;
+            source = "inline";
+            agentEntry = (registry.agents || []).find((a) => a.name === role) || null;
+          } else {
+            appendLog(logFile, `ROLE-INLINE-BLOCKED requested=${requestedRole} current=${role} source=${source} cmd=${cmd.slice(0, 120)}`);
+          }
         }
       }
 
@@ -338,10 +378,15 @@ export function evaluateBoundaryPayload(payload, options = {}) {
         .replace(/(?:&|\d?)>>?\s*\/dev\/null\b/g, " ");
       const stripped = (
         allowEphemeralLogRedirect
-          ? baseStripped.replace(
-              /(?:&|\d?)>>?\s*(?:\/tmp\/(?:(?!\.\.)[^\s;&|)'"`])+|(?:\.\/)?\.agent\/scratch\/(?:(?!\.\.)[^\s;&|)'"`])+)/g,
-              " "
-            )
+          ? baseStripped
+              .replace(
+                /(?:&|\d?)>>?\s*(?:\/tmp\/(?:(?!\.\.)[^\s;&|)'"`])+|(?:\.\/)?\.agent\/scratch\/(?!\.runtime(?:\/|$))(?:(?!\.\.)[^\s;&|)'"`])+)/g,
+                " "
+              )
+              .replace(
+                /\|\s*tee\s+(?:-a\s+)?(?:\/tmp\/(?:(?!\.\.)[^\s;&|)'"`])+|(?:\.\/)?\.agent\/scratch\/(?!\.runtime(?:\/|$))(?:(?!\.\.)[^\s;&|)'"`])+)(?=\s*(?:$|[;&|)]))/g,
+                " "
+              )
           : baseStripped
       )
         .replace(/[=-]>/g, "  ")
@@ -351,12 +396,15 @@ export function evaluateBoundaryPayload(payload, options = {}) {
       const mutatingCmdRe = new RegExp(cmdPrefix + "(?:rm|cp|mv|truncate|tee|ln|patch)\\b", "i");
       const sedMutatingRe = new RegExp(cmdPrefix + "sed\\b[^;&|]*(?:^|\\s)-[a-zA-Z]*i", "i");
       const gitMutatingCmdRe = new RegExp(cmdPrefix + "git\\s+(?:checkout|restore|apply)\\b", "i");
+      const interpreterCmdRe = new RegExp(cmdPrefix + "(?:python3?|node|perl|ruby)\\b", "i");
+      const hasInterpreterMutation = interpreterCmdRe.test(stripped) && READONLY_INTERPRETER_MUTATION_RE.test(cmd);
       const redirectionRe = /(?:>>?|(?<![<>=!])>)(?![&=])/;
 
       const isMutating =
         mutatingCmdRe.test(stripped) ||
         sedMutatingRe.test(stripped) ||
         gitMutatingCmdRe.test(stripped) ||
+        hasInterpreterMutation ||
         redirectionRe.test(stripped);
 
       let firstMut = -1;
@@ -370,6 +418,10 @@ export function evaluateBoundaryPayload(payload, options = {}) {
         if (m3 && m3.index !== undefined) matches.push(m3.index);
         const m4 = stripped.match(redirectionRe);
         if (m4 && m4.index !== undefined) matches.push(m4.index);
+        if (hasInterpreterMutation) {
+          const m5 = stripped.match(interpreterCmdRe);
+          if (m5 && m5.index !== undefined) matches.push(m5.index);
+        }
         firstMut = matches.length > 0 ? Math.min(...matches) : 0;
       }
 
@@ -416,7 +468,12 @@ export function evaluateBoundaryPayload(payload, options = {}) {
         );
       }
 
-      if (agentEntry && agentEntry.kind === "gate" && role !== DEFAULT_ROLE && (source === "subagent" || source === "env")) {
+      if (
+        agentEntry &&
+        agentEntry.kind === "gate" &&
+        role !== DEFAULT_ROLE &&
+        (source === "subagent" || source === "env" || source === "inline")
+      ) {
         const gitMutatingRe =
           role === "verifier"
             ? /\bgit\s+(?:commit|push|reset|clean|checkout|restore|apply|merge|rebase|cherry-pick)(?![\w-])/i
@@ -490,7 +547,7 @@ export function evaluateBoundaryPayload(payload, options = {}) {
         );
       }
 
-      if (agentEntry && role !== DEFAULT_ROLE && (source === "subagent" || source === "env")) {
+      if (agentEntry && role !== DEFAULT_ROLE && (source === "subagent" || source === "env" || source === "inline")) {
         if (matchesAny(target, agentEntry.deny_write_paths)) {
           return denyResult(
             "R4-deny-write-path",

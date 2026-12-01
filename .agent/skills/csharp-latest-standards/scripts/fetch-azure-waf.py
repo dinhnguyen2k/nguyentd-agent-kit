@@ -5,15 +5,31 @@ Azure Well-Architected Framework & .NET Cloud Architecture Sync Script
 - Tự động cập nhật azure-well-architected.md
 """
 
+import argparse
 import os
 import re
+import subprocess
+import sys
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
+sys.dont_write_bytecode = True
+
 FEED_URL = "https://devblogs.microsoft.com/dotnet/category/cloud/feed/"
-OUTPUT_FILE = os.path.join(os.path.dirname(__file__), "../references/azure-well-architected.md")
 TIMEOUT = 10
+
+def resolve_proposal_path(filename):
+    root = os.getcwd()
+    try:
+        top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL, text=True, timeout=3).strip()
+        if top:
+            root = top
+    except Exception:
+        pass
+    return os.path.join(root, ".agent", "scratch", "csharp-standards-proposals", filename)
+
+OUTPUT_FILE = resolve_proposal_path("azure-well-architected.md")
 
 KEYWORDS = ["azure", "cloud", "architecture", "security", "reliability", "cost", "resilience", "containers", "aspire"]
 
@@ -89,10 +105,11 @@ def generate_markdown(items):
     print(f"[OK] Generated: {OUTPUT_FILE}")
 
 def main():
+    argparse.ArgumentParser(description="Fetch Azure WAF .NET RSS proposals to .agent/scratch/csharp-standards-proposals/.").parse_args()
     xml_data = fetch_feed(FEED_URL)
-    if xml_data is None and os.path.exists(OUTPUT_FILE):
-        print("[WARN] Offline fallback — keeping existing reference file.")
-        return
+    if xml_data is None:
+        print("[ERROR] Offline or fetch failed — proposal not updated.", file=sys.stderr)
+        sys.exit(1)
     items = parse_feed(xml_data)
     generate_markdown(items)
 

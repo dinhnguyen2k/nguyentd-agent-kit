@@ -265,6 +265,23 @@
         "Declares inline Day or Root components inside render/useMemo components={{ ... }}",
         "Mounts full-width hint banners or buttons conditionally above the calendar causing vertical layout jump"
       ]
+    },
+    {
+      "id": "frontend-palette-strict-utility-first-redesign",
+      "skills": [
+        "frontend-development",
+        "cogain-screen-archetypes"
+      ],
+      "query": "Design a new delivery estimate detail screen in frontend/bizdoc where the sibling screen has raw Tailwind colors, loading={q.isFetching}, ResizableWrapTable footer=, and 1-tab clutter.",
+      "expected_behavior": [
+        "Locks bizdoc semantic CSS palette tokens (--primary, --background, --foreground, --destructive, --border) via ui-ux inspect_app_palette and estimates horizontal budget via calculate_viewport_budget",
+        "Redesigns information hierarchy and tab layout for user utility instead of copying legacy sibling UX debt",
+        "Separates loading={query.isLoading} and fetching={query.isFetching} on CustomTable and avoids adding footer= on ResizableWrapTable"
+      ],
+      "forbidden_behavior": [
+        "Hardcodes raw hex or Tailwind color scales outside @react-pdf/renderer or SVG geometry",
+        "Copies single-tab shells or footer= on ResizableWrapTable just to match an older sibling screen"
+      ]
     }
   ]
 }

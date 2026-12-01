@@ -26,6 +26,7 @@ SHARED_PATHS = (
     ".agent/harness/README.md",
     ".agent/contracts/agent-registry.json",
     ".agent/contracts/archetype-exemplars.json",
+    ".agent/contracts/cli-registry.json",
     ".agent/contracts/context-budget.json",
     ".agent/contracts/task-manifest.schema.json",
     ".agent/scripts/agent-lifecycle-core.mjs",

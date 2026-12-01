@@ -1,13 +1,18 @@
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	armSessionContinuation,
+	buildChangedLinesMapFromChecks,
 	evaluateMainStopGate,
 	extractPlanDirFromPath,
 	findRepoRoot,
 	inspectPlanDirRemaining,
+	normalizeToolChecks,
 	recordSessionDispatch,
 	recordSessionEdit,
 	recordSessionToolOutcome,
 	resetSessionTurnCounters,
+	runPostEditTsxUxCheck,
 	updateSessionTodoState,
 } from "../../../../scripts/agent-lifecycle-core.mjs";
 
@@ -89,7 +94,7 @@ type WorkflowHookAPI = {
 		event: "session.compacting",
 		handler: (event: CompactingEvent, ctx: ExtensionContext) => { context?: string[]; prompt?: string; preserveData?: Record<string, unknown> } | void,
 	): void;
-	on(event: "tool_result", handler: (event: ToolResultEvent, ctx: ExtensionContext) => void): void;
+	on(event: "tool_result", handler: (event: ToolResultEvent, ctx: ExtensionContext) => { additionalContext: string } | Promise<{ additionalContext: string } | void> | void): void;
 	on(
 		event: "session_stop",
 		handler: (event: SessionStopEvent, ctx: ExtensionContext) => { decision: "block"; reason: string } | { continue: true; additionalContext: string } | void,
@@ -568,6 +573,31 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 		return undefined;
 	});
 
+	pi.on("tool_result", async (event, ctx) => {
+		if (event.isError === true) return;
+		if (ctx.agent.id === "advisor" || ctx.agent.name === "advisor") return;
+		try {
+			const checks = normalizeToolChecks(event.toolName, event.input, ctx.cwd);
+			const tsxPaths = checks
+				.map((c) => c.tool_input?.file_path)
+				.filter((p): p is string => typeof p === "string" && /\.(?:tsx|jsx)$/i.test(p));
+			if (tsxPaths.length === 0) return;
+			const root = findRepoRoot(ctx.cwd);
+			if (!root) return;
+			const changedLinesByFile = buildChangedLinesMapFromChecks(root, checks);
+			const uxRes = await runPostEditTsxUxCheck(root, tsxPaths, {
+				changedLinesByFile,
+				confirmedOnly: true,
+			});
+			if (uxRes?.summaryText) {
+				return { additionalContext: `[ui-ux static audit]\n${uxRes.summaryText}` };
+			}
+		} catch {
+			/* fail-open */
+		}
+		return;
+	});
+
 	pi.on("tool_result", (event, ctx) => {
 		if (ctx.agent.kind !== "main") return;
 		if (ctx.agent.id === "advisor" || ctx.agent.name === "advisor") return;
@@ -730,7 +760,7 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 		contextLines.push(
 			"[Quy tắc Ngôn ngữ & Điều phối Bắt buộc Sau Khi Nén Ngữ Cảnh]\n" +
 				"- BẮT BUỘC trả lời người dùng bằng Tiếng Việt có dấu đầy đủ (AI_RULES.md §8); cấm trượt sang Tiếng Anh, cấm độc thoại 'Next I am planning to...'.\n" +
-				"- Chạy xuyên suốt theo chặng: hoàn tất toàn bộ sửa mã nguồn + dọn API cũ trước khi chạy bộ test tổng; đóng băng sửa mã nguồn khi verifier/test-author đang chạy kiểm tra; tối đa 2 vòng gửi sửa tiếp trên một tác vụ con.",
+				"- Chạy xuyên suốt theo chặng: hoàn tất toàn bộ sửa mã nguồn + dọn API cũ trước khi chạy bộ test tổng; đóng băng sửa mã nguồn khi verifier/test-author đang chạy kiểm tra; tối đa 3 vòng gửi sửa tiếp trên một tác vụ con.",
 		);
 
 		const state = reconstructMainState(branch);
@@ -822,7 +852,55 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 			const root = findRepoRoot(ctx.cwd);
 			if (!root) return;
 
-			const branch = ctx.sessionManager.getBranch();
+			const leadGateMode = process.env.COGAIN_LEAD_GATE;
+			if (leadGateMode === "block" || leadGateMode === "advise") {
+				const mergeGatePath = join(root, ".agent", "reports", "merge-gate");
+				if (existsSync(mergeGatePath) && !lstatSync(mergeGatePath).isDirectory()) {
+					return {
+						continue: true,
+						additionalContext:
+							"[lead-gate] .agent/reports/merge-gate is not a directory; skipping gate state verification without mutating state.",
+					};
+				}
+				const leadGateDir = join(root, ".agent", "scratch", ".runtime", "lead-gate");
+				if (existsSync(leadGateDir)) {
+					const verifyGateStateFile = (filePath: string) => {
+						const raw = readFileSync(filePath, "utf8");
+						const parsed = JSON.parse(raw);
+						if (
+							!parsed ||
+							typeof parsed !== "object" ||
+							parsed.state_version !== 1 ||
+							!parsed.slices ||
+							typeof parsed.slices !== "object" ||
+							Array.isArray(parsed.slices)
+						) {
+							throw new Error("INVALID_GATE_STATE");
+						}
+					};
+					try {
+						for (const entry of readdirSync(leadGateDir, { withFileTypes: true })) {
+							if (entry.name === "checkpoints" || entry.name.endsWith(".lock")) continue;
+							const entryPath = join(leadGateDir, entry.name);
+							if (entry.isDirectory()) {
+								for (const subEntry of readdirSync(entryPath, { withFileTypes: true })) {
+									if (subEntry.isFile() && subEntry.name.endsWith(".json")) {
+										verifyGateStateFile(join(entryPath, subEntry.name));
+									}
+								}
+							} else if (entry.isFile() && entry.name.endsWith(".json")) {
+								verifyGateStateFile(entryPath);
+							}
+						}
+					} catch {
+						const msg = "[lead-gate] Malformed or invalid gate state detected; preserving state without overwriting.";
+						if (leadGateMode === "block") return { decision: "block", reason: msg };
+						return { continue: true, additionalContext: msg };
+					}
+				}
+			}
+
+			const branch = ctx.sessionManager?.getBranch?.() ?? [];
 			const state = reconstructMainState(branch);
 			const taskList = Object.values(state.tasks);
 			const dispatchedRefs = taskList.map(t => t.activeContract?.contractRef).filter((x): x is string => Boolean(x));

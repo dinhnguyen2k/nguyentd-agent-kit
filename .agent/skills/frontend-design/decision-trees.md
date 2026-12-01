@@ -38,9 +38,6 @@ Responsive, thứ tự đọc, vùng cuộn, keyboard/focus, reduced motion và 
 
 ## Reference theo nhu cầu
 
-- Màu sắc và tương phản: [color-system.md](color-system.md), cùng theme app đích.
-- Kiểu chữ: [typography-system.md](typography-system.md).
-- Chuyển động: [animation-guide.md](animation-guide.md); [motion-graphics.md](motion-graphics.md) chỉ khi yêu cầu chuyển động phong phú.
-- Hiệu ứng: [visual-effects.md](visual-effects.md).
-- Hành vi/ma sát quyết định: [ux-psychology.md](ux-psychology.md).
+- Chuyển động phong phú (khi được yêu cầu riêng): [motion-graphics.md](motion-graphics.md).
+- Hiệu ứng thị giác: [visual-effects.md](visual-effects.md).
 - Nghiên cứu tác vụ doanh nghiệp: [enterprise-ux-research.md](enterprise-ux-research.md).

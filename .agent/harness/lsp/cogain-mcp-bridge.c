@@ -1,15 +1,19 @@
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netdb.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -28,10 +32,14 @@ typedef struct {
 
 static pthread_mutex_t output_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t count_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t spawn_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t count_cond = PTHREAD_COND_INITIALIZER;
 static size_t in_flight;
 static const char *port;
 static const char *lsp_home;
+static char startup_cwd[PATH_MAX];
+static struct timespec last_spawn_at;
+static int spawn_attempted;
 
 static int contains_case_insensitive(const char *text, size_t text_len, const char *needle) {
   size_t len = strlen(needle);
@@ -238,21 +246,67 @@ static void spawn_daemon(void) {
   char daemon_path[4096];
   int n = snprintf(daemon_path, sizeof(daemon_path), "%s/daemon.mjs", lsp_home);
   if (n <= 0 || (size_t)n >= sizeof(daemon_path) || access(daemon_path, R_OK) != 0) return;
+
+  pthread_mutex_lock(&spawn_mutex);
+  struct timespec now;
+  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+    pthread_mutex_unlock(&spawn_mutex);
+    return;
+  }
+  if (spawn_attempted) {
+    time_t elapsed = now.tv_sec - last_spawn_at.tv_sec;
+    if (elapsed < 10 || (elapsed == 10 && now.tv_nsec <= last_spawn_at.tv_nsec)) {
+      pthread_mutex_unlock(&spawn_mutex);
+      return;
+    }
+  }
+  last_spawn_at = now;
+  spawn_attempted = 1;
   pid_t pid = fork();
-  if (pid != 0) return;
+  if (pid < 0) {
+    pthread_mutex_unlock(&spawn_mutex);
+    return;
+  }
+  if (pid > 0) {
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    pthread_mutex_unlock(&spawn_mutex);
+    return;
+  }
   (void)setsid();
-  int devnull = open("/dev/null", O_RDWR);
-  if (devnull >= 0) {
-    (void)dup2(devnull, STDIN_FILENO);
+
+  pid_t daemon_pid = fork();
+  if (daemon_pid < 0) _exit(1);
+  if (daemon_pid > 0) _exit(0);
+
+  char log_path[4096];
+  int log_len = snprintf(log_path, sizeof(log_path), "%s/daemon.log", lsp_home);
+  if (startup_cwd[0]) (void)setenv("AGY_LSP_DEFAULT_WORKTREE", startup_cwd, 0);
+  if (chdir(lsp_home) != 0) _exit(1);
+  int devnull = open("/dev/null", O_RDONLY);
+  int logfd = log_len > 0 && (size_t)log_len < sizeof(log_path)
+    ? open(log_path, O_WRONLY | O_CREAT | O_APPEND, 0644)
+    : -1;
+  if (devnull >= 0) (void)dup2(devnull, STDIN_FILENO);
+  if (logfd >= 0) {
+    (void)dup2(logfd, STDOUT_FILENO);
+    (void)dup2(logfd, STDERR_FILENO);
+  } else if (devnull >= 0) {
     (void)dup2(devnull, STDOUT_FILENO);
     (void)dup2(devnull, STDERR_FILENO);
-    if (devnull > STDERR_FILENO) close(devnull);
   }
+  if (devnull > STDERR_FILENO) close(devnull);
+  if (logfd > STDERR_FILENO) close(logfd);
   execlp("node", "node", daemon_path, (char *)NULL);
   _exit(127);
 }
 
-static int connect_server(void) {
+static int64_t monotonic_milliseconds(void) {
+  struct timespec now;
+  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+  return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int connect_server(int timeout_ms) {
   struct addrinfo hints;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_INET;
@@ -263,25 +317,64 @@ static int connect_server(void) {
   for (struct addrinfo *address = addresses; address; address = address->ai_next) {
     fd = socket(address->ai_family, address->ai_socktype, address->ai_protocol);
     if (fd < 0) continue;
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+      close(fd);
+      fd = -1;
+      continue;
+    }
+    int connected = connect(fd, address->ai_addr, address->ai_addrlen) == 0;
+    if (!connected && (errno == EINPROGRESS || errno == EALREADY || errno == EINTR)) {
+      int64_t deadline = monotonic_milliseconds() + timeout_ms;
+      for (;;) {
+        int64_t remaining = deadline - monotonic_milliseconds();
+        if (remaining <= 0) break;
+        struct pollfd poll_fd = { .fd = fd, .events = POLLOUT };
+        int result = poll(&poll_fd, 1, remaining > INT_MAX ? INT_MAX : (int)remaining);
+        if (result < 0 && errno == EINTR) continue;
+        if (result <= 0) break;
+        int socket_error = 0;
+        socklen_t error_len = sizeof(socket_error);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &error_len) == 0 && socket_error == 0) {
+          connected = 1;
+        }
+        break;
+      }
+    }
+    if (!connected || fcntl(fd, F_SETFL, flags) != 0) {
+      close(fd);
+      fd = -1;
+      continue;
+    }
     struct timeval timeout = { .tv_sec = 40, .tv_usec = 0 };
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-    if (connect(fd, address->ai_addr, address->ai_addrlen) == 0) break;
-    close(fd);
-    fd = -1;
+    break;
   }
   freeaddrinfo(addresses);
   return fd;
 }
 
 static int connect_with_retry(void) {
-  int fd = connect_server();
+  int64_t start = monotonic_milliseconds();
+  if (start < 0) return -1;
+  int64_t deadline = start + 5000;
+  int fd = connect_server(400);
   if (fd >= 0) return fd;
   spawn_daemon();
-  for (int attempt = 0; attempt < 50; attempt++) {
-    struct timespec pause = { .tv_sec = 0, .tv_nsec = 100000000 };
-    (void)nanosleep(&pause, NULL);
-    fd = connect_server();
+  while (monotonic_milliseconds() < deadline) {
+    int64_t remaining = deadline - monotonic_milliseconds();
+    if (remaining <= 0) break;
+    int64_t pause_ms = remaining < 100 ? remaining : 100;
+    struct timespec pause = {
+      .tv_sec = (time_t)(pause_ms / 1000),
+      .tv_nsec = (long)(pause_ms % 1000) * 1000000L,
+    };
+    while (nanosleep(&pause, &pause) != 0 && errno == EINTR) {}
+    remaining = deadline - monotonic_milliseconds();
+    if (remaining <= 0) break;
+    int timeout_ms = remaining < 400 ? (int)remaining : 400;
+    fd = connect_server(timeout_ms);
     if (fd >= 0) return fd;
   }
   return -1;
@@ -299,9 +392,78 @@ static int send_request(int fd, const char *line, size_t len) {
   return write_all(fd, header, (size_t)header_len) || write_all(fd, line, len) ? -1 : 0;
 }
 
+static int response_headers(const Buffer *response, size_t *header_len, size_t *content_len, int *has_content_len, int *chunked, int *status) {
+  const char *header_end = strstr(response->data, "\r\n\r\n");
+  if (!header_end || sscanf(response->data, "HTTP/%*u.%*u %d", status) != 1) return -1;
+  *header_len = (size_t)(header_end - response->data) + 4;
+  const char *line = strstr(response->data, "\r\n") + 2;
+  while (line < header_end) {
+    const char *end = strstr(line, "\r\n");
+    if (!end || end > header_end) break;
+    size_t line_len = (size_t)(end - line);
+    if (line_len > 14 && strncasecmp(line, "Content-Length:", 15) == 0) {
+      const char *value = line + 15;
+      while (value < end && (*value == ' ' || *value == '\t')) value++;
+      const char *value_end = end;
+      while (value_end > value && (value_end[-1] == ' ' || value_end[-1] == '\t')) value_end--;
+      char *tail = NULL;
+      errno = 0;
+      unsigned long long parsed = strtoull(value, &tail, 10);
+      if (tail == value || tail != value_end || errno == ERANGE || parsed > MAX_RESPONSE_BYTES) return -1;
+      *content_len = (size_t)parsed;
+      *has_content_len = 1;
+    } else if (line_len > 17 && strncasecmp(line, "Transfer-Encoding:", 18) == 0 &&
+               contains_case_insensitive(line + 18, line_len - 18, "chunked")) {
+      *chunked = 1;
+    }
+    line = end + 2;
+  }
+  return 0;
+}
+
+static int chunked_response_complete(const char *body, size_t body_len) {
+  size_t offset = 0;
+  while (offset < body_len) {
+    const char *end = NULL;
+    for (size_t i = offset; i + 1 < body_len; i++) {
+      if (body[i] == '\r' && body[i + 1] == '\n') {
+        end = body + i;
+        break;
+      }
+    }
+    if (!end) return 0;
+    char size_text[32];
+    size_t size_len = (size_t)(end - (body + offset));
+    if (!size_len || size_len >= sizeof(size_text)) return 0;
+    memcpy(size_text, body + offset, size_len);
+    size_text[size_len] = '\0';
+    char *tail = NULL;
+    unsigned long chunk_size = strtoul(size_text, &tail, 16);
+    if (tail == size_text || (*tail && *tail != ';')) return 0;
+    offset += size_len + 2;
+    if (chunk_size == 0) {
+      if (body_len - offset >= 2 && memcmp(body + offset, "\r\n", 2) == 0) return 1;
+      for (size_t i = offset; i + 3 < body_len; i++) {
+        if (memcmp(body + i, "\r\n\r\n", 4) == 0) return 1;
+      }
+      return 0;
+    }
+    if (chunk_size > body_len - offset || body_len - offset - chunk_size < 2) return 0;
+    offset += (size_t)chunk_size;
+    if (memcmp(body + offset, "\r\n", 2) != 0) return 0;
+    offset += 2;
+  }
+  return 0;
+}
+
 static int read_http(int fd, int *status, char *content_type, size_t content_type_cap, Buffer *body) {
   Buffer response = {0};
   char chunk[8192];
+  size_t header_len = 0;
+  size_t content_len = 0;
+  int has_content_len = 0;
+  int chunked = 0;
+  int headers_parsed = 0;
   for (;;) {
     ssize_t n = read(fd, chunk, sizeof(chunk));
     if (n < 0) {
@@ -314,19 +476,31 @@ static int read_http(int fd, int *status, char *content_type, size_t content_typ
       free(response.data);
       return -1;
     }
+    if (!headers_parsed) {
+      const char *header_end = strstr(response.data, "\r\n\r\n");
+      if (!header_end) continue;
+      if (response_headers(&response, &header_len, &content_len, &has_content_len, &chunked, status) != 0) {
+        free(response.data);
+        return -1;
+      }
+      headers_parsed = 1;
+      if (!has_content_len && !chunked && (*status == 202 || *status == 204)) break;
+    }
+    size_t payload_len = response.len - header_len;
+    if ((chunked && chunked_response_complete(response.data + header_len, payload_len)) ||
+        (!chunked && has_content_len && payload_len >= content_len)) break;
   }
-  const char *header_end = response.data ? strstr(response.data, "\r\n\r\n") : NULL;
-  if (!header_end || sscanf(response.data, "HTTP/%*u.%*u %d", status) != 1) {
+  if (!headers_parsed) {
     free(response.data);
     return -1;
   }
+  const char *header_end = response.data + header_len - 4;
   const char *line = strstr(response.data, "\r\n");
   if (!line) {
     free(response.data);
     return -1;
   }
   line += 2;
-  int chunked = 0;
   while (line < header_end) {
     const char *end = strstr(line, "\r\n");
     if (!end || end > header_end) break;
@@ -338,9 +512,6 @@ static int read_http(int fd, int *status, char *content_type, size_t content_typ
       if (value_len >= content_type_cap) value_len = content_type_cap - 1;
       memcpy(content_type, value, value_len);
       content_type[value_len] = '\0';
-    } else if (line_len > 17 && strncasecmp(line, "Transfer-Encoding:", 18) == 0 &&
-               contains_case_insensitive(line + 18, line_len - 18, "chunked")) {
-      chunked = 1;
     }
     line = end + 2;
   }
@@ -474,13 +645,14 @@ static void *process_request(void *opaque) {
 }
 
 static void ensure_daemon_at_startup(void) {
-  int fd = connect_server();
+  int fd = connect_server(400);
   if (fd >= 0) close(fd);
   else spawn_daemon();
 }
 
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
+  if (!getcwd(startup_cwd, sizeof(startup_cwd))) startup_cwd[0] = '\0';
   port = getenv("AGY_LSP_PORT");
   if (!port || !*port) port = DEFAULT_PORT;
   lsp_home = getenv("AGY_LSP_HOME");

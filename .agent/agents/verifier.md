@@ -30,9 +30,15 @@ Fail (`boundary-violation`) if `backend-specialist`/`frontend-specialist` altere
 
 ### 2. Sharded Execution & Resource Envelope (when build/test is authorized)
 
+- **Fast-Scope Routing (pick the narrowest fast command unless user asks otherwise):**
+  - Typecheck 1 FE app: `bash frontend/fast-check.sh <app> --quick` (~1s warm `tsgo`).
+  - Import/CSS/bundle check 1 FE app: `bash frontend/fast-check.sh <app>` (add `--routes` only when route files changed; ~7-14s).
+  - Single BE service compile: `bash backend/fast-build.sh backend/src/Services/<Svc>/<Svc>.API/<Svc>.API.csproj` (~2.6s warm).
+  - Multi-target or pre-merge parity: `bash .agent/scripts/ci-parity.sh` (runs fast mode by default; add `--scope <path>` when scoped).
+  - **NEVER pass `--strict`, `--prod-parity`, `--tsc`, `--tsc-build`, `--cold`, or `--sln` unless explicitly requested by the user.**
 - **Single Compile Owner (`ci-parity.lock`)**: `.agent/scripts/ci-parity.sh` uses non-blocking `flock -n` (exit `75` if busy). Never run `ci-parity.sh` or `fast-build.sh` concurrently across multiple `verifier` shards or loop `sleep 60`.
 - **Compile-Once -> Bounded `--no-build` Fan-Out**:
-  1. *Tier 1 (1 Compile Gate, sequential)*: Run `ci-parity.sh` once (if app/FE CI build authorized), then build affected test `.csproj`s sequentially via `backend/fast-build.sh backend/tests/<Project>/<Project>.csproj --no-restore -v q`. Record source digest.
+  1. *Tier 1 (1 Compile Gate, sequential)*: Run `ci-parity.sh` once (if app/FE CI build authorized), then build affected test `.csproj`s sequentially via `backend/fast-build.sh backend/tests/<Project>/<Project>.csproj -v q`. Record source digest.
   2. *Tier 2 (Bounded Read-Only Shards)*:
      - **Pure Unit Shards** (`<= 2` parallel: `Architecture.Tests`, `MasterData.UnitTests`, `ServiceDesk.UnitTests`, or `Excel.UnitTests` `--filter "FullyQualifiedName!~MasterDataImport"`): run `dotnet test <csproj> --no-build --no-restore -nodeReuse:false -- xUnit.MaxParallelThreads=4`.
      - **Testcontainers Postgres Shard** (`MAX 1` serial shard: `ServiceDesk.IntegrationTests` + `Excel.UnitTests` `MasterDataImport`): run sequentially with `--no-build --no-restore -nodeReuse:false -- xUnit.MaxParallelThreads=2`; never overlap `tsgo` (`~4.25 GiB`).
@@ -42,7 +48,7 @@ Fail (`boundary-violation`) if `backend-specialist`/`frontend-specialist` altere
 
 ```
 git stash push -- backend/src
-backend/fast-build.sh backend/tests/<Project>/<Project>.csproj --no-restore -v q
+backend/fast-build.sh backend/tests/<Project>/<Project>.csproj -v q
 dotnet test backend/tests/<Project>/<Project>.csproj --no-build --filter "<new tests>"
 git stash pop
 ```

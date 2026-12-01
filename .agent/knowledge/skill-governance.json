@@ -113,7 +113,7 @@
     "react": "frontend-development",
     "typescript": "typescript-pro",
     "database": "postgresql",
-    "planning": "concise-planning",
+    "planning": "plan",
     "tdd": "tdd-workflow",
     "tdd-master-workflow": "tdd-workflow",
     "code-review-checklist": "code-reviewer"
@@ -266,13 +266,13 @@
     },
     {
       "name": "document",
-      "reason": "Generic document-writing wrapper overlapping docs-architect and update-docs.",
-      "ownerAfterCleanup": "docs-architect"
+      "reason": "Generic document-writing wrapper overlapping update-docs.",
+      "ownerAfterCleanup": "update-docs"
     },
     {
       "name": "documentation-templates",
-      "reason": "Generic documentation templates overlapping docs-architect and update-docs.",
-      "ownerAfterCleanup": "docs-architect"
+      "reason": "Generic documentation templates overlapping update-docs.",
+      "ownerAfterCleanup": "update-docs"
     },
     {
       "name": "dotnet-backend-patterns",
@@ -281,7 +281,7 @@
     },
     {
       "name": "e2e-testing-patterns",
-      "reason": "Generic Playwright/Cypress E2E patterns superseded by playwright-skill and webapp-testing.",
+      "reason": "Generic Playwright/Cypress E2E patterns superseded by playwright-skill.",
       "ownerAfterCleanup": "playwright-skill"
     },
     {
@@ -317,12 +317,12 @@
     {
       "name": "incident-response-incident-response",
       "reason": "Duplicate incident skill with generated name and overlapping ownership.",
-      "ownerAfterCleanup": "incident-responder"
+      "ownerAfterCleanup": "debug"
     },
     {
       "name": "infinite-gratitude",
       "reason": "External workflow stub that assumes multi-agent delegation without local authority.",
-      "ownerAfterCleanup": "strategic-research"
+      "ownerAfterCleanup": "research"
     },
     {
       "name": "javascript-mastery",
@@ -381,8 +381,8 @@
     },
     {
       "name": "plan-writing",
-      "reason": "Third planning variant; concise-planning plus /plan cover it.",
-      "ownerAfterCleanup": "concise-planning"
+      "reason": "Planning variant covered by /plan.",
+      "ownerAfterCleanup": "plan"
     },
     {
       "name": "portfolio",
@@ -461,7 +461,7 @@
     },
     {
       "name": "testing-automation-mcp",
-      "reason": "Hardcoded MCP automation guidance overlaps Playwright and webapp-testing owners.",
+      "reason": "Hardcoded MCP automation guidance overlaps Playwright owner.",
       "ownerAfterCleanup": "playwright-skill"
     },
     {
@@ -506,13 +506,38 @@
     },
     {
       "name": "writing-plans",
-      "reason": "Third planning variant; concise-planning plus /plan cover it.",
-      "ownerAfterCleanup": "concise-planning"
+      "reason": "Planning variant covered by /plan.",
+      "ownerAfterCleanup": "plan"
     },
     {
       "name": "writing-skills",
       "reason": "Meta skill-authoring guidance, not needed in the always-on catalog.",
       "ownerAfterCleanup": "skill-governance"
+    },
+    {
+      "name": "webapp-testing",
+      "reason": "Empty scripts/ and thin fragments duplicating playwright-skill; unique E2E strategy moved to playwright-skill/references/e2e-strategy.md.",
+      "ownerAfterCleanup": "playwright-skill"
+    },
+    {
+      "name": "concise-planning",
+      "reason": "Duplicates Cogain /plan workflow and plan adapter skill.",
+      "ownerAfterCleanup": "plan"
+    },
+    {
+      "name": "strategic-research",
+      "reason": "Generic Fabric prompt outside Cogain 2-phase DEEP research; governance behavior owned by research.",
+      "ownerAfterCleanup": "research"
+    },
+    {
+      "name": "docs-architect",
+      "reason": "Generic 10-100+ page documentation guide overlapping update-docs with broken implementation-playbook reference.",
+      "ownerAfterCleanup": "update-docs"
+    },
+    {
+      "name": "incident-responder",
+      "reason": "Generic SRE template outside Cogain feature scope; severity/timeline triage moved to debug/references/incident-triage.md.",
+      "ownerAfterCleanup": "debug"
     }
   ]
 }

@@ -68,7 +68,7 @@ every touched test passes **before** yielding back to Main (never hand off blind
 edits for `verifier` to debug round-by-round):
 
 ```
-backend/fast-build.sh backend/tests/<Project>/<Project>.csproj --no-restore -v q
+backend/fast-build.sh backend/tests/<Project>/<Project>.csproj -v q
 dotnet test  backend/tests/<Project>/<Project>.csproj --no-build --filter "FullyQualifiedName~<Area>"
 ```
 

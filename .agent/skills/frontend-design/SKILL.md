@@ -16,14 +16,14 @@ Thiết kế màn mới và redesign dựa trên mục tiêu tác vụ, giới h
 1. Xác định phạm vi: màn mới, redesign, chuẩn hóa một phần hay sửa cục bộ. Với redesign, xem UI hiện hành là bằng chứng và baseline, không phải khuôn bắt buộc.
 2. Chốt brief theo [bảy điểm nhiệm vụ](decision-trees.md#brief-nhiệm-vụ), rồi đọc route/source, flow liền kề, component dùng chung và theme của app đích.
 3. Với redesign hoặc yêu cầu nâng cấp/tối ưu UX, xác định câu hỏi nghiên cứu ngoài cho các quyết định quan trọng, rồi đối chiếu nguồn, điều kiện áp dụng, giới hạn và phản chứng trong [reference nghiên cứu](enterprise-ux-research.md). Với sửa UI cục bộ, không cần ceremony nghiên cứu.
-4. Chỉ mở reference cần cho câu hỏi còn lại: [cây quyết định](decision-trees.md), [màu](color-system.md), [chữ](typography-system.md), [chuyển động](animation-guide.md), [hiệu ứng](visual-effects.md), [tâm lý UX](ux-psychology.md).
+4. Chỉ mở reference cần cho câu hỏi còn lại: [cây quyết định](decision-trees.md), [chuyển động](motion-graphics.md), [hiệu ứng](visual-effects.md).
 5. Ghi rõ các lựa chọn ảnh hưởng đáng kể đến tác vụ. So sánh hai workflow khác nhau chỉ khi quyết định còn mở và hệ quả của chúng khác nhau; không ép người dùng chọn sở thích không ảnh hưởng kết quả.
 
 Explore là cách tìm hiểu và kiểm tra vấn đề, có thể áp dụng cho màn mới lẫn redesign. Operate mô tả mục tiêu sử dụng trong sản phẩm, không phải đối cực của Explore.
 
 ## Brief và hợp đồng thiết kế
 
-Trước khi triển khai, chốt các quyết định thực sự ảnh hưởng đến công việc: phân cấp nội dung và hành động chính; bố cục theo kích thước hỗ trợ; tái sử dụng hay tạo primitive; trạng thái tương tác liên quan; accessibility; theme/token khác biệt có chủ đích. Không yêu cầu nghi thức thiết kế cho sửa giao diện cục bộ.
+Trước khi triển khai, chốt các quyết định thực sự ảnh hưởng đến công việc: phân cấp nội dung và hành động chính phục vụ tiện ích người dùng; khóa semantic color tokens của app đích (`inspect_app_palette` hoặc CLI `node .agent/harness/ui-ux/ui-cli.mjs palette <app>`) và tính ngân sách chiều ngang (`calculate_viewport_budget` hoặc `node .agent/harness/ui-ux/ui-cli.mjs budget`); tái sử dụng primitive `@shared` an toàn (`ui-cli.mjs primitives`); kiểm tra TSX tĩnh (`ui-cli.mjs audit <files...>`); trạng thái `loading/fetching/empty/error/locked`; accessibility. Màn hình cũ chỉ là bằng chứng hiện trạng, không bắt buộc sao chép bố cục nếu thiết kế mới giúp giảm thao tác và rõ ràng hơn. Không yêu cầu nghi thức thiết kế cho sửa giao diện cục bộ.
 
 ## Ranh giới và xác minh
 

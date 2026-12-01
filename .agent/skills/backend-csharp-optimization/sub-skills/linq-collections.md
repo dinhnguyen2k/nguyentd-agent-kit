@@ -9,17 +9,10 @@ Sử dụng Sub-Skill này khi anh làm việc với mã nguồn C# (.NET 8) li�
 Sub-Skill này đi kèm với một **Tool rà soát tự động** bằng Python đặt tại:
 `[scan-linq.py](../scripts/scan-linq.py)`
 
-### Cách sử dụng dành cho Agent & Nhà phát triển:
-Trước khi hoàn tất bất kỳ thay đổi backend nào liên quan đến file C# (`*.cs`), **BẮT BUỘC** chạy lệnh sau từ terminal tại thư mục gốc của dự án để quét lỗi tự động.
-
-Mặc định script chỉ quét các file C# đang thay đổi (unstaged, staged, untracked) trong `backend/src` và ghi report để dễ đọc/fix:
+### Cách sử dụng khi kiểm tra hiệu năng LINQ (on-demand):
+Chạy công cụ quét nhanh chỉ đọc trên các tệp C# phạm vi hẹp khi tối ưu hiệu năng hoặc theo yêu cầu user (`AI_RULES.md` §2):
 ```bash
-python3 .agent/skills/backend-csharp-optimization/scripts/scan-linq.py
-```
-
-Report mặc định được ghi tại:
-```text
-.agent/reports/scan-linq-report.txt
+python3 -B .agent/skills/backend-csharp-optimization/scripts/scan-linq.py --no-report
 ```
 
 Nếu cần quét đúng file đang xử lý:
@@ -542,7 +535,6 @@ public List<OrderDto> Map(IEnumerable<Order> orders)
 1. Source tĩnh đã là `List<T>`, array, hoặc collection có sẵn property `.Count`.
 2. Bạn bắt buộc cần số lượng chính xác tuyệt đối ở mọi thời điểm và chấp nhận chi phí duyệt qua sequence.
 3. Phương thức chỉ duyệt sequence một lần duy nhất và không có nhu cầu tối ưu hóa dung lượng cấp phát ban đầu.
-```
 
 ---
 
@@ -595,15 +587,15 @@ var projectDetails = await _unitOfWork.GetRepository<ProjectDetail>().Query()
 ### Combo tối ưu thường gặp:
 ```csharp
 // Select() + Dictionary lookup + OrderBy = O(n+m) thay vì O(n×m)
-var templateLookup = await _unitOfWork.GetRepository<ItemTemplate>().Query()
+var items = await _unitOfWork.GetRepository<ItemTemplate>().Query()
     .AsNoTracking()
     .Where(it => codes.Contains(it.ItemCode))
     .Select(it => new { it.Id, it.Code, it.Name, it.ItemCode, it.ModelId })
-    .ToListAsync()
-    .ContinueWith(t => t.Result
-        .GroupBy(x => x.ItemCode ?? "", StringComparer.OrdinalIgnoreCase)
-        .ToDictionary(g => g.Key, g => g.OrderBy(x => x.Id).ToList(),
-            StringComparer.OrdinalIgnoreCase));
+    .ToListAsync(cancellationToken);
+
+var templateLookup = items
+    .GroupBy(x => x.ItemCode ?? "", StringComparer.OrdinalIgnoreCase)
+    .ToDictionary(g => g.Key, g => g.OrderBy(x => x.Id).ToList(), StringComparer.OrdinalIgnoreCase);
 ```
 
 ### Tham khảo:

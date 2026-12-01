@@ -11,37 +11,36 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { execSync } = require('child_process');
+const { spawnSync } = require('child_process');
 
-// Change to skill directory for proper module resolution
-process.chdir(__dirname);
+// Resolve paths relative to skill directory without mutating cwd for callers
+const SKILL_DIR = __dirname;
+const SKILL_NODE_MODULES = path.join(SKILL_DIR, 'node_modules');
+
+function printHelp() {
+  console.log(`Playwright Skill - Executor
+
+Usage:
+  node .agent/skills/playwright-skill/run.js <script.js>
+  node .agent/skills/playwright-skill/run.js "<inline code>"
+  cat script.js | node .agent/skills/playwright-skill/run.js
+  node .agent/skills/playwright-skill/run.js --help
+
+Notes:
+  - Prefer 'run-ui-gate.cjs' + 'drivers/cogain-auth-driver.cjs' for Cogain UI gates.
+  - Does not auto-run npm install or npx playwright install.`);
+}
 
 /**
  * Check if Playwright is installed
  */
 function checkPlaywrightInstalled() {
   try {
-    require.resolve('playwright');
+    require.resolve('playwright', { paths: [SKILL_DIR] });
     return true;
   } catch (e) {
-    return false;
-  }
-}
-
-/**
- * Install Playwright if missing
- */
-function installPlaywright() {
-  console.log('📦 Playwright not found. Installing...');
-  try {
-    execSync('npm install', { stdio: 'inherit', cwd: __dirname });
-    execSync('npx playwright install chromium', { stdio: 'inherit', cwd: __dirname });
-    console.log('✅ Playwright installed successfully');
-    return true;
-  } catch (e) {
-    console.error('❌ Failed to install Playwright:', e.message);
-    console.error('Please run manually: cd', __dirname, '&& npm run setup');
     return false;
   }
 }
@@ -73,64 +72,37 @@ function getCodeToExecute() {
 
   // No input
   console.error('❌ No code to execute');
-  console.error('Usage:');
-  console.error('  node run.js script.js          # Execute file');
-  console.error('  node run.js "code here"        # Execute inline');
-  console.error('  cat script.js | node run.js    # Execute from stdin');
+  printHelp();
   process.exit(1);
 }
 
 /**
- * Clean up old temporary execution files from previous runs
- */
-function cleanupOldTempFiles() {
-  try {
-    const files = fs.readdirSync(__dirname);
-    const tempFiles = files.filter(f => f.startsWith('.temp-execution-') && f.endsWith('.js'));
-
-    if (tempFiles.length > 0) {
-      tempFiles.forEach(file => {
-        const filePath = path.join(__dirname, file);
-        try {
-          fs.unlinkSync(filePath);
-        } catch (e) {
-          // Ignore errors - file might be in use or already deleted
-        }
-      });
-    }
-  } catch (e) {
-    // Ignore directory read errors
-  }
-}
-
-/**
- * Wrap code in async IIFE if not already wrapped
+ * Wrap code in async IIFE if not already wrapped, injecting absolute module paths
+ * so temp files in os.tmpdir() resolve playwright and ./lib/helpers cleanly.
  */
 function wrapCodeIfNeeded(code) {
-  // Check if code already has require() and async structure
+  const pwEntry = require.resolve('playwright', { paths: [SKILL_DIR] });
+  const helpersEntry = path.join(SKILL_DIR, 'lib', 'helpers.js');
   const hasRequire = code.includes('require(');
   const hasAsyncIIFE = code.includes('(async () => {') || code.includes('(async()=>{');
 
-  // If it's already a complete script, return as-is
+  const rewritten = code
+    .replace(/require\(\s*['"]playwright['"]\s*\)/g, `require(${JSON.stringify(pwEntry)})`)
+    .replace(/require\(\s*['"]\.\/lib\/helpers(?:\.js)?['"]\s*\)/g, `require(${JSON.stringify(helpersEntry)})`);
+
+  // If it's already a complete script, return rewritten
   if (hasRequire && hasAsyncIIFE) {
-    return code;
+    return rewritten;
   }
 
   // If it's just Playwright commands, wrap in full template
   if (!hasRequire) {
     return `
-const { chromium, firefox, webkit, devices } = require('playwright');
-const helpers = require('./lib/helpers');
+const { chromium, firefox, webkit, devices } = require(${JSON.stringify(pwEntry)});
+const helpers = require(${JSON.stringify(helpersEntry)});
 
-// Extra headers from environment variables (if configured)
 const __extraHeaders = helpers.getExtraHeadersFromEnv();
 
-/**
- * Utility to merge environment headers into context options.
- * Use when creating contexts with raw Playwright API instead of helpers.createContext().
- * @param {Object} options - Context options
- * @returns {Object} Options with extraHTTPHeaders merged in
- */
 function getContextOptionsWithHeaders(options = {}) {
   if (!__extraHeaders) return options;
   return {
@@ -144,7 +116,7 @@ function getContextOptionsWithHeaders(options = {}) {
 
 (async () => {
   try {
-    ${code}
+    ${rewritten}
   } catch (error) {
     console.error('❌ Automation error:', error.message);
     if (error.stack) {
@@ -161,7 +133,7 @@ function getContextOptionsWithHeaders(options = {}) {
     return `
 (async () => {
   try {
-    ${code}
+    ${rewritten}
   } catch (error) {
     console.error('❌ Automation error:', error.message);
     if (error.stack) {
@@ -173,51 +145,48 @@ function getContextOptionsWithHeaders(options = {}) {
 `;
   }
 
-  return code;
+  return rewritten;
 }
 
 /**
  * Main execution
  */
 async function main() {
-  console.log('🎭 Playwright Skill - Universal Executor\n');
-
-  // Clean up old temp files from previous runs
-  cleanupOldTempFiles();
-
-  // Check Playwright installation
-  if (!checkPlaywrightInstalled()) {
-    const installed = installPlaywright();
-    if (!installed) {
-      process.exit(1);
-    }
+  const args = process.argv.slice(2);
+  if (args.includes('--help') || args.includes('-h')) {
+    printHelp();
+    process.exit(0);
   }
 
-  // Get code to execute
+  console.log('🎭 Playwright Skill - Universal Executor\n');
+
+  // Check Playwright installation (never auto-install)
+  if (!checkPlaywrightInstalled()) {
+    console.error('❌ Playwright not found in skill node_modules.');
+    console.error(`Please install manually when authorized: cd ${SKILL_DIR} && npm install && npx playwright install chromium`);
+    process.exit(3);
+  }
+
   const rawCode = getCodeToExecute();
   const code = wrapCodeIfNeeded(rawCode);
 
-  // Create temporary file for execution
-  const tempFile = path.join(__dirname, `.temp-execution-${Date.now()}.js`);
-
+  const tempFile = path.join(os.tmpdir(), `cogain-pw-${process.pid}-${Date.now()}.js`);
   try {
-    // Write code to temp file
-    fs.writeFileSync(tempFile, code, 'utf8');
-
-    // Execute the code
+    fs.writeFileSync(tempFile, code, { encoding: 'utf8', mode: 0o600 });
     console.log('🚀 Starting automation...\n');
-    require(tempFile);
-
-    // Note: Temp file will be cleaned up on next run
-    // This allows long-running async operations to complete safely
-
-  } catch (error) {
-    console.error('❌ Execution failed:', error.message);
-    if (error.stack) {
-      console.error('\n📋 Stack trace:');
-      console.error(error.stack);
+    const existingNodePath = process.env.NODE_PATH ? `${SKILL_NODE_MODULES}${path.delimiter}${process.env.NODE_PATH}` : SKILL_NODE_MODULES;
+    const res = spawnSync(process.execPath, [tempFile], {
+      stdio: 'inherit',
+      env: { ...process.env, NODE_PATH: existingNodePath },
+    });
+    if (res.error) throw res.error;
+    process.exitCode = typeof res.status === 'number' ? res.status : 1;
+  } finally {
+    try {
+      if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
+    } catch {
+      /* ignore cleanup error */
     }
-    process.exit(1);
   }
 }
 

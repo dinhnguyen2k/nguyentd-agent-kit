@@ -29,7 +29,7 @@ $ARGUMENTS
 
 ## 🟢 STEP 1: Target Identification (Phân loại Domain)
 - **Execution role**: Main Orchestrator
-- **Skills**: `git-advanced-workflows`, `concise-planning`
+- **Skills**: `git-advanced-workflows`, `plan`
 - **Thực hiện**: Chạy `git status` và `git diff --name-only` phân loại phạm vi kiểm tra (mặc định kiểm tra trực tiếp chỉ đọc, chỉ uỷ quyền subagent khi user yêu cầu hoặc phạm vi lớn cần tách):
   - **FE Only** (`frontend/**`) $\rightarrow$ Phạm vi `frontend-specialist`.
   - **BE Only** (`backend/**`) $\rightarrow$ Phạm vi `backend-specialist`.
@@ -46,11 +46,11 @@ $ARGUMENTS
     - *Kiểm tra*: Scope check nhanh; đọc build/lint evidence hiện có hoặc chạy đúng action/scope được cấp.
   - 🟡 **Medium Risk** (Thêm feature mới nội bộ, sửa service logic, schema DB không breaking):
     - *Mode*: Specialist Audit
-    - *Skills*: `code-reviewer`, `agent-backend-patterns` / `agent-frontend-patterns`
+    - *Skills*: `code-reviewer`, `agent-backend-patterns` / `cogain-react-state-effects`
     - *Kiểm tra*: Clean Architecture, Security inspection cơ bản, đọc unit test evidence vùng bị tác động; scan/test execution cần quyền riêng.
   - 🔴 **High Risk** (Core auth, payment, data migration, breaking API, security patch, shared modules):
     - *Mode*: Full Audit
-    - *Skills*: `vulnerability-scanner`, `architecture-patterns`
+    - *Skills*: `security`, `dotnet-architect`
     - *Kiểm tra*: Deep security inspection và evidence regression/edge/failure cases; vulnerability scan, full regression và stress test chỉ chạy khi được cấp đúng scope.
 
 ---
@@ -62,17 +62,17 @@ $ARGUMENTS
   - Với *Medium Risk* và *High Risk*: **bắt buộc đọc xuyên thân hàm thực tế, ranh giới giao dịch/bù trừ (`Saga`/`UnitOfWork`), phân quyền, dữ liệu lịch sử (`legacy`) và đối chiếu khớp nối BE - FE toàn phần** (không đợi thấy lỗi bề nổi mới mở thân hàm). Dùng `node .agent/scripts/code-inventory.mjs --mode callers` khi chạm hợp đồng dùng chung.
 - **Skills Nạp Theo Loại Finding**:
   - 🐞 *Nghi vấn Logic / Code quality*: Nạp `debug`, `clean-code`.
-  - 🔒 *Nghi vấn Bảo mật (Security)*: Nạp `vulnerability-scanner`, `determine_threat_model`.
+  - 🔒 *Nghi vấn Bảo mật (Security)*: Nạp `security`, `code-reviewer`.
   - 🗄️ *Nghi vấn Database / Migration*: Nạp `postgresql`, `database-optimizer`.
-  - ⚡ *Nghi vấn Hiệu năng (Performance)*: Nạp `performance-profiling`, `performance-engineer`.
+  - ⚡ *Nghi vấn Hiệu năng (Performance)*: Nạp `performance-profiling`.
 
 ---
 
 ## 🟣 STEP 4: Target-Focused Testing
 **Execution role**: `verifier` (đọc/chạy evidence được phép), `test-author` (viết test nếu được yêu cầu riêng)
 - **Skills**:
-  - *Backend Testing*: `tdd-workflow`, `unit-testing-test-generate`
-  - *Frontend & E2E Testing*: `e2e-testing-patterns`, `playwright-skill`, `webapp-testing`
+  - *Backend Testing*: `tdd-workflow`, `testing-patterns`
+  - *Frontend & E2E Testing*: `playwright-skill`, `testing-patterns`
 - **Thực hiện**: Đối chiếu test/evidence khoanh vùng tác động cho 3 kịch bản (**Happy Path**, **Edge Cases**, **Failure Cases**).
 - Chỉ chạy test khi user yêu cầu rõ; audit không cấp quyền specialist sửa test hoặc tự chạy validation.
 
@@ -80,7 +80,7 @@ $ARGUMENTS
 
 ## 🔴 STEP 5: Final Certification & Sign-off
 - **Execution role**: Main Orchestrator
-- **Skills**: `code-reviewer`, `docs-architect`, `requesting-code-review`
+- **Skills**: `code-reviewer`, `update-docs`, `requesting-code-review`
 - **Thực hiện**:
   1. Kiểm định và trả lời 4 câu hỏi cốt lõi (đối chiếu checklist canonical tại `.agent/skills/code-reviewer/references/checklist/`).
   2. Áp dụng quy tắc **Zero-Tolerance** (1 lỗi Critical/High $\rightarrow$ **REJECT**).

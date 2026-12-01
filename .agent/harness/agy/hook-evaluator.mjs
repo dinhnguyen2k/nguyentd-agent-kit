@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { evaluateBoundaryChecks } from "../../scripts/agent-boundary-guard.mjs";
 import {
   armSessionContinuation,
+  buildChangedLinesMapFromChecks,
   checkLspCircuit,
   evaluateMainStopGate,
   extractPlanDirFromPath,
@@ -28,12 +29,14 @@ import {
   inferLspLanguage,
   isLspFailureOrTimeout,
   isLspToolCall,
+  normalizeToolChecks,
   queryWarmLspCheck,
   recordLspOutcome,
   recordSessionDispatch,
   recordSessionEdit,
   recordSessionToolOutcome,
   resetSessionTurnCounters,
+  runPostEditTsxUxCheck,
 } from "../../scripts/agent-lifecycle-core.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -64,6 +67,8 @@ const WRITE_TOOLS = new Set([
   "delete_file",
   "edit",
   "write",
+  "apply_patch",
+  "functions.apply_patch",
   "notebook_edit",
 ]);
 const MCP_FS_WRITE_TOOLS = new Set([
@@ -90,6 +95,7 @@ const ROUTE_FILE_RE = /^frontend\/[^/]+\/src\/routes\//;
 const repoRootCache = new Map();
 const sessionsCache = new Map();
 let dispatchModulePromise = null;
+let taskContractModulePromise = null;
 let tmpCounter = 0;
 
 function getDispatchModule() {
@@ -97,6 +103,13 @@ function getDispatchModule() {
     dispatchModulePromise = import("../../scripts/dispatch-contract.mjs");
   }
   return dispatchModulePromise;
+}
+
+function getTaskContractModule() {
+  if (!taskContractModulePromise) {
+    taskContractModulePromise = import("../../scripts/task-contract.mjs");
+  }
+  return taskContractModulePromise;
 }
 
 function str(value) {
@@ -148,6 +161,11 @@ function pruneState(state, now) {
       conversations[id] = {
         role: str(entry.role),
         dirtyFiles: Array.isArray(entry.dirtyFiles) ? entry.dirtyFiles : [],
+        uxDirtyFiles: Array.isArray(entry.uxDirtyFiles) ? entry.uxDirtyFiles : [],
+        uxChangedSnippets:
+          entry.uxChangedSnippets && typeof entry.uxChangedSnippets === "object" ? entry.uxChangedSnippets : {},
+        pendingUxNotice: str(entry.pendingUxNotice),
+        lastStopDirtySig: str(entry.lastStopDirtySig),
         lspAutoStrikes: entry.lspAutoStrikes && typeof entry.lspAutoStrikes === "object" ? entry.lspAutoStrikes : {},
         codegenTouched: Boolean(entry.codegenTouched),
         updatedAt: entry.updatedAt || now,
@@ -158,11 +176,13 @@ function pruneState(state, now) {
     ? state.pendingDispatches.filter((d) => d && now - (d.createdAt || 0) <= SESSION_TTL_MS).slice(-30)
     : [];
   const swarmWorkerRoles = {};
-  for (const [name, entry] of Object.entries(state?.swarmWorkerRoles || {})) {
+  for (const [key, entry] of Object.entries(state?.swarmWorkerRoles || {})) {
     if (entry && str(entry.role) && now - (entry.createdAt || 0) <= SESSION_TTL_MS) {
-      swarmWorkerRoles[name] = {
+      swarmWorkerRoles[key] = {
+        workerName: str(entry.workerName) ?? (key.includes(":") ? key.split(":").slice(-1)[0] : key),
         role: entry.role,
         parentConvId: str(entry.parentConvId) ?? "",
+        briefSnippet: str(entry.briefSnippet) ?? "",
         createdAt: entry.createdAt || now,
       };
     }
@@ -224,7 +244,20 @@ function saveSessions(sessionFile, state, now = Date.now()) {
 
 function ensureConv(state, convId, now) {
   if (!state.conversations[convId]) {
-    state.conversations[convId] = { role: null, dirtyFiles: [], lspAutoStrikes: {}, codegenTouched: false, updatedAt: now };
+    state.conversations[convId] = {
+      role: null,
+      dirtyFiles: [],
+      uxDirtyFiles: [],
+      uxChangedSnippets: {},
+      pendingUxNotice: null,
+      lspAutoStrikes: {},
+      codegenTouched: false,
+      updatedAt: now,
+    };
+  }
+  if (!Array.isArray(state.conversations[convId].uxDirtyFiles)) state.conversations[convId].uxDirtyFiles = [];
+  if (!state.conversations[convId].uxChangedSnippets || typeof state.conversations[convId].uxChangedSnippets !== "object") {
+    state.conversations[convId].uxChangedSnippets = {};
   }
   state.conversations[convId].updatedAt = now;
   return state.conversations[convId];
@@ -310,6 +343,9 @@ function toChecks(toolName, args, baseCwd) {
     const command = str(args.CommandLine) ?? str(args.command);
     return command ? [{ tool_name: "Bash", tool_input: { command } }] : [];
   }
+  if (toolName === "apply_patch" || toolName === "functions.apply_patch") {
+    return normalizeToolChecks(toolName, args, baseCwd);
+  }
   if (WRITE_TOOLS.has(toolName)) {
     return toWriteChecks(argPaths(args), extractNewContent(args));
   }
@@ -393,13 +429,49 @@ function computeSwarmTargetNames(args, event = null) {
   return [baseName];
 }
 
-function saveSwarmWorkerRoles(sessionFile, role, targetNames, parentConvId, now = Date.now()) {
+function swarmRoleKey(parentConvId, workerName) {
+  return `${parentConvId || "_"}:${String(workerName || "").toLowerCase()}`;
+}
+
+function saveSwarmWorkerRoles(sessionFile, role, targetNames, parentConvId, briefText = "", now = Date.now()) {
   if (!sessionFile || !KNOWN_ROLES.has(role) || !Array.isArray(targetNames) || targetNames.length === 0) return;
   const state = loadSessions(sessionFile, now);
+  const briefSnippet = String(briefText || "").trim().slice(0, 180);
   for (const wName of targetNames) {
-    state.swarmWorkerRoles[wName] = { role, parentConvId: parentConvId || "", createdAt: now };
+    const cleanName = String(wName || "").toLowerCase();
+    if (!cleanName) continue;
+    state.swarmWorkerRoles[swarmRoleKey(parentConvId, cleanName)] = {
+      workerName: cleanName,
+      role,
+      parentConvId: parentConvId || "",
+      briefSnippet,
+      createdAt: now,
+    };
   }
   saveSessions(sessionFile, state, now);
+}
+
+function resolveSwarmRoleFromState(state, workerName, assignText = "") {
+  const target = String(workerName || "").toLowerCase();
+  if (!target) return null;
+  const candidates = Object.entries(state?.swarmWorkerRoles || {})
+    .filter(([key, entry]) => {
+      if (!entry || !KNOWN_ROLES.has(str(entry.role) || "")) return false;
+      const entryName = str(entry.workerName)?.toLowerCase() ?? (key.includes(":") ? key.split(":").slice(-1)[0] : key);
+      return entryName === target;
+    })
+    .map(([, entry]) => entry)
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  if (candidates.length === 0) return null;
+  if (assignText) {
+    const snippetMatched = candidates.find((c) => {
+      const probe = String(c.briefSnippet || "").trim().slice(0, 80);
+      return probe.length >= 20 && assignText.includes(probe);
+    });
+    if (snippetMatched) return snippetMatched.role;
+  }
+  return candidates[0].role;
 }
 
 function lookupSessionAgentName(sessionFile, conversationId, transcriptPath = null) {
@@ -412,9 +484,15 @@ function lookupSessionAgentName(sessionFile, conversationId, transcriptPath = nu
     if (transcriptPath) {
       const head = readTranscriptHead(transcriptPath, 4096);
       const match = head.match(/recorded on the board as #\d+ for @([a-z0-9_-]+)\):/i);
-      const workerName = match ? match[1].toLowerCase() : null;
-      const mappedRole = workerName ? str(state.swarmWorkerRoles?.[workerName]?.role) : null;
-      if (mappedRole && KNOWN_ROLES.has(mappedRole)) {
+      if (match) {
+        const workerName = match[1].toLowerCase();
+        const after = head.slice(match.index);
+        const endIdx = after.search(/\r?\n<\/SYSTEM_MESSAGE>/);
+        const assignText = endIdx >= 0 ? after.slice(0, endIdx) : after;
+        const mappedRole =
+          resolveSwarmRoleFromState(state, workerName, assignText) ??
+          assignText.match(SWARM_ROLE_RE)?.[1]?.toLowerCase() ??
+          "implementer";
         const conv = ensureConv(state, conversationId, now);
         conv.role = mappedRole;
         saveSessions(sessionFile, state, now);
@@ -454,68 +532,120 @@ async function handleDispatchGate(toolName, args, root, sessionFile, convId = nu
   const isSwarmAdd = toolName === "swarm" && String(args.action || "").toLowerCase() === "add";
   if (!isSubagent && !isSwarmAdd) return null;
 
+  const workspaceMode = String(args.workspace ?? args.Workspace ?? "").trim().toLowerCase();
+  if (workspaceMode === "branch") {
+    return {
+      decision: "deny",
+      reason:
+        "Không dùng workspace: 'branch' vì tệp hook .agents/ bị gitignore nên bản clone độc lập thiếu hook bảo vệ. Hãy dùng 'inherit' (chỉ đọc/nhánh đơn) hoặc 'share' (ghi song song).",
+    };
+  }
+
   let textKey;
   let text;
   let detectedRole = "";
   let targetNames = [];
   if (isSubagent) {
-    const typeName = (
-      str(args.TypeName) ??
-      str(args.typeName) ??
-      str(args.subagent_type) ??
-      str(args.agent_type) ??
-      ""
-    ).toLowerCase();
+    const subEntries = Array.isArray(args.Subagents) && args.Subagents.length > 0 ? args.Subagents : [args];
+    const requestedTypes = subEntries
+      .map((item) =>
+        (
+          str(item?.TypeName) ??
+          str(item?.typeName) ??
+          str(item?.subagent_type) ??
+          str(item?.agent_type) ??
+          str(args.TypeName) ??
+          str(args.typeName) ??
+          ""
+        ).toLowerCase()
+      )
+      .filter(Boolean);
+    const blockedCoder = requestedTypes.find((r) => CODING_SPECIALISTS.has(r));
+    if (blockedCoder) {
+      return {
+        decision: "deny",
+        reason: `Trên AGY, invoke_subagent không cấp công cụ sửa tệp/chạy lệnh cho '${blockedCoder}'. Hãy điều phối qua swarm (action: "add", name: "<tiền-tố-đợt>", brief: ...) để worker có đủ công cụ thực thi.`,
+      };
+    }
     textKey = str(args.Prompt) !== null ? "Prompt" : "prompt";
     text = str(args[textKey]) ?? "";
-    detectedRole = typeName;
-    if (KNOWN_ROLES.has(detectedRole)) recordPendingDispatch(sessionFile, detectedRole, text);
-    if (!CODING_SPECIALISTS.has(typeName)) return null;
-  } else {
-    textKey = "brief";
-    text = str(args.brief) ?? "";
-    const swarmName = (str(args.name) ?? "").toLowerCase();
-    const roleMatch = text.match(SWARM_ROLE_RE);
-    detectedRole = roleMatch ? roleMatch[1].toLowerCase() : KNOWN_ROLES.has(swarmName) ? swarmName : "";
-    targetNames = computeSwarmTargetNames(args);
-    if (convId && targetNames.length > 0) {
-      const state = loadSessions(sessionFile);
-      const usedSet = new Set(state.usedSwarmNames[convId]?.names || []);
-      const dup = targetNames.find((n) => usedSet.has(n));
-      if (dup) {
-        return {
-          decision: "deny",
-          reason: `Tên worker swarm '${dup}' đã dùng ở đợt trước trong phiên này. Hãy đổi tiền tố tên theo đợt mới (ví dụ res2, be2).`,
-        };
+    if (subEntries.length === 1 && requestedTypes.length === 1 && KNOWN_ROLES.has(requestedTypes[0])) {
+      const itemPrompt = str(subEntries[0]?.Prompt) ?? str(subEntries[0]?.prompt) ?? text;
+      recordPendingDispatch(sessionFile, requestedTypes[0], itemPrompt);
+    } else if (subEntries.length > 1) {
+      for (let i = 0; i < subEntries.length; i++) {
+        const item = subEntries[i] || {};
+        const r = (str(item.TypeName) ?? str(item.typeName) ?? str(item.subagent_type) ?? str(item.agent_type) ?? "").toLowerCase();
+        const p = str(item.Prompt) ?? str(item.prompt) ?? text;
+        if (KNOWN_ROLES.has(r)) recordPendingDispatch(sessionFile, r, p);
       }
     }
-    if (!SWARM_SPECIALIST_RE.test(text) && !CODING_SPECIALISTS.has(swarmName)) {
-      if (KNOWN_ROLES.has(detectedRole) && targetNames.length > 0) {
-        saveSwarmWorkerRoles(sessionFile, detectedRole, targetNames, convId);
-      }
-      return null;
+    return null;
+  }
+
+  textKey = "brief";
+  text = str(args.brief) ?? "";
+  const swarmName = (str(args.name) ?? "").toLowerCase();
+  const roleMatch = text.match(SWARM_ROLE_RE);
+  detectedRole = roleMatch ? roleMatch[1].toLowerCase() : KNOWN_ROLES.has(swarmName) ? swarmName : "";
+  targetNames = computeSwarmTargetNames(args);
+  if (convId && targetNames.length > 0) {
+    const state = loadSessions(sessionFile);
+    const usedSet = new Set(state.usedSwarmNames[convId]?.names || []);
+    const dup = targetNames.find((n) => usedSet.has(n));
+    if (dup) {
+      return {
+        decision: "deny",
+        reason: `Tên worker swarm '${dup}' đã dùng ở đợt trước trong phiên này. Hãy đổi tiền tố tên theo đợt mới (ví dụ res2, be2).`,
+      };
     }
   }
 
-  const lines = text
-    .trim()
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length === 2 && lines.every((line) => /^contract_(?:ref|version):/.test(line))) {
+  const refMatch = text.match(/^contract_ref:[ \t]*(\S+)/m);
+  const hasCanonicalRef = Boolean(refMatch) && /^contract_version:[ \t]*[1-9]\d*/m.test(text);
+  const hasExplicitFence = /^```(?:json[ \t]+)?dispatch-contract[ \t]*\r?$/m.test(text);
+  if (hasCanonicalRef && !hasExplicitFence) {
     try {
       const { prepareDispatchAssignment } = await getDispatchModule();
-      const hydrated = prepareDispatchAssignment(root, text);
-      if (isSwarmAdd) {
-        const effectiveRole = detectedRole || hydrated.match(SWARM_ROLE_RE)?.[1]?.toLowerCase() || "";
-        if (KNOWN_ROLES.has(effectiveRole) && targetNames.length > 0) {
-          saveSwarmWorkerRoles(sessionFile, effectiveRole, targetNames, convId);
-        }
+      let hydrated = prepareDispatchAssignment(root, text);
+      let contractOwner = "";
+      try {
+        const { readTaskContract } = await getTaskContractModule();
+        const contract = readTaskContract(root, refMatch[1], false);
+        contractOwner = str(contract?.owner)?.toLowerCase() ?? "";
+      } catch {
+        /* giữ fallback từ brief nếu không đọc được owner */
+      }
+      const effectiveRole = KNOWN_ROLES.has(detectedRole)
+        ? detectedRole
+        : KNOWN_ROLES.has(contractOwner)
+          ? contractOwner
+          : hydrated.match(SWARM_ROLE_RE)?.[1]?.toLowerCase() ?? "";
+      if (effectiveRole && !SWARM_ROLE_RE.test(hydrated)) {
+        hydrated = `Vai trò: .agents/agents/${effectiveRole}.md (đọc kèm AI_RULES.md; hoàn tất hoặc bị chặn nhắn @coordinator [done] / [blocked]).\n\n${hydrated}`;
+      }
+      if (targetNames.length > 0) {
+        saveSwarmWorkerRoles(sessionFile, KNOWN_ROLES.has(effectiveRole) ? effectiveRole : "implementer", targetNames, convId, hydrated);
       }
       return { decision: "allow", overwrite: { [textKey]: hydrated } };
     } catch (err) {
       return { decision: "deny", reason: `[dispatch-gate] ${err.message}` };
     }
+  }
+
+  const requiresDispatchScope =
+    SWARM_SPECIALIST_RE.test(text) || CODING_SPECIALISTS.has(detectedRole) || CODING_SPECIALISTS.has(swarmName);
+  if (!requiresDispatchScope) {
+    if (targetNames.length > 0) {
+      saveSwarmWorkerRoles(
+        sessionFile,
+        KNOWN_ROLES.has(detectedRole) ? detectedRole : "implementer",
+        targetNames,
+        convId,
+        text
+      );
+    }
+    return null;
   }
 
   const hasScope = /\ballowed_paths\b|\bcontract_ref:/i.test(text);
@@ -530,8 +660,14 @@ async function handleDispatchGate(toolName, args, root, sessionFile, convId = nu
     });
     return { decision: "deny", reason };
   }
-  if (isSwarmAdd && KNOWN_ROLES.has(detectedRole) && targetNames.length > 0) {
-    saveSwarmWorkerRoles(sessionFile, detectedRole, targetNames, convId);
+  if (targetNames.length > 0) {
+    saveSwarmWorkerRoles(
+      sessionFile,
+      KNOWN_ROLES.has(detectedRole) ? detectedRole : "implementer",
+      targetNames,
+      convId,
+      text
+    );
   }
   return { decision: "allow" };
 }
@@ -575,9 +711,13 @@ export async function evaluateAgyPreToolUse(rawEvent, options = {}) {
 
     const checks = rawChecks.flatMap((check) => {
       if (!check.tool_input.file_path) return [check];
-      const resolved = isAbsolute(check.tool_input.file_path)
-        ? resolve(check.tool_input.file_path)
-        : resolve(baseCwd, check.tool_input.file_path);
+      let rawFilePath = check.tool_input.file_path;
+      if (!isAbsolute(rawFilePath) && /^(?:home|Users|srv)\//.test(rawFilePath) && existsSync(`/${rawFilePath}`)) {
+        rawFilePath = `/${rawFilePath}`;
+      }
+      const resolved = isAbsolute(rawFilePath)
+        ? resolve(rawFilePath)
+        : resolve(baseCwd, rawFilePath);
       if (skipArtifactDir && isInsideDir(resolved, skipArtifactDir)) return [];
       return [{ ...check, tool_input: { ...check.tool_input, file_path: resolved } }];
     });
@@ -614,7 +754,7 @@ function toRepoRelative(rawPath, baseCwd, root) {
 }
 
 function extractChildConversationId(event) {
-  for (const candidate of [event.toolResult, event.output, event.result, event.response]) {
+  for (const candidate of [event.toolResult, event.output, event.result, event.response, event.tool_response]) {
     if (!candidate) continue;
     if (typeof candidate === "object") {
       const id = str(candidate.conversationId) ?? str(candidate.conversation_id);
@@ -736,19 +876,23 @@ function handlePostToolUse(event, root, baseCwd, sessionFile, now) {
   if (event.error) {
     const errText = extractLspErrorText(event);
     if (convId) recordSessionToolOutcome(root, convId, { failed: true, errorText: errText }, { now });
-    appendFriction(root, {
-      type:
-        toolName === "invoke_subagent" || toolName === "swarm"
-          ? "subagent-dispatch-error"
-          : isLspToolCall(toolName, args)
-          ? "lsp-tool-error"
-          : toolName === "call_mcp_tool" || /^mcp_+/i.test(toolName)
-          ? "mcp-tool-error"
-          : "tool-execution-error",
-      harness: "agy",
-      tool: toolName,
-      summary: errText.slice(0, 200),
-    });
+    const isShellTool = toolName === "run_command" || toolName === "bash";
+    const isInfraErr = /\b(?:429|rate[_ -]?limit|quota|502|503|504|ECONNRESET|ETIMEDOUT)\b/i.test(errText);
+    if (!isShellTool || isInfraErr) {
+      appendFriction(root, {
+        type:
+          toolName === "invoke_subagent" || toolName === "swarm"
+            ? "subagent-dispatch-error"
+            : isLspToolCall(toolName, args)
+            ? "lsp-tool-error"
+            : toolName === "call_mcp_tool" || /^mcp_+/i.test(toolName)
+            ? "mcp-tool-error"
+            : "tool-execution-error",
+        harness: "agy",
+        tool: toolName,
+        summary: errText.slice(0, 200),
+      });
+    }
     return {};
   }
   if (!convId) return {};
@@ -767,8 +911,13 @@ function handlePostToolUse(event, root, baseCwd, sessionFile, now) {
   }
 
   let writePaths = null;
-  if (WRITE_TOOLS.has(toolName) || MCP_FS_LIFECYCLE_RE.test(toolName)) {
+  let uxChecks = null;
+  if (toolName === "apply_patch" || toolName === "functions.apply_patch") {
+    uxChecks = normalizeToolChecks(toolName, args, baseCwd);
+    writePaths = uxChecks.map((c) => c.tool_input?.file_path).filter(Boolean);
+  } else if (WRITE_TOOLS.has(toolName) || MCP_FS_LIFECYCLE_RE.test(toolName)) {
     writePaths = argPaths(args, true);
+    uxChecks = normalizeToolChecks(toolName, args, baseCwd);
   } else if (toolName === "call_mcp_tool") {
     const server = str(args.ServerName) ?? str(args.serverName) ?? str(args.server_name);
     const mcpTool = str(args.ToolName) ?? str(args.toolName) ?? str(args.tool_name);
@@ -783,16 +932,22 @@ function handlePostToolUse(event, root, baseCwd, sessionFile, now) {
       str(args.agent_type) ??
       ""
     ).toLowerCase();
+    const promptSnippet = (str(args.Prompt) ?? str(args.prompt) ?? "").trim().slice(0, 300);
     if (KNOWN_ROLES.has(typeName)) {
-      const childConvId = extractChildConversationId(event);
-      if (childConvId) {
-        const child = ensureConv(state, childConvId, now);
-        child.role = typeName;
-      } else {
-        const promptSnippet = (str(args.Prompt) ?? str(args.prompt) ?? "").trim().slice(0, 300);
-        if (promptSnippet.length >= 20) {
-          state.pendingDispatches.push({ role: typeName, promptSnippet, createdAt: now });
+      const childIds = extractChildConversationIds(event);
+      if (childIds.length > 0) {
+        for (const childId of childIds) {
+          const child = ensureConv(state, childId, now);
+          child.role = typeName;
         }
+        state.pendingDispatches = state.pendingDispatches.filter(
+          (d) => !(d.role === typeName && d.promptSnippet === promptSnippet)
+        );
+      } else if (
+        promptSnippet.length >= 20 &&
+        !state.pendingDispatches.some((d) => d.role === typeName && d.promptSnippet === promptSnippet)
+      ) {
+        state.pendingDispatches.push({ role: typeName, promptSnippet, createdAt: now });
       }
       dirty = true;
     }
@@ -822,17 +977,22 @@ function handlePostToolUse(event, root, baseCwd, sessionFile, now) {
 
     const swarmName = (str(args.name) ?? "").toLowerCase();
     const roleMatch = briefText.match(SWARM_ROLE_RE);
-    const swarmRole = roleMatch ? roleMatch[1].toLowerCase() : KNOWN_ROLES.has(swarmName) ? swarmName : null;
-    if (swarmRole) {
-      for (const childId of extractChildConversationIds(event)) {
-        const child = ensureConv(state, childId, now);
-        child.role = swarmRole;
-        dirty = true;
-      }
-      for (const wName of targetNames) {
-        state.swarmWorkerRoles[wName] = { role: swarmRole, parentConvId: convId, createdAt: now };
-        dirty = true;
-      }
+    const swarmRole = roleMatch ? roleMatch[1].toLowerCase() : KNOWN_ROLES.has(swarmName) ? swarmName : "implementer";
+    for (const childId of extractChildConversationIds(event)) {
+      const child = ensureConv(state, childId, now);
+      child.role = swarmRole;
+      dirty = true;
+    }
+    const briefSnippet = briefText.trim().slice(0, 180);
+    for (const wName of targetNames) {
+      state.swarmWorkerRoles[swarmRoleKey(convId, wName)] = {
+        workerName: wName,
+        role: swarmRole,
+        parentConvId: convId,
+        briefSnippet,
+        createdAt: now,
+      };
+      dirty = true;
     }
   }
 
@@ -842,19 +1002,55 @@ function handlePostToolUse(event, root, baseCwd, sessionFile, now) {
     for (const rawPath of writePaths) {
       const rel = toRepoRelative(rawPath, baseCwd, root);
       if (!rel) continue;
-      const pDir = extractPlanDirFromPath(root, rel);
-      if (pDir && !conv.role) {
-        armSessionContinuation(root, convId, { planDir: pDir }, { now });
-      }
       if (CODE_FILE_RE.test(rel)) {
         if (toolName === "delete_file") {
           const next = conv.dirtyFiles.filter((f) => f !== rel);
           if (next.length !== conv.dirtyFiles.length) {
             conv.dirtyFiles = next;
+            conv.lastStopDirtySig = null;
             dirty = true;
           }
         } else if (!conv.dirtyFiles.includes(rel)) {
           conv.dirtyFiles.push(rel);
+          conv.lastStopDirtySig = null;
+          dirty = true;
+        }
+      }
+      if (/\.(?:tsx|jsx)$/i.test(rel)) {
+        if (toolName === "delete_file") {
+          const nextUx = conv.uxDirtyFiles.filter((f) => f !== rel);
+          if (nextUx.length !== conv.uxDirtyFiles.length) {
+            conv.uxDirtyFiles = nextUx;
+            delete conv.uxChangedSnippets[rel];
+            dirty = true;
+          }
+        } else {
+          if (!conv.uxDirtyFiles.includes(rel)) {
+            conv.uxDirtyFiles.push(rel);
+            dirty = true;
+          }
+          const matchedChecks = (uxChecks || []).filter((c) => toRepoRelative(c.tool_input?.file_path, baseCwd, root) === rel);
+          if (matchedChecks.some((c) => !c._incremental)) {
+            conv.uxChangedSnippets[rel] = "*";
+          } else if (conv.uxChangedSnippets[rel] !== "*") {
+            const list = Array.isArray(conv.uxChangedSnippets[rel]) ? conv.uxChangedSnippets[rel] : [];
+            const snippets = matchedChecks.map((c) => c.tool_input?.new_content).filter(Boolean);
+            if (snippets.length > 0) list.push(...snippets);
+            else {
+              const fallbackSnippet = extractNewContent(args);
+              if (fallbackSnippet) list.push(fallbackSnippet);
+            }
+            // Giới hạn tối đa 20 snippet (~8 KB) để tránh phình agy-sessions.json ở phiên dài.
+            let totalChars = 0;
+            const bounded = [];
+            for (const s of list.slice(-20)) {
+              const text = String(s).slice(0, 4096);
+              if (totalChars + text.length > 8192) break;
+              bounded.push(text);
+              totalChars += text.length;
+            }
+            conv.uxChangedSnippets[rel] = bounded;
+          }
           dirty = true;
         }
       }
@@ -871,19 +1067,31 @@ function handlePostToolUse(event, root, baseCwd, sessionFile, now) {
     const cmdStr = str(args.CommandLine) ?? str(args.command) ?? "";
     const match = /\bcogain-lsp\s+check\b([^;|&`\n]*)/i.exec(cmdStr);
     if (match) {
-      const rawTokens = match[1].match(/(?:"[^"]*"|'[^']*'|[^\s"']+)/g) || [];
-      const checked = rawTokens
-        .map((t) => t.replace(/^["']|["']$/g, ""))
-        .filter((t) => t && !t.startsWith("-"))
-        .map((p) => toRepoRelative(p, baseCwd, root))
-        .filter(Boolean);
-      if (checked.length > 0) {
+      const outText = extractLspErrorText(event);
+      let verifiedRel = [];
+      try {
+        const parsed = JSON.parse(outText);
+        if (Array.isArray(parsed?.results)) {
+          verifiedRel = parsed.results
+            .filter((r) => r?.file && !r.timedOut && !r.error && Array.isArray(r.diagnostics) && r.diagnostics.length === 0)
+            .map((r) => toRepoRelative(r.file, baseCwd, root))
+            .filter(Boolean);
+        }
+      } catch {
+        verifiedRel = [...outText.matchAll(/^(.+?):\s+0 errors\s*$/gm)]
+          .map((m) => toRepoRelative(m[1].trim(), baseCwd, root))
+          .filter(Boolean);
+      }
+      if (verifiedRel.length > 0) {
         const conv = ensureConv(state, convId, now);
         const before = conv.dirtyFiles.length;
         conv.dirtyFiles = conv.dirtyFiles.filter(
-          (f) => !checked.some((c) => f === c || f.startsWith(c.endsWith("/") ? c : `${c}/`))
+          (f) => !verifiedRel.some((c) => f === c || f.startsWith(c.endsWith("/") ? c : `${c}/`))
         );
-        if (conv.dirtyFiles.length !== before) dirty = true;
+        if (conv.dirtyFiles.length !== before) {
+          conv.lastStopDirtySig = null;
+          dirty = true;
+        }
       }
     }
   }
@@ -923,15 +1131,15 @@ function handlePreInvocation(event, root, sessionFile, now) {
             const assignMatch = head.match(/recorded on the board as #\d+ for @([a-z0-9_-]+)\):/i);
             if (assignMatch) {
               const workerName = assignMatch[1].toLowerCase();
-              const mappedRole = str(state.swarmWorkerRoles?.[workerName]?.role);
+              const after = head.slice(assignMatch.index);
+              const endIdx = after.search(/\r?\n|<\/SYSTEM_MESSAGE>/);
+              const assignLine = endIdx >= 0 ? after.slice(0, endIdx) : after;
+              const mappedRole = resolveSwarmRoleFromState(state, workerName, assignLine);
               if (mappedRole && KNOWN_ROLES.has(mappedRole)) {
                 matchedRole = mappedRole;
               } else {
-                const after = head.slice(assignMatch.index);
-                const endIdx = after.search(/\r?\n|<\/SYSTEM_MESSAGE>/);
-                const assignLine = endIdx >= 0 ? after.slice(0, endIdx) : after;
                 const roleInAssign = assignLine.match(SWARM_ROLE_RE);
-                if (roleInAssign) matchedRole = roleInAssign[1].toLowerCase();
+                matchedRole = roleInAssign ? roleInAssign[1].toLowerCase() : "implementer";
               }
             }
           }
@@ -941,22 +1149,31 @@ function handlePreInvocation(event, root, sessionFile, now) {
         const conv = ensureConv(state, convId, now);
         conv.role = matchedRole;
         saveSessions(sessionFile, state, now);
-      } else if (root && event.invocationNum === 1 && str(event.lastUserInput)) {
+      } else if (root && (event.invocationNum === 0 || event.invocationNum === 1) && str(event.lastUserInput)) {
         resetSessionTurnCounters(root, convId, { userPrompt: str(event.lastUserInput) }, { now });
       }
     }
   }
 
+  const preInjects = [];
+  if (convId) {
+    const state = loadSessions(sessionFile, now);
+    const conv = state.conversations[convId];
+    if (conv?.pendingUxNotice) {
+      preInjects.push({ systemMessage: { systemMessage: conv.pendingUxNotice } });
+      conv.pendingUxNotice = null;
+      saveSessions(sessionFile, state, now);
+    }
+  }
   if (isMilestone) {
-    return {
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage: `[continuous-checkpoint] Phiên đã qua lượt ${event.invocationNum}. Đồng bộ gọn 5 trường Phase Snapshot, giữ chặt bất biến đã khóa, treo riêng nhánh vướng Vùng Đỏ vào Hộp thư Quyết định (nếu có) và tiếp tục thực thi xuyên suốt các hạng mục độc lập còn mở (không kết thúc non khi acceptance còn khả thi).`,
-          },
-        },
-      ],
-    };
+    preInjects.push({
+      systemMessage: {
+        systemMessage: `[continuous-checkpoint] Phiên đã qua lượt ${event.invocationNum}. Đồng bộ gọn 5 trường Phase Snapshot, giữ chặt bất biến đã khóa, treo riêng nhánh vướng Vùng Đỏ vào Hộp thư Quyết định (nếu có) và tiếp tục thực thi xuyên suốt các hạng mục độc lập còn mở (không kết thúc non khi acceptance còn khả thi).`,
+      },
+    });
+  }
+  if (preInjects.length > 0) {
+    return { injectSteps: preInjects };
   }
   return {};
 }
@@ -966,61 +1183,121 @@ async function handlePostInvocation(event, root, sessionFile, now) {
   if (!convId) return {};
   const state = loadSessions(sessionFile, now);
   const conv = state.conversations[convId];
-  if (!conv || !Array.isArray(conv.dirtyFiles) || conv.dirtyFiles.length === 0) return {};
-
-  const absFiles = conv.dirtyFiles.map((f) => join(root, f));
-  const checkRes = await queryWarmLspCheck(absFiles, { timeoutMs: 2200 });
-  if (!checkRes.ok) return {};
+  const hasLspDirty = conv && Array.isArray(conv.dirtyFiles) && conv.dirtyFiles.length > 0;
+  const hasUxDirty = conv && Array.isArray(conv.uxDirtyFiles) && conv.uxDirtyFiles.length > 0;
+  if (!hasLspDirty && !hasUxDirty) return {};
 
   let changed = false;
+  let lspMsg = "";
+  let shouldForceForLsp = false;
   const cleanSet = new Set();
-  const errorFiles = [];
-  for (const item of checkRes.results || []) {
-    const rel = toRepoRelative(item.file, root, root);
-    if (!rel) continue;
-    if (!item.timedOut && !item.error && Array.isArray(item.diagnostics)) {
-      if (item.diagnostics.length === 0) {
-        cleanSet.add(rel);
-        if (conv.lspAutoStrikes[rel]) {
-          delete conv.lspAutoStrikes[rel];
+  const clearedStrikes = [];
+  const nextStrikes = {};
+
+  if (hasLspDirty) {
+    const absFiles = conv.dirtyFiles.map((f) => join(root, f));
+    const checkRes = await queryWarmLspCheck(absFiles, { timeoutMs: 2200 });
+    if (checkRes.ok) {
+      const errorFiles = [];
+      for (const item of checkRes.results || []) {
+        const rel = toRepoRelative(item.file, root, root);
+        if (!rel) continue;
+        if (!item.timedOut && !item.error && Array.isArray(item.diagnostics)) {
+          if (item.diagnostics.length === 0) {
+            cleanSet.add(rel);
+            if (conv.lspAutoStrikes[rel]) {
+              clearedStrikes.push(rel);
+              changed = true;
+            }
+          } else {
+            errorFiles.push(rel);
+          }
+        }
+      }
+
+      if (cleanSet.size > 0) changed = true;
+
+      for (const rel of errorFiles) {
+        const strikes = Number(conv.lspAutoStrikes[rel] || 0);
+        if (strikes < 2) {
+          nextStrikes[rel] = strikes + 1;
+          shouldForceForLsp = true;
           changed = true;
         }
-      } else {
-        errorFiles.push(rel);
+      }
+      if (shouldForceForLsp && checkRes.totalErrors > 0) {
+        lspMsg = formatWarmLspErrors(checkRes, root) || "";
       }
     }
   }
 
-  if (cleanSet.size > 0) {
-    conv.dirtyFiles = conv.dirtyFiles.filter((f) => !cleanSet.has(f));
+  let uxMsg = "";
+  const uxTargets = hasUxDirty ? [...conv.uxDirtyFiles] : [];
+  if (hasUxDirty) {
+    const snippetMap = conv.uxChangedSnippets || {};
+    changed = true;
+    try {
+      const simulatedChecks = uxTargets.flatMap((rel) => {
+        const val = snippetMap[rel];
+        const abs = join(root, rel);
+        if (val === "*") return [{ tool_name: "Write", tool_input: { file_path: abs }, _incremental: false }];
+        const snippets = Array.isArray(val) ? val : [];
+        if (snippets.length === 0) return [{ tool_name: "Edit", tool_input: { file_path: abs, new_content: "" }, _incremental: true }];
+        return snippets.map((s) => ({ tool_name: "Edit", tool_input: { file_path: abs, new_content: s }, _incremental: true }));
+      });
+      const changedLinesByFile = buildChangedLinesMapFromChecks(root, simulatedChecks);
+      const uxRes = await runPostEditTsxUxCheck(
+        root,
+        uxTargets.map((f) => join(root, f)),
+        { changedLinesByFile, confirmedOnly: true }
+      );
+      if (uxRes?.summaryText) {
+        uxMsg = `[ui-ux static audit]\n${uxRes.summaryText}`;
+      }
+    } catch {
+      /* fail-open: không ảnh hưởng LSP */
+    }
+  }
+
+  if (uxMsg && !shouldForceForLsp) {
     changed = true;
   }
 
-  let shouldInject = false;
-  for (const rel of errorFiles) {
-    const strikes = Number(conv.lspAutoStrikes[rel] || 0);
-    if (strikes < 2) {
-      conv.lspAutoStrikes[rel] = strikes + 1;
-      shouldInject = true;
-      changed = true;
+  if (changed) {
+    const mergeNow = Date.now();
+    sessionsCache.delete(sessionFile);
+    const freshState = loadSessions(sessionFile, mergeNow);
+    const freshConv = ensureConv(freshState, convId, mergeNow);
+    if (cleanSet.size > 0) {
+      freshConv.dirtyFiles = freshConv.dirtyFiles.filter((f) => !cleanSet.has(f));
+      freshConv.lastStopDirtySig = null;
     }
+    for (const rel of clearedStrikes) delete freshConv.lspAutoStrikes[rel];
+    for (const [rel, val] of Object.entries(nextStrikes)) freshConv.lspAutoStrikes[rel] = val;
+    if (uxTargets.length > 0) {
+      const handledUx = new Set(uxTargets);
+      freshConv.uxDirtyFiles = freshConv.uxDirtyFiles.filter((f) => !handledUx.has(f));
+      for (const rel of uxTargets) delete freshConv.uxChangedSnippets[rel];
+    }
+    if (uxMsg && !shouldForceForLsp) {
+      freshConv.pendingUxNotice = uxMsg;
+    }
+    saveSessions(sessionFile, freshState, mergeNow);
   }
-  if (changed) saveSessions(sessionFile, state, now);
 
-  if (shouldInject && checkRes.totalErrors > 0) {
-    const msg = formatWarmLspErrors(checkRes, root);
-    if (msg) {
-      return {
-        injectSteps: [{ systemMessage: { systemMessage: msg } }],
-        terminationBehavior: "force_continue",
-      };
-    }
+  if (shouldForceForLsp) {
+    const combined = [lspMsg, uxMsg].filter(Boolean).join("\n\n");
+    return {
+      injectSteps: [{ systemMessage: { systemMessage: combined } }],
+      terminationBehavior: "force_continue",
+    };
   }
   return {};
 }
 
 function handleStop(event, root, sessionFile, now) {
-  if (event.terminationReason !== "NO_TOOL_CALL" || event.continuationActive) {
+  const stopReasons = new Set(["NO_TOOL_CALL", "model_stop", "end_turn"]);
+  if ((event.terminationReason && !stopReasons.has(event.terminationReason)) || event.continuationActive) {
     return { decision: "allow" };
   }
   const convId = str(event.conversationId);
@@ -1033,39 +1310,65 @@ function handleStop(event, root, sessionFile, now) {
     (f) => checkLspCircuit(root, inferLspLanguage({ path: f }), { peek: true, now }).allowed
   );
   if (remainingDirty.length > 0) {
-    const dirtyList = remainingDirty.join(", ");
-    appendFriction(root, {
-      type: "pre-handoff-unchecked-lsp",
-      role: conv.role || "main",
-      summary: `Dừng lượt khi còn file chưa kiểm tra tĩnh LSP: ${dirtyList.slice(0, 140)}`,
-    });
-    const codegenNote = conv.codegenTouched
-      ? " Lưu ý điểm mù codegen: bạn đã chạm *.proto hoặc thêm/xóa route Frontend, nhớ ghi rõ trạng thái codegen trong báo cáo."
-      : "";
-    return {
-      decision: "continue",
-      reason: `[pre-handoff-gate] Bạn vừa sửa file code (${dirtyList}) nhưng chưa gọi kiểm tra tĩnh call_mcp_tool (lsp -> get_diagnostics) cho bản sửa cuối cùng (nếu chạy trong swarm không có call_mcp_tool, hãy ghi rõ trong báo cáo và kết thúc lượt).${codegenNote}`,
-    };
+    const sig = remainingDirty.slice().sort().join("|");
+    if (conv && conv.lastStopDirtySig !== sig) {
+      conv.lastStopDirtySig = sig;
+      const uxBanner = conv.pendingUxNotice ? `\n\n${conv.pendingUxNotice}` : "";
+      conv.pendingUxNotice = null;
+      conv.updatedAt = now;
+      saveSessions(sessionFile, state, now);
+
+      const dirtyList = remainingDirty.join(", ");
+      appendFriction(root, {
+        type: "pre-handoff-unchecked-lsp",
+        role: conv.role || "main",
+        summary: `Dừng lượt khi còn file chưa kiểm tra tĩnh LSP: ${dirtyList.slice(0, 140)}`,
+      });
+      const codegenNote = conv.codegenTouched
+        ? " Lưu ý điểm mù codegen: bạn đã chạm *.proto hoặc thêm/xóa route Frontend, nhớ ghi rõ trạng thái codegen trong báo cáo."
+        : "";
+      return {
+        decision: "continue",
+        reason: `[pre-handoff-gate] Bạn vừa sửa file code (${dirtyList}) nhưng chưa gọi kiểm tra tĩnh call_mcp_tool (lsp -> get_diagnostics) cho bản sửa cuối cùng (nếu chạy trong swarm không có call_mcp_tool, hãy ghi rõ trong báo cáo và kết thúc lượt).${codegenNote}${uxBanner}`,
+      };
+    }
   }
 
+  let stateDirty = false;
   if (conv && conv.codegenTouched) {
     conv.codegenTouched = false;
-    conv.updatedAt = now;
-    saveSessions(sessionFile, state, now);
+    stateDirty = true;
   }
 
+  const pendingUx = conv?.pendingUxNotice || null;
   if (!conv?.role) {
     const lastText = str(event.lastAssistantMessage) ?? str(event.response) ?? "";
     const lastUser = str(event.lastUserInput) ?? "";
     const gate = evaluateMainStopGate(
       root,
       convId,
-      { lastAssistantText: lastText, lastUserText: lastUser },
+      {
+        lastAssistantText: lastText,
+        lastUserText: lastUser,
+        fullyIdle: typeof event.fullyIdle === "boolean" ? event.fullyIdle : undefined,
+      },
       { now, maxPerTurn: 15 }
     );
     if (gate.decision === "block" && gate.reason) {
-      return { decision: "continue", reason: gate.reason };
+      if (conv && pendingUx) {
+        conv.pendingUxNotice = null;
+        conv.updatedAt = now;
+        saveSessions(sessionFile, state, now);
+      } else if (stateDirty) {
+        conv.updatedAt = now;
+        saveSessions(sessionFile, state, now);
+      }
+      return { decision: "continue", reason: pendingUx ? `${gate.reason}\n\n${pendingUx}` : gate.reason };
     }
+  }
+  if (stateDirty) {
+    conv.updatedAt = now;
+    saveSessions(sessionFile, state, now);
   }
   return { decision: "allow" };
 }

@@ -74,6 +74,9 @@ const results = profiles.map((name) => {
       profile: profileBytes <= budget.limits.profile_max_bytes,
       fast: toTokens(fastBytes) <= budget.limits.fast_max_estimated_tokens,
       standard: toTokens(standardBytes) <= budget.limits.standard_max_estimated_tokens,
+      effective_standard:
+        !Number.isFinite(budget.limits.effective_standard_max_estimated_tokens) ||
+        toTokens(effectiveStandardBytes) <= budget.limits.effective_standard_max_estimated_tokens,
       governed_core: toTokens(governedCoreBytes) <= budget.limits.governed_core_max_estimated_tokens
     }
   };

@@ -524,7 +524,21 @@ def write_report(report_path, report_format, mode, workspace_root, results):
     with open(report_path, 'w', encoding='utf-8') as f:
         f.write(build_text_report(mode, workspace_root, results))
 
+def _try_run_rust_fast():
+    if os.environ.get('COGAIN_DISABLE_RUST') == '1':
+        return
+    explicit = os.environ.get('COGAIN_FAST_BIN', '').strip()
+    rust_bin = explicit if explicit else os.path.join(os.path.expanduser('~'), '.local', 'share', 'cogain-agent', 'bin', 'cogain-fast')
+    if os.path.isfile(rust_bin) and os.access(rust_bin, os.X_OK):
+        try:
+            res = subprocess.run([rust_bin, 'scan-linq', *sys.argv[1:]])
+            sys.exit(res.returncode)
+        except OSError:
+            pass
+
+
 def main():
+    _try_run_rust_fast()
     args = parse_args()
 
     # Thư mục gốc mặc định là cwd hiện tại.

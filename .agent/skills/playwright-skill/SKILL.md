@@ -1,108 +1,43 @@
 ---
 name: playwright-skill
-description: 'Use when testing or automating browser behavior with Playwright, including forms, screenshots, responsive checks, login flows, links, and focused web interactions.'
+description: 'Use when testing or automating browser behavior with Playwright, including authenticated Cogain screens, forms, screenshots, responsive checks, CDP performance profiling, and UI visual gates.'
 metadata:
-  version: '4.1.0-fractal'
+  version: '5.0.0'
 ---
 
-**IMPORTANT - Path Resolution:**
-This skill can be installed in different locations (plugin system, manual installation, global, or project-specific). Before executing any commands, determine the skill directory based on where you loaded this SKILL.md file, and use that path in all commands below. Replace `$SKILL_DIR` with the actual discovered path.
+# Playwright Browser & UI Gate
 
-Do not assume a Claude-specific path. This Cogain repo exposes the skill through `.agent/skills` and harness symlinks.
+Prefer the reusable Cogain CLIs over writing ad-hoc temporary scripts. Execute only when the user explicitly authorizes browser checks (`AI_RULES.md` §2).
 
-# Playwright Browser Automation
+## 1. Reusable CLIs (Prefer These First)
 
-General-purpose browser automation skill. I'll write custom Playwright code for any automation task you request and execute it via the universal executor.
-
-**CRITICAL WORKFLOW - Follow these steps in order:**
-
-1. **Auto-detect dev servers** - For localhost testing, ALWAYS run server detection FIRST:
-
-   ```bash
-   cd $SKILL_DIR && node -e "require('./lib/helpers').detectDevServers().then(servers => console.log(JSON.stringify(servers)))"
-   ```
-
-   - If **1 server found**: Use it automatically, inform user
-   - If **multiple servers found**: Ask user which one to test
-   - If **no servers found**: Ask for URL or offer to help start dev server
-
-2. **Write scripts to /tmp** - NEVER write test files to skill directory; always use `/tmp/playwright-test-*.js`
-
-3. **Use visible browser by default** - Always use `headless: false` unless user specifically requests headless mode
-
-4. **Parameterize URLs** - Always make URLs configurable via environment variable or constant at top of script
-
-## How It Works
-
-1. You describe what you want to test/automate
-2. I auto-detect running dev servers (or ask for URL if testing external site)
-3. I write custom Playwright code in `/tmp/playwright-test-*.js` (won't clutter your project)
-4. I execute it via: `cd $SKILL_DIR && node run.js /tmp/playwright-test-*.js`
-5. Results displayed in real-time, browser window visible for debugging
-6. Test files auto-cleaned from /tmp by your OS
-
-## Setup (First Time)
-
+### A. Quick Probe, Server Discovery & Chrome DevTools Performance (`scripts/cogain-browser.cjs`)
 ```bash
-cd $SKILL_DIR
-npm run setup
+# Detect running dev servers (ports 3001-3007)
+node .agent/skills/playwright-skill/scripts/cogain-browser.cjs detect-servers --json
+
+# Authenticated probe + DOM audit + console/HTTP capture + optional screenshot
+node .agent/skills/playwright-skill/scripts/cogain-browser.cjs probe --app bizdoc --route /sales-order --out .agent/scratch/probe.png --json
+
+# Chrome DevTools Protocol (CDP) metrics + resource waterfall
+node .agent/skills/playwright-skill/scripts/cogain-browser.cjs cdp-perf --app bizdoc --route /sales-order --json
+
+# Generate a schema-valid UI gate plan.json skeleton
+node .agent/skills/playwright-skill/scripts/cogain-browser.cjs draft-plan --app bizdoc --route /sales-order --source frontend/bizdoc/src/routes/_app/sales-order/index.tsx --out .agent/reports/ui-evidence/my-task/plan.json
 ```
 
-This installs Playwright and Chromium browser. Only needed once.
-
-## Execution Pattern
-
-**Step 1: Detect dev servers (for localhost testing)**
-
+### B. Formal UI Evidence Gate (`run-ui-gate.cjs`)
+Follow [UI Visual Gate](./sub-skills/ui-visual-gate.md) for formal evidence capture and independent review:
 ```bash
-cd $SKILL_DIR && node -e "require('./lib/helpers').detectDevServers().then(s => console.log(JSON.stringify(s)))"
+node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan .agent/reports/ui-evidence/<task>/plan.json --out .agent/reports/ui-evidence/<task>
+node .agent/skills/playwright-skill/run-ui-gate.cjs review --evidence ... --output ... --reviewer <name> --decision PASS --image <sha256> --signal ...
 ```
 
-**Step 2: Write test script to /tmp with URL parameter**
+### C. Custom Script Fallback (`run.js`)
+Only when `cogain-browser.cjs` and `run-ui-gate.cjs` cannot express a custom multi-step interaction: write to `/tmp/playwright-test-*.js` and execute via `node .agent/skills/playwright-skill/run.js /tmp/playwright-test-*.js` (runs in `os.tmpdir()` and cleans up automatically; never writes temp files into `.agent/` and never auto-installs packages).
 
-```javascript
-// /tmp/playwright-test-page.js
-const { chromium } = require('playwright');
-
-// Parameterized URL (detected or user-provided)
-const TARGET_URL = 'http://localhost:3001'; // <-- Auto-detected or from user
-
-(async () => {
-  const browser = await chromium.launch({ headless: false });
-  const page = await browser.newPage();
-
-  await page.goto(TARGET_URL);
-  console.log('Page loaded:', await page.title());
-
-  await page.screenshot({ path: '/tmp/screenshot.png', fullPage: true });
-  console.log('📸 Screenshot saved to /tmp/screenshot.png');
-
-  await browser.close();
-})();
-```
-
-**Step 3: Execute from skill directory**
-
-```bash
-cd $SKILL_DIR && node run.js /tmp/playwright-test-page.js
-```
-
-## Common Patterns
-
-## 🧠 Knowledge Modules (Fractal Skills)
-
-### 1. [Test a Page (Multiple Viewports)](./sub-skills/test-a-page-multiple-viewports.md)
-
-### 2. [Test Login Flow](./sub-skills/test-login-flow.md)
-
-### 3. [Fill and Submit Form](./sub-skills/fill-and-submit-form.md)
-
-### 4. [Check for Broken Links](./sub-skills/check-for-broken-links.md)
-
-### 5. [Take Screenshot with Error Handling](./sub-skills/take-screenshot-with-error-handling.md)
-
-### 6. [Test Responsive Design](./sub-skills/test-responsive-design.md)
-
-### 7. [Configuration](./sub-skills/configuration.md)
-
-### 8. [How It Works](./sub-skills/how-it-works.md)
+## 2. References & Modules
+- Cogain login & monitor details: tệp nội bộ cogain-authenticated-e2e.md (nằm trong thư mục con của kỹ năng này tại repo dự án, không đồng bộ ra kit chung).
+- E2E coverage strategy & anti-patterns: [E2E Strategy](./references/e2e-strategy.md)
+- Visual gate contract: [UI Visual Gate](./sub-skills/ui-visual-gate.md)
+- Helper modules: [How It Works](./sub-skills/how-it-works.md), [Configuration](./sub-skills/configuration.md), [Responsive](./sub-skills/test-responsive-design.md), [Forms](./sub-skills/fill-and-submit-form.md), [Screenshots](./sub-skills/take-screenshot-with-error-handling.md)

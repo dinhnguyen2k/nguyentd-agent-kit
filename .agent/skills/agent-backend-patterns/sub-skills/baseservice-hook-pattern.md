@@ -61,27 +61,9 @@ protected override async Task BeforeCreateAsync(CreateCodeGenerationRuleDto dto)
 }
 ```
 
-## Enriching an entity after mapping
+## Enriching an entity and snapshots after mapping
 
-`AfterMapperAsync` runs once the DTO is mapped and the entity has its `Id`, which is where
-snapshot fields resolved over gRPC belong.
-
-```csharp
-protected override async Task AfterMapperAsync(AssetUnitUpsertDto dto, AssetUnit entity)
-{
-    if (entity.AssetId == Guid.Empty) return;
-
-    var response = await _masterDataGrpcClient.GetAssetsByIdsAsync(
-        new GetIdsRequest { Ids = { entity.AssetId.ToString() } });
-
-    var asset = response.Assets.FirstOrDefault();
-    if (asset is null)
-        throw new InvalidOperationException("Không tìm thấy tài sản trong danh mục.");
-
-    entity.AssetCode = asset.Code;
-    entity.AssetName = asset.Name;
-}
-```
+`AfterMapperAsync` runs once the DTO is mapped, **nhưng CẤM gọi gRPC trực tiếp để gán tay `*Code`/`*Name` snapshot**. Với entity dùng `[SnapshotReference]`, khai báo policy và gọi `AggregateSnapshotService` theo `[skill:cogain-baseservice-hooks]` và `[skill:cogain-child-sync]`.
 
 ## Extending the paged query
 
@@ -107,17 +89,11 @@ Always call `base` first in a hook that has a meaningful base implementation.
 
 ## Overriding a public method
 
-Permitted for `Create` / `Update` / `Delete` when you need to wrap the base call — but the base
-must still run.
+Permitted for `Create` / `Update` / `Delete` only when wrapping via `BaseService` / `WorkItemLifecycleService` compensation helpers without breaking fail-fast snapshot rules. **KHÔNG bọc `base.Create(dto)` trong outer transaction khi bên trong còn chạy snapshot** — dùng `ExecuteCreateWriteAsync` theo `[skill:cogain-baseservice-hooks]`:
 
 ```csharp
-// ✅ GOOD — wraps, does not replace
-public override Task<Result<AssetUnitDto>> Create(AssetUnitUpsertDto dto)
-    => _workItemLifecycleService.CreateWithWorkItemAsync(
-        WorkItemCategoryCode,
-        async () => await base.Create(dto),
-        (result, categoryInfo, createdById) => BuildCreateWorkItemRequest(result, categoryInfo, createdById),
-        useTransaction: true);
+// ✅ GOOD — xem chi tiết chuẩn mới nhất tại [skill:cogain-baseservice-hooks]
+// Sử dụng ExecuteCreateWriteAsync / WorkItemLifecycleService theo mẫu trong cogain-baseservice-hooks.
 
 // ❌ BAD — reimplements the pipeline, loses audit fields, code generation and hooks
 public override async Task<Result<AssetUnitDto>> Create(AssetUnitUpsertDto dto)

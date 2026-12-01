@@ -5,7 +5,7 @@ description: "When comparing multiple design options, introducing new abstractio
 
 # SOLUTION-COMPLEXITY.MD - Chọn Giải Pháp & Ngân Sách Độ Phức Tạp
 
-> Tách từ `AI_RULES.md` mục 3.1. `AI_RULES.md` vẫn là nguồn sự thật cao nhất.
+> Tách từ `AI_RULES.md` mục 5. `AI_RULES.md` vẫn là nguồn sự thật cao nhất.
 
 **Understand deeply, reuse aggressively, change minimally, and add complexity only when current requirements justify it.**
 

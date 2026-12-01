@@ -30,7 +30,7 @@ Không đề xuất outbox, circuit breaker, saga hay queue cho flow chưa có n
    - Ocelot gateway.
    - ASP.NET Core APIs theo từng service.
    - gRPC nội bộ.
-   - MassTransit (RabbitMQ/Kafka).
+   - MassTransit (Kafka) / IEventBus.
    - Hangfire/background workers.
    - Redis cache/backplane.
    - PostgreSQL + EF Core migrations.

@@ -148,6 +148,7 @@ Quarantined skills are tracked in `.agent/knowledge/skill-governance.json` (with
 - `.claude/skills -> ../.agent/skills`
 - `.claude/agents/{verifier,test-author}.md` (subagents with runtime tool restrictions)
 - `.omp/agents/*.md` (generated from `.agent/harness/omp/agents/` headers and `.agent/agents/` bodies via `.agent/scripts/install-harness-wiring.sh`)
+- `.agent/harness/ui-ux/` (`ui-ux` MCP server + `cogain-ui` CLI + `engine.mjs` shared by `agy`, `claude`, and `omp` post-edit TSX static diagnostics)
 
 New harness profiles take effect only in a new session; live profiles in an active session are not dynamically modified.
 

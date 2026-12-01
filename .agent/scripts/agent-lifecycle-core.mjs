@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { evaluateBoundaryChecks } from "./agent-boundary-guard.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -114,7 +114,7 @@ export function findRepoRoot(start) {
   if (!start || typeof start !== "string") return null;
   try {
     for (let dir = resolve(start); ; dir = dirname(dir)) {
-      if (existsSync(join(dir, GUARD_REL))) return dir;
+      if (existsSync(join(dir, GUARD_REL)) || existsSync(join(dir, ".agent", "contracts", "agent-registry.json"))) return dir;
       if (dirname(dir) === dir) return null;
     }
   } catch {
@@ -320,12 +320,113 @@ function toWriteChecks(paths, newContent = null) {
     }));
 }
 
+const UX_ENGINE_PATH = join(HERE, "..", "harness", "ui-ux", "engine.mjs");
+let cachedUxEngine = null;
+
+async function getUxEngine() {
+  if (cachedUxEngine) return cachedUxEngine;
+  if (!existsSync(UX_ENGINE_PATH)) return null;
+  try {
+    cachedUxEngine = await import(pathToFileURL(UX_ENGINE_PATH).href);
+    return cachedUxEngine;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Tạo map `{ [absPath]: Set<lineNumber> }` cho các check sửa cục bộ (`_incremental: true`)
+ * để hook UX chỉ báo trên các dòng vừa thay đổi/thêm mới, không báo lại code cũ.
+ */
+export function buildChangedLinesMapFromChecks(root, checks = []) {
+  const map = {};
+  for (const ch of checks) {
+    const filePath = ch?.tool_input?.file_path;
+    if (!filePath || !/\.(?:tsx|jsx)$/i.test(filePath)) continue;
+    const abs = isAbsolute(filePath) ? resolve(filePath) : root ? resolve(root, filePath) : resolve(filePath);
+    if (!ch._incremental) {
+      // Full-file write/create: toàn bộ dòng đều mới -> xóa giới hạn dòng nếu có
+      delete map[abs];
+      map[abs] = null;
+      continue;
+    }
+    if (map[abs] === null) continue;
+    if (!map[abs]) map[abs] = new Set();
+    const snippet = ch.tool_input?.new_content;
+    if (!snippet || !existsSync(abs)) continue;
+    try {
+      const diskLines = readFileSync(abs, "utf8").split(/\r?\n/);
+      const targets = new Set(
+        String(snippet)
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+      );
+      if (targets.size === 0) continue;
+      for (let i = 0; i < diskLines.length; i++) {
+        if (targets.has(diskLines[i].trim())) {
+          map[abs].add(i + 1);
+        }
+      }
+    } catch {
+      /* ignore unreadable file */
+    }
+  }
+  for (const k of Object.keys(map)) {
+    if (map[k] === null) delete map[k];
+  }
+  return map;
+}
+
+/**
+ * Chẩn đoán tĩnh TSX nhẹ trong tiến trình (chỉ đọc, tối đa 5 finding, không chạy lint/build).
+ */
+export async function runPostEditTsxUxCheck(root, filePaths = [], optsOrChangedLines = {}) {
+  try {
+    const tsxFiles = (Array.isArray(filePaths) ? filePaths : [filePaths]).filter(
+      (p) => typeof p === "string" && /\.(?:tsx|jsx)$/i.test(p)
+    );
+    if (tsxFiles.length === 0) return { ok: true, status: "not_applicable", findings: [], summaryText: "" };
+    const engine = await getUxEngine();
+    if (!engine?.auditTsxUx) return { ok: false, status: "degraded", findings: [], summaryText: "" };
+    const isOpts = optsOrChangedLines && ("changedLinesByFile" in optsOrChangedLines || "confirmedOnly" in optsOrChangedLines);
+    const changedLinesByFile = isOpts ? optsOrChangedLines.changedLinesByFile || {} : optsOrChangedLines || {};
+    const confirmedOnly = isOpts ? Boolean(optsOrChangedLines.confirmedOnly) : false;
+
+    const res = engine.auditTsxUx({
+      paths: tsxFiles,
+      root,
+      changedLinesByFile,
+      confirmedOnly,
+      maxFindings: 5,
+    });
+    const capped = (res.findings || []).slice(0, 5);
+    const summaryText =
+      capped.length > 0 && engine.formatFindingsCompact
+        ? engine.formatFindingsCompact({ ...res, findings: capped }, 5)
+        : "";
+    return {
+      ok: true,
+      status: res.status,
+      parser_mode: res.parser_mode,
+      findings: capped,
+      hasConfirmedBroken: capped.some((f) => f.severity === "broken" && f.confidence === "confirmed"),
+      summaryText,
+    };
+  } catch {
+    return { ok: false, status: "degraded", findings: [], summaryText: "" };
+  }
+}
+
 function resolveChecksBaseCwd(checks, baseCwd) {
   if (!baseCwd) return checks;
   return checks.map((check) => {
     const p = check.tool_input?.file_path;
     if (!p || isAbsolute(p)) return check;
-    const cleaned = p.startsWith("file://") ? p.slice(7) : p;
+    let cleaned = p.startsWith("file://") ? p.slice(7) : p;
+    if (/^(?:home|Users|srv)\//.test(cleaned) && existsSync(`/${cleaned.replace(/^\/+/, "")}`)) {
+      cleaned = `/${cleaned.replace(/^\/+/, "")}`;
+    }
     const abs = isAbsolute(cleaned) ? resolve(cleaned) : resolve(baseCwd, cleaned);
     return { ...check, tool_input: { ...check.tool_input, file_path: abs } };
   });
@@ -364,7 +465,7 @@ export function normalizeToolChecks(toolName, input, baseCwd = null) {
       str(args.input) ??
       str(args.raw_input) ??
       Object.values(args).filter((v) => typeof v === "string").join("\n");
-    const split = splitApplyPatchIntoFileChecks(patchCandidate);
+    const split = splitApplyPatchIntoFileChecks(patchCandidate).map((c) => ({ ...c, _incremental: true }));
     if (split.length > 0) {
       const covered = new Set(split.map((c) => c.tool_input.file_path));
       const extraPaths = argPaths(args).filter((p) => !covered.has(p));
@@ -382,7 +483,13 @@ export function normalizeToolChecks(toolName, input, baseCwd = null) {
   }
 
   if (FILE_TOOLS.has(name) || MCP_FS_WRITE_RE.test(name)) {
-    const checks = toWriteChecks(argPaths(args), extractWrittenContent(args));
+    const isIncremental =
+      Boolean(args.old_string || args.Target || args.oldText || Array.isArray(args.edits) || Array.isArray(args.ReplacementChunks)) ||
+      /edit|replace/i.test(name);
+    const checks = toWriteChecks(argPaths(args), extractWrittenContent(args)).map((c) => ({
+      ...c,
+      ...(isIncremental ? { _incremental: true } : {}),
+    }));
     return resolveChecksBaseCwd(checks, baseCwd);
   }
 
@@ -442,9 +549,13 @@ function normalizeContinuationState(raw) {
     completedTodoCount:
       Number.isInteger(obj.completedTodoCount) && obj.completedTodoCount >= 0 ? obj.completedTodoCount : 0,
     todoSample: Array.isArray(obj.todoSample) ? obj.todoSample.filter((x) => typeof x === "string").slice(0, 5) : [],
-    completedSlices: Array.isArray(obj.completedSlices)
-      ? obj.completedSlices.filter((x) => typeof x === "string").slice(-40)
+    dispatchedSliceRefs: Array.isArray(obj.dispatchedSliceRefs)
+      ? obj.dispatchedSliceRefs.filter((x) => typeof x === "string").slice(-200)
       : [],
+    completedSlices: Array.isArray(obj.completedSlices)
+      ? obj.completedSlices.filter((x) => typeof x === "string").slice(-200)
+      : [],
+    inFlightReviewReminded: Boolean(obj.inFlightReviewReminded),
     autoContinueCount:
       Number.isInteger(obj.autoContinueCount) && obj.autoContinueCount >= 0 ? obj.autoContinueCount : 0,
     noProgressStreak: Number.isInteger(obj.noProgressStreak) && obj.noProgressStreak >= 0 ? obj.noProgressStreak : 0,
@@ -568,6 +679,14 @@ export function recordSessionDispatch(root, sessionId, dispatchInfo) {
           };
     state.dispatches.push(entry);
     state.dispatches = state.dispatches.slice(-20);
+    if (entry.contractRef) {
+      const normRef = entry.contractRef.replace(/\\/g, "/");
+      if (!state.continuation.dispatchedSliceRefs.includes(normRef)) {
+        state.continuation.dispatchedSliceRefs.push(normRef);
+        state.continuation.dispatchedSliceRefs = state.continuation.dispatchedSliceRefs.slice(-200);
+      }
+      state.continuation.inFlightReviewReminded = false;
+    }
     saveSessionState(root, sessionId, state, now);
   } catch {
     /* fail-open */
@@ -725,6 +844,7 @@ export function recordSessionSliceCompleted(root, sessionId, sliceRef, opts = {}
     if (!state.continuation.completedSlices.includes(norm)) {
       state.continuation.completedSlices.push(norm);
     }
+    state.continuation.inFlightReviewReminded = false;
     saveSessionState(root, sessionId, state, now, opts);
   } catch {
     /* fail-open */
@@ -859,9 +979,13 @@ export function evaluateMainStopGate(root, sessionId, context = {}, opts = {}) {
 
     if (!armed) return { decision: "allow" };
 
+    if (context.fullyIdle === false) {
+      return { decision: "allow" };
+    }
+
     const dispatchedRefs = Array.isArray(context.dispatchedRefs)
       ? context.dispatchedRefs
-      : state.dispatches.map((d) => d.contractRef).filter(Boolean);
+      : [...new Set([...(cont.dispatchedSliceRefs || []), ...state.dispatches.map((d) => d.contractRef).filter(Boolean)])];
     const completedRefs = Array.isArray(context.completedRefs) ? context.completedRefs : cont.completedSlices;
     const planStatus = planDir
       ? inspectPlanDirRemaining(root, planDir, { completedRefs, dispatchedRefs })
@@ -869,6 +993,14 @@ export function evaluateMainStopGate(root, sessionId, context = {}, opts = {}) {
 
     const remainingSlices = planStatus.remainingSlices;
     if (openTodoCount <= 0 && remainingSlices.length === 0) {
+      if (context.fullyIdle === true && planStatus.inFlightSlices.length > 0 && !cont.inFlightReviewReminded) {
+        cont.inFlightReviewReminded = true;
+        saveSessionState(root, sessionId, state, now, opts);
+        return {
+          decision: "block",
+          reason: `[autonomous-continuation] Các TASK đã giao (${planStatus.inFlightSlices.slice(0, 4).join(", ")}) đã chạy nền xong nhưng chưa được đánh dấu [x] hoặc đóng trong 00-OVERVIEW.md. Hãy nghiệm thu kết quả, cập nhật 00-OVERVIEW.md và chuyển sang bước kế tiếp.`,
+        };
+      }
       cont.armed = false;
       saveSessionState(root, sessionId, state, now, opts);
       return { decision: "allow" };
@@ -1226,7 +1358,7 @@ export function recordLspOutcome(root, lang = "general", outcome = {}, opts = {}
           appendFileSync(
             frictionFile,
             `${JSON.stringify({
-              ts: new Date(now).toISOString(),
+              at: new Date(now).toISOString(),
               kind: "lsp-circuit-open",
               target: targetLang,
               evidence: errorText.slice(0, 160),

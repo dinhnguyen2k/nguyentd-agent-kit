@@ -7,15 +7,31 @@ Microsoft .NET & C# Docs Sync Script (v2.0)
 - Offline fallback (giữ file cũ nếu fetch fail)
 """
 
+import argparse
 import os
 import re
+import subprocess
+import sys
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
+sys.dont_write_bytecode = True
+
 FEED_URL = "https://devblogs.microsoft.com/dotnet/feed/"
-OUTPUT_FILE = os.path.join(os.path.dirname(__file__), "../references/csharp-whats-new.md")
 TIMEOUT = 10  # seconds
+
+def resolve_proposal_path(filename):
+    root = os.getcwd()
+    try:
+        top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL, text=True, timeout=3).strip()
+        if top:
+            root = top
+    except Exception:
+        pass
+    return os.path.join(root, ".agent", "scratch", "csharp-standards-proposals", filename)
+
+OUTPUT_FILE = resolve_proposal_path("csharp-whats-new.md")
 
 # Keywords to filter relevant articles
 RELEVANT_KEYWORDS = [
@@ -98,11 +114,11 @@ def generate_markdown(items):
     print(f"[OK] Generated: {OUTPUT_FILE}")
 
 def main():
-    # Offline fallback: nếu fetch fail, giữ file cũ
+    argparse.ArgumentParser(description="Fetch .NET & C# RSS proposals to .agent/scratch/csharp-standards-proposals/.").parse_args()
     xml_data = fetch_rss_feed(FEED_URL)
-    if xml_data is None and os.path.exists(OUTPUT_FILE):
-        print("[WARN] Offline fallback — keeping existing reference file.")
-        return
+    if xml_data is None:
+        print("[ERROR] Offline or fetch failed — proposal not updated.", file=sys.stderr)
+        sys.exit(1)
     items = parse_feed(xml_data)
     generate_markdown(items)
 

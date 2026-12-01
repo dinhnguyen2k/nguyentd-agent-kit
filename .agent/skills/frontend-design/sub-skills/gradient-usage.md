@@ -9,7 +9,7 @@ Harmonious gradients:
 └── VARY from project to project radically
 ```
 
-For complete effects guide: [visual-effects.md](visual-effects.md)
+See [SKILL.md](../SKILL.md) and [decision-trees.md](../decision-trees.md) for visual tokens.
 
 ---
 

@@ -20,14 +20,35 @@
   ],
   "protected_config_paths": [
     ".agent/contracts/agent-registry.json",
+    ".agent/contracts/task-manifest.schema.json",
+    ".agent/evals/guard-fixtures.json",
     ".agent/scripts/agent-boundary-guard.mjs",
+    ".agent/scripts/agent-lifecycle-core.mjs",
+    ".agent/scripts/dispatch-contract.mjs",
+    ".agent/scripts/task-contract.mjs",
+    ".agent/scripts/install-harness-wiring.sh",
     ".agent/scripts/agent-role.sh",
     ".agent/harness/agy/hooks.json",
     ".agent/harness/agy/boundary-guard.mjs",
     ".agent/harness/agy/lifecycle-hook.mjs",
+    ".agent/harness/agy/hook-evaluator.mjs",
+    ".agent/harness/claude/settings.json",
+    ".agent/harness/claude/hook-entry.mjs",
+    ".agent/harness/codex/config.toml",
+    ".agent/harness/codex/hooks.json",
+    ".agent/harness/codex/hook-entry.mjs",
+    ".agent/harness/omp/hooks/pre/boundary-guard.ts",
+    ".agent/harness/omp/hooks/pre/dispatch-contract.ts",
+    ".agent/harness/omp/hooks/pre/worker-checkpoint.ts",
+    ".agent/harness/omp/hooks/pre/workflow-context.ts",
+    ".agent/harness/lsp/daemon.mjs",
+    ".agent/harness/lsp/lsp-cli.mjs",
+    ".agent/harness/lsp/cogain-hook.c",
+    ".agent/scratch/.runtime/agent-role",
     ".agents/hooks.json",
     ".claude/settings.json",
     ".claude/settings.local.json",
+    "AGENTS.md",
     "AI_RULES.md",
     "OPINION.md"
   ],
@@ -57,8 +78,9 @@
         "enforcement": "hook in-process (cứng R1-R10): tool_call gọi trực tiếp evaluateBoundaryChecks (kể cả nội dung + của apply_patch); role subagent lấy từ ctx.agent.name"
       },
       "codex": {
-        "enforcement": "CLI mode + prose",
-        "note": "chưa có PreToolUse hook"
+        "wiring": ".agent/harness/codex/ (config.toml, hooks.json, hook-entry.mjs)",
+        "enforcement": "hook (PreToolUse qua .codex/hooks.json) + CLI mode",
+        "note": "chưa có PostToolUse hook tự động; hậu kiểm UI dùng cogain-ui"
       },
       "antigravity": {
         "wiring": ".agent/harness/agy/ (hooks.json, boundary-guard.mjs, agents/)",
@@ -409,6 +431,19 @@
             "pattern": "<select(?:\\s|>)",
             "message": "Cấm dùng thẻ <select> HTML thô. Hãy dùng 'Select', 'CustomSelect' hoặc 'LazyCombobox' từ '@shared' để đồng bộ giao diện và portal.",
             "source_feedback": "ui-review-taxonomy.md: cấm tự dựng <select> thô lệch hệ thống"
+          },
+          {
+            "id": "no-lucide-namespace-import",
+            "path_globs": [
+              "frontend/**/*.ts",
+              "frontend/**/*.tsx"
+            ],
+            "exclude_globs": [
+              "frontend/shared/vite-dev-lucide.ts"
+            ],
+            "pattern": "import\\s+\\*\\s+as\\s+\\w+\\s+from\\s+['\"]lucide-react['\"]",
+            "message": "Cấm `import * as ... from 'lucide-react'` vì phá tree-shaking Vite; chỉ import đích danh icon cần dùng.",
+            "source_feedback": "ui-review-taxonomy.md §4 & frontend/shared/vite-dev-lucide.ts exemption"
           }
         ]
       }
@@ -439,7 +474,8 @@
         "Read",
         "Grep",
         "Glob",
-        "Bash"
+        "Bash",
+        "MCP:ui-ux"
       ],
       "skills": [
         "orchestrate"
@@ -508,7 +544,8 @@
         "Glob",
         "Bash",
         "Edit",
-        "Write"
+        "Write",
+        "MCP:ui-ux"
       ],
       "skills": [
         "frontend-development"
@@ -618,7 +655,8 @@
         "WebSearch",
         "WebFetch",
         "MCP:lsp",
-        "MCP:context7"
+        "MCP:context7",
+        "MCP:ui-ux"
       ],
       "skills": [
         "research"
@@ -646,7 +684,8 @@
         "Read",
         "Grep",
         "Glob",
-        "Bash"
+        "Bash",
+        "MCP:ui-ux"
       ],
       "skills": [
         "code-reviewer",

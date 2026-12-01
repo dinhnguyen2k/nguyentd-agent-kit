@@ -3,83 +3,30 @@ name: api-patterns
 description: Guides API shape, compatibility, versioning, errors, pagination, and contract trade-offs. Use when designing or changing an API contract; not for routine endpoint implementation that preserves an existing contract.
 metadata:
   category: architecture
-  version: 4.1.0-fractal
-  layer: master-skill
+  version: 5.0.0
 ---
 
-# API Patterns
+# API Patterns & Contract Inspection
 
-> API design principles and decision-making for 2025.
-> **Learn to THINK, not copy fixed patterns.**
+Cogain defaults to REST (`Result<T>` / `PagedResult<T>`, `api/v{version:apiVersion}/[controller]`) plus gRPC (`.proto`) via `OcelotApiGw`.
 
-## 🎯 Selective Reading Rule
+## 1. Reusable Contract & Probe CLIs (`cogain-fast` + `scripts/`)
+```bash
+# Kiểm tra BE <-> FE enum parity ([Description], lệch số nguyên, enum trùng ở app FE)
+bash .agent/scripts/cogain-fast.sh check-parity enums --json
 
-**Read ONLY files relevant to the request!** Check the content map, find what you need.
+# Kiểm tra thay đổi .proto là backward-compatible hay breaking so với develop
+bash .agent/scripts/cogain-fast.sh check-parity proto --base origin/develop --json
 
----
+# Gọi thử endpoint GET loopback dev (chỉ đọc, no-redirect, kiểm AutoFilter params, redact secret)
+node .agent/skills/api-patterns/scripts/cogain-api.mjs get --url http://localhost:5000/api/... --check-autofilter --json
+```
 
-## 📑 Content Map
+## 2. Design Decision Checklist
+- Identify consumers first (UI app, sibling microservice via gRPC, or external integration).
+- Keep response envelopes consistent (`Result<T>` / `PagedResult<T>`, HTTP 400 for business validation); never invent endpoints or expose raw internal exceptions.
+- Check backward compatibility before removing/renaming fields or changing field numbers (`.proto`), and update `RequiredServiceVersions` / `REQUIRED_BACKEND_VERSIONS` when bumping service floor.
+- Related: `[skill:backend-development]`, `[skill:postgresql]`, `[skill:security]`.
 
-| File                  | Description                                 | When to Read                   |
-| --------------------- | ------------------------------------------- | ------------------------------ |
-| `api-style.md`        | REST, GraphQL, and RPC trade-offs           | Choosing API type              |
-| `rest.md`             | Resource naming, HTTP methods, status codes | Designing REST API             |
-| `response.md`         | Envelope pattern, error format, pagination  | Response structure             |
-| `graphql.md`          | Schema design, when to use, security        | Considering GraphQL            |
-| `trpc.md`             | TypeScript RPC contrast reference           | Explicit non-Cogain evaluation |
-| `versioning.md`       | URI/Header/Query versioning                 | API evolution planning         |
-| `auth.md`             | JWT, OAuth, Passkey, API Keys               | Auth pattern selection         |
-| `rate-limiting.md`    | Token bucket, sliding window                | API protection                 |
-| `documentation.md`    | OpenAPI/Swagger best practices              | Documentation                  |
-| `security-testing.md` | OWASP API Top 10, auth/authz testing        | Security audits                |
-
----
-
-## 🔗 Related Skills
-
-| Need               | Skill                           |
-| ------------------ | ------------------------------- |
-| API implementation | `@[skills/backend-development]` |
-| Data structure     | `@[skills/postgresql]`     |
-| Security details   | `@[skills/security-hardening]`  |
-
----
-
-## ✅ Decision Checklist
-
-Before designing an API:
-
-- [ ] **Asked user about API consumers?**
-- [ ] **Chosen API style for THIS context?** Cogain defaults to REST plus gRPC unless an ADR says otherwise.
-- [ ] **Defined consistent response format?**
-- [ ] **Planned versioning strategy?**
-- [ ] **Considered authentication needs?**
-- [ ] **Planned rate limiting?**
-- [ ] **Documentation approach defined?**
-
----
-
-## ❌ Anti-Patterns
-
-**DON'T:**
-
-- Change API style without a consumer-driven reason
-- Use verbs in REST endpoints (/getUsers)
-- Return inconsistent response formats
-- Expose internal errors to clients
-- Skip rate limiting
-
-**DO:**
-
-- Choose API style based on context
-- Ask about client requirements
-- Document thoroughly
-- Use appropriate status codes
-
----
-
-## Script
-
-| Script                     | Purpose                 | Command                                          |
-| -------------------------- | ----------------------- | ------------------------------------------------ |
-| `scripts/api_validator.py` | API endpoint validation | `python scripts/api_validator.py <project_path>` |
+## 3. Modules (Load On Demand)
+[api-style](api-style.md) | [rest](rest.md) | [response](response.md) | [versioning](versioning.md) | [auth](auth.md) | [rate-limiting](rate-limiting.md) | [documentation](documentation.md) | [security-testing](security-testing.md)

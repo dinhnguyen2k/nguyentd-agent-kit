@@ -14,7 +14,7 @@ import {
 } from '../scripts/task-contract.mjs';
 
 const cli = fileURLToPath(new URL('../scripts/task-contract.mjs', import.meta.url));
-const hook = new URL('../harness/omp/hooks/post/lead-gate.ts', import.meta.url).href;
+const hook = new URL('../harness/omp/hooks/pre/workflow-context.ts', import.meta.url).href;
 const manifestSchema = fileURLToPath(new URL('../contracts/task-manifest.schema.json', import.meta.url));
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
@@ -85,7 +85,7 @@ async function fixture(t, { legacy = false, baseline = false, taskId = 'fixture-
     const now = new Map(current.entries.map(entry => [entry.path, entry]));
     const mutations = [...new Set([...old.keys(), ...now.keys()])]
       .filter(path => JSON.stringify(old.get(path)) !== JSON.stringify(now.get(path))).sort();
-    const value = { completion_version: 1, owner: 'tech-lead', model_degraded: false,
+    const value = { completion_version: 1, owner: 'orchestrator', model_degraded: false,
       task_id: taskId, repo_id: dispatch[0].repo_id, worktree_id: dispatch[0].worktree_id,
       dispatch_subjects: dispatch, completed_subjects: ordered(refs.map(ref => taskSubject(root, ref))),
       source_union: current.identity, allowed_paths: allowed, dispatch_snapshots: snapshots,
@@ -416,7 +416,7 @@ const supersessionNames = [
 const oldVersions = [2, 2, 4, 3, 4, 3, 6];
 const newVersions = [2, 2, 4, 3, 6, 3, 7];
 
-async function supersessionFixture(t, { hashOnly = false, expansion = true } = {}) {
+async function supersessionFixture(t, { hashOnly = false, expansion = true, uniformLifecycle = false } = {}) {
   const f = await fixture(t, { hashOnly: true, taskId: 'ot-cost-shaped' });
   rmSync(f.statePath);
   f.refs = supersessionNames.map((_, index) => `.agent/planning/ot-cost-shaped/TASK-${index + 1}.md`);
@@ -431,7 +431,7 @@ async function supersessionFixture(t, { hashOnly = false, expansion = true } = {
   });
   const subjects = [];
   for (let index = 0; index < f.refs.length; index++) {
-    f.lifecycle.next_action = `Historical dispatch ${index}`;
+    f.lifecycle.next_action = uniformLifecycle ? 'Historical dispatch 6' : `Historical dispatch ${index}`;
     put(f.root, f.lifecycleRef, block('task-lifecycle', f.lifecycle));
     subjects.push(taskSubject(f.root, f.refs[index]));
     if (!hashOnly) await captureTaskDispatch(f.root, [f.refs[index]]);
@@ -475,7 +475,7 @@ async function supersessionFixture(t, { hashOnly = false, expansion = true } = {
     }
     const { source_authorization: _ignored, ...otherOverrides } = overrides;
     const value = {
-      approval_version: 1, owner: 'tech-lead', model_degraded: false,
+      approval_version: 1, owner: 'orchestrator', model_degraded: false,
       independent_review: true, inspection, reason: 'Approved full-set lifecycle and scope transition',
       source_authorization,
       ...otherOverrides,
@@ -562,7 +562,7 @@ test('lifecycle-only supersession leaves every canonical version/hash intact', a
 });
 
 test('rejects identity supersession when proposed subjects are identical to current obligations without transition', async t => {
-  const f = await supersessionFixture(t, { expansion: false });
+  const f = await supersessionFixture(t, { expansion: false, uniformLifecycle: true });
   put(f.root, f.lifecycleRef, block('task-lifecycle', {
     ...f.lifecycle,
     next_action: 'Historical dispatch 6',
@@ -828,7 +828,7 @@ for (const kind of ['proof', 'predecessor', 'approval', 'baseline', 'proof-symli
     }
     if (kind === 'fork' || kind === 'unlinked') {
       const ref = '.agent/reports/merge-gate/checkpoints/fork.md';
-      put(f.root, ref, block('gate-supersession', approval.value));
+      put(f.root, ref, `Forked checkpoint\n${block('gate-supersession', approval.value)}`);
       const bytes = readFileSync(join(f.root, ref));
       const value = { ...proof.value, approval: { ...proof.value.approval, ref, sha256: digest(bytes) },
         previous_sha256: kind === 'fork' ? null : '0'.repeat(64) };
@@ -839,8 +839,16 @@ for (const kind of ['proof', 'predecessor', 'approval', 'baseline', 'proof-symli
       state.slices[f.dispatch[0].slice_id].identity = f.dispatch[0];
       writeFileSync(f.statePath, JSON.stringify(state));
     }
+    const tamperedState = kind === 'baseline' ? readFileSync(f.statePath, 'utf8') : null;
+    const tamperedProof = kind === 'baseline' ? evidenceBytes(f) : null;
     assert.throws(() => verifyTaskSupersession(f.root, f.refs));
-    await rejectSupersession(f, approval);
+    if (kind === 'baseline') {
+      await assert.rejects(() => publishTaskSupersession(f.root, f.refs, approval.ref));
+      assert.equal(readFileSync(f.statePath, 'utf8'), tamperedState);
+      assert.deepEqual(evidenceBytes(f), tamperedProof);
+    } else {
+      await rejectSupersession(f, approval);
+    }
   });
 }
 
@@ -926,7 +934,7 @@ test('refreeze after supersession transition links to prior freeze and rejects r
   const inspection = inspectTaskSupersession(f.root, f.refs);
   const approvalRef = '.agent/reports/merge-gate/checkpoints/transition-approval.md';
   const approvalValue = {
-    approval_version: 1, owner: 'tech-lead', model_degraded: false, independent_review: true,
+    approval_version: 1, owner: 'orchestrator', model_degraded: false, independent_review: true,
     inspection, reason: 'Approved lifecycle transition',
     source_authorization: {
       kind: 'user-approved-current-source-review',
@@ -992,7 +1000,7 @@ test('supersession resets existing certification, retains freeze history and enf
   const inspection = inspectTaskSupersession(f.root, f.refs);
   const approvalRef = '.agent/reports/merge-gate/checkpoints/reset.md';
   put(f.root, approvalRef, block('gate-supersession', {
-    approval_version: 1, owner: 'tech-lead', model_degraded: false, independent_review: true,
+    approval_version: 1, owner: 'orchestrator', model_degraded: false, independent_review: true,
     inspection, reason: 'Explicitly approved certification invalidation',
     source_authorization: {
       kind: 'user-approved-current-source-review',

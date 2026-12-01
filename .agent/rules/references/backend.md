@@ -1,0 +1,52 @@
+# Backend Domain Reference (Cogain)
+
+Chi tiết đầy đủ cho router [.agent/rules/backend.md](../backend.md). `AI_RULES.md` vẫn là source of truth cao nhất.
+
+## §1. Kiến Trúc Bắt Buộc
+
+1. **4 lớp**: `API -> Services -> Repositories -> Data`. Shared logic tại `backend/src/BuildingBlocks/*` (`Contracts`, `Infrastructure`, `Shared`). Gateway cấu hình qua `OcelotApiGw`.
+2. **BaseService Hooks**: Cấm override phương thức gốc của `BaseService`. Tùy biến qua hooks (`BeforeCreateAsync`, `AfterMapperAsync`, `BeforeUpdateAsync`...).
+3. **Excel Import/Export**: Xem [.agent/rules/backend-excel-import.md](../backend-excel-import.md).
+4. **Snapshot liên service (§1.6)**: Chức năng mới tham chiếu dữ liệu liên service bắt buộc dùng `[SnapshotReference]` + `AggregateShape` + `AggregateSnapshotService` (`docs/adr/0003-aggregate-write-pipeline.md`). Cấm fetch hoặc gán code/name thủ công trong luồng ghi.
+5. **AutoMapper Expression**: Trong `*MappingProfile*.cs`, `opt.MapFrom(...)` nhận `Expression<Func<...>>` - cấm dùng `is ... or/and` (`CS8122`, bị chặn bởi `R10`).
+
+## §2. API Contract & gRPC
+
+1. **Wrapper chuẩn**: `Result<T>`, `Result`, `PagedResult<T>`. Lỗi nghiệp vụ trả `400 BadRequest` (`Result.Failure(msg)`); cấm trả `401`, `403`, `409` tùy tiện gây lỗi interceptor Frontend.
+2. **gRPC qua core**: Bắt buộc dùng `GrpcLookupFetchHelpers.FetchResultAsync` (`backend/src/BuildingBlocks/Infrastructure/Services/Import/GrpcLookupFetchHelpers.cs`) cho unary RPC có `Success`/`Message`; response implement `IGrpcStatusResponse` (`backend/src/BuildingBlocks/Contracts/Protos/GrpcStatusResponse.cs`, không sửa `.proto` sinh tự động). Không lặp `try/catch` hay wrapper kiểm tra null/`Success` ở service; lỗi nghiệp vụ trả `Result.Failure(msg)` (không tự chọn `5xx`, không nuốt lỗi).
+3. **Không bọc luồng ghi bằng `catch (Exception)`**: Cấm `catch (Exception)` quanh `base.Create`/`base.Update`/`SaveChangesAsync`/`CreateWithWorkItemAsync` vì `GlobalExceptionHandlerMiddleware` và `PostgresErrorFormatter` xử lý log + mã tham chiếu chuẩn.
+
+## §3. Auth & Guard Parity
+
+1. **Permission Model**: `Resource.Action` (resolve qua `PermissionPolicyProvider`, `PermissionAuthorizationHandler`). Employee-scoped flow yêu cầu header `X-Employee-Id` GUID hợp lệ. Cấm hardcode secrets hoặc bypass auth/authz.
+2. **Edit-guard parity**: Mọi đường ghi thay thế CRUD chuẩn (bulk update, endpoint từng tab, background job) phải chạy đủ guard nghiệp vụ (`ValidateCanEditAsync`, `ApprovedDate`, trạng thái WorkItem). Ngoại lệ có chủ đích là luồng import Excel: xem [backend-excel-import.md §11.1](../backend-excel-import.md).
+
+## §4. Data, EF Core, LINQ & Migration
+
+1. **Soft-delete**: Dùng `DeletedDate`; khi kết hợp Unique index phải có `.HasFilter("\"deleted_date\" IS NULL")`.
+2. **Query & gRPC & LINQ Optimization**:
+   - Read-only lượng lớn dùng `.AsNoTracking()`. Truyền `CancellationToken` xuyên suốt. Tránh N+1 bằng projection/include có chủ đích.
+   - `IN` tập lớn dùng `arrayIds.Contains(x.Id)` (`.ToArray()`) để dịch thành `ANY(...)` trên PostgreSQL.
+   - Chỉ gọi gRPC khi list request có phần tử; rỗng trả `Task.FromResult`.
+   - Lookup dùng `.ToHashSet()` thay cho `.Distinct().ToList()`. Distinct/lọc rỗng trên `Guid`/`int` trước `.ToString()`.
+3. **CẤM snapshot code/name cùng DB**: Entity cùng database chỉ lưu khóa ngoại ID và resolve qua navigation/projection/lookup khi đọc; không tự ý xóa cột cũ khi chưa có yêu cầu.
+4. **EF Core Migration & CI (§4.6)**: Cấm tự viết/sửa tay migration hoặc snapshot; chỉ dùng `./dev.sh add-migration|remove-migration`. **Cấm chạy hoặc nhắc user chạy `update-db` lên DB dev dùng chung** — GitLab CI áp tự động qua `migrate:<service>-api:dev` (`.gitlab/ci/migrate.yml`). Đổi schema xong: Main đóng băng ghi backend, chạy `add-migration` (1 lần/service, kiểm drift), commit riêng phạm vi + migration trên nhánh feature, MR vào `develop` qua `gitlab-mr.mjs`, merge và theo dõi pipeline `migrate:<service>-api:dev` xanh. Dừng báo ngay nếu drift ngoài phạm vi, conflict hoặc fail.
+5. **Default cột non-null mới**: Enum/bool/số có default nghiệp vụ khác `default(T)` phải khai báo `HasDefaultValue(...)` trước `add-migration`.
+
+## §5. ACID & Compensation Xuyên Service
+
+1. **Multi-step write trong cùng service**: Mọi `DbContext` đều bật `EnableRetryOnFailure`, bắt buộc mở transaction qua execution strategy:
+   - Có gRPC ghi WorkItem: `_workItemLifecycleService.ExecuteCompensatedTransactionAsync(scopeName, async scope => ...)` (trả `Result.Failure` tự rollback DB và compensate remote).
+   - Chỉ ghi DB: `_unitOfWork.ExecuteInTransactionAsync(async () => ...)` (tự join transaction lồng).
+   - **CẤM** gọi `_unitOfWork.BeginTransactionAsync`/`CommitTransactionAsync`/`RollbackTransactionAsync` hoặc `Database.BeginTransactionAsync` trực tiếp (`InvalidOperationException` với `NpgsqlRetryingExecutionStrategy`).
+   - Lambda có thể retry khi lỗi transient: gRPC không idempotent đặt ngoài lambda sau commit. Xóa hẳn code transaction cũ/try-catch rỗng.
+2. **Cross-service & Delete flow**: Chọn rõ Compensation (strong consistency), Outbox/Inbox (eventual), hoặc Saga (long-running). Import gRPC trước commit phải có hoàn tác khi local commit fail; `remote first -> local second` phải compensate; `local first -> remote second` phải ngăn/sửa orphaned remote state.
+
+## §6. Validation, Logging & Testing
+
+- Log Serilog có cấu trúc qua `ILogger`; cấm nuốt lỗi. Backend chốt validation nghiệp vụ. Worker backend không sửa `backend/tests/*` (`R2`) hay chạy `dotnet test`/`build` (`R1`/`R8`).
+
+## §7. Enum, Nhãn Động & Description Metadata
+
+1. Enum trong `Shared.Enums` bắt buộc underlying `int`, `Type.Name` (`EnumKey`) không trùng giữa các namespace, gắn `[Description("...")]` tiếng Việt có dấu cho **tất cả** member; nếu cần tiếng Anh/alias cũ cập nhật `en.json` và `aliases.json` trong `BuildingBlocks/Infrastructure/Localization/EnumLabels/`.
+2. Runtime lấy nhãn/options/parse qua `IEnumLabelProvider` (`EnumLabelSnapshot`: `labels.Label(...)`, `labels.Options<TEnum>()`, `labels.TryParse<TEnum>(...)`). `EStatus` Excel dùng `StatusImportParser.TryParse`/`Options`. Chỉ dùng `enumValue.GetDescription()` ở chỗ thuần tĩnh không DI. Cấm tự viết `switch/case` hay map chuỗi thủ công để dịch/parse enum.

@@ -16,7 +16,7 @@ File này quy định 6 cơ chế điều phối đặc thù của runtime Oh-My
    - Với task nhiều slice dùng `.agent/planning/<slug>/`, Main truyền đúng 2 dòng `contract_ref` và `contract_version` để hook `dispatch-contract.ts` tự chèn brief đầy đủ từ canonical TASK.
    - Các lượt vá lỗi biên dịch nội bộ (`BuildFix`) giữ nguyên phạm vi và tiêu chí nghiệm thu gốc được phép giao bằng block `json dispatch-contract` inline gọn, không cần tăng `contract_version` hay chạy supersession lặp lại.
 3. **Nghỉ hưu tác vụ dài (`Handle Retirement Cap`) & Chống đánh thức kép**:
-   - Tối đa **2 vòng gửi sửa tiếp** qua `write agent://<id>` trên cùng một handle (hook `workflow-context.ts` chặn từ vòng thứ 3). Quá 2 vòng chưa xong bắt buộc tóm tắt gọn tệp đã đổi + lỗi còn lại và gọi `task` tạo specialist mới có ngữ cảnh sạch.
+   - Tối đa **3 vòng gửi sửa tiếp** qua `write agent://<id>` trên cùng một handle (hook `workflow-context.ts` chặn từ vòng thứ 4). Quá 3 vòng chưa xong bắt buộc tóm tắt gọn tệp đã đổi + lỗi còn lại và gọi `task` tạo specialist mới có ngữ cảnh sạch.
    - Cấm gửi tin cảm ơn, ACK rỗng hoặc đánh thức agent idle; worker bàn giao qua kết quả thoát lượt (`async-result`), không gửi kèm `<irc>` trùng lặp.
 4. **Điều phối Teamwork 3 chặng, Chia nhỏ Slice & Nhân bản Verifier an toàn**:
    - *Chặng 1 (Chia Shard vừa cỡ + Hoàn tất mã & dọn API cũ trước)*: Mỗi specialist shard tối đa **2-3 aggregate đơn giản (hoặc 1 aggregate lớn) / ~8-12 tệp ghi** trên `allowed_paths` rời nhau (tách riêng `*DbContext.cs`/`Program.cs`/DI dùng chung sang 1 slice wiring nối tiếp). Hoàn tất toàn bộ TASK sửa mã lẫn TASK dọn API cũ **trước** khi mở chặng test tổng.

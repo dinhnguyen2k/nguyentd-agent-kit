@@ -142,7 +142,9 @@ function readCanonicalContract(repoRoot, contractPath, dispatch) {
     repoPath(root, path, false, { allowSharedRead: !isWritable });
   }
   for (const path of metadata.allowed_paths) {
-    if (!metadata.source_paths.some((input) => matches(path, input))) fail('SOURCE_SCOPE_INCOMPLETE', `allowed path is outside source scope: ${path}`);
+    if (!metadata.source_paths.some((input) => matches(path, input))) {
+      fail('SOURCE_SCOPE_INCOMPLETE', `allowed path is outside source scope: ${path} (nếu là file tạo mới, khai báo thư mục nguồn cha đã có file trong source_paths)`);
+    }
   }
   for (const path of [contractPath, metadata.lifecycle_ref]) {
     if (metadata.source_paths.some((input) => matches(path, input))) fail('SOURCE_SCOPE_INCOMPLETE', `contract/lifecycle must be hashed separately: ${path}`);
@@ -233,7 +235,11 @@ export function computeSourceSnapshot(repoRoot, sourcePaths, { sourceFiles } = {
   }
   const selected = [...paths].filter((path) => sourcePaths.some((input) => matches(path, input))).sort();
   if (selected.some((path) => evidenceRoots.some((rootPath) => path === rootPath || path.startsWith(`${rootPath}/`)))) fail('SOURCE_SCOPE_INCOMPLETE', 'source scope includes runtime/generated evidence');
-  for (const input of sourcePaths) if (!selected.some((path) => matches(path, input))) fail('SOURCE_SCOPE_INCOMPLETE', `source input has no tracked, deleted or existing files: ${input}`);
+  for (const input of sourcePaths) {
+    if (!selected.some((path) => matches(path, input))) {
+      fail('SOURCE_SCOPE_INCOMPLETE', `source input has no tracked, deleted or existing files: ${input} (source_paths phải chứa ít nhất 1 file tồn tại/tracked làm mốc baseline; khai báo thư mục cha thay vì path file chưa tồn tại)`);
+    }
+  }
   const entries = selected.map((path) => {
     const absolute = join(root, path);
     let stat;
@@ -488,7 +494,7 @@ function supersessionHistory(root, path, state) {
         value.approval.value.approval_version !== 1 ||
         !value.approval.ref.startsWith(completionPrefix) || hash(approvalBytes) !== value.approval.sha256 ||
         !equal(value.approval.value.inspection, value.inspection) ||
-        !CHECKPOINT_OWNERS.includes(value.approval.value.owner) || typeof value.approval.value.independent_review !== 'boolean' ||
+        !CHECKPOINT_OWNERS.includes(value.approval.value.owner) || value.approval.value.independent_review !== true ||
         value.approval.value.model_degraded !== false) fail('INVALID_TRANSITION', 'approval provenance changed');
     validateTaskSupersessionSourceAuthorization(value.approval.value.source_authorization, value.inspection, 'INVALID_TRANSITION');
     for (const snapshot of value.inspection.dispatch_snapshots) {
@@ -791,7 +797,7 @@ export function readTaskSupersessionApproval(repoRoot, approvalRef, inspection) 
   try { value = JSON.parse(blocks[0][1]); } catch (error) { fail('INVALID_SUPERSESSION_APPROVAL', error.message); }
   if (!value || !equal(Object.keys(value).sort(), [...SUPERSESSION_APPROVAL_FIELDS].sort()) ||
       value.approval_version !== 1 || !CHECKPOINT_OWNERS.includes(value.owner) || value.model_degraded !== false ||
-      typeof value.independent_review !== 'boolean' || typeof value.reason !== 'string' || !value.reason.trim() ||
+      value.independent_review !== true || typeof value.reason !== 'string' || !value.reason.trim() ||
       !equal(value.inspection, inspection)) fail('INVALID_SUPERSESSION_APPROVAL', 'strict exact inspection checkpoint required');
   const authorization = value.source_authorization;
   validateTaskSupersessionSourceAuthorization(authorization, inspection);

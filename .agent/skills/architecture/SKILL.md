@@ -31,7 +31,6 @@ metadata:
 |-------|---------|
 | `@[skills/postgresql]` | Database schema design |
 | `@[skills/api-patterns]` | API design patterns |
-| `@[skills/deployment-procedures]` | Deployment architecture |
 
 ---
 

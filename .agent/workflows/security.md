@@ -25,7 +25,7 @@ $ARGUMENTS
 **Execution role**: `penetration-tester` & `codebase discovery role`
 **Mission**: Find where the system is "thin."
 - **Action**: Identify all public endpoints, input fields, and storage locations.
-- **DNA Link**: Check `rules/malware-protection.md` for external link risks.
+- **DNA Link**: Check `.agent/rules/execution-safety.md` and `.agent/rules/security-compliance.md` for external link, secret, and auth risks.
 
 ## 🟡 PHASE 2: Vulnerability Research & Tooling
 **Execution role**: `security review role`

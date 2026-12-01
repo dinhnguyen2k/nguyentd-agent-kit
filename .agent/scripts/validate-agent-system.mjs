@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { deflateSync } from 'node:zlib';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,6 +10,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { evaluateBoundaryPayload } from './agent-boundary-guard.mjs';
 import {
   armSessionContinuation,
+  buildChangedLinesMapFromChecks,
   checkLspCircuit,
   evaluateMainStopGate,
   inferLspLanguage,
@@ -23,6 +25,13 @@ import {
 } from './agent-lifecycle-core.mjs';
 import { deriveTaskManifest, readLegacyEvidence, readTaskContract, readTaskLifecycle, validateContractSchema } from './task-contract.mjs';
 import { prepareDispatchAssignment } from './dispatch-contract.mjs';
+import {
+  auditTsxUx,
+  calculateViewportBudget,
+  catalogUiPrimitives,
+  inspectAppPalette,
+  validateUxBlueprint,
+} from '../harness/ui-ux/engine.mjs';
 
 const repoRoot = process.cwd();
 const isStandaloneKit = existsSync(join(repoRoot, 'bin', 'install.js')) && existsSync(join(repoRoot, 'core', '.agent-core'));
@@ -59,21 +68,35 @@ function parseFrontmatter(path) {
   if (!match) return { content, metadata: null };
   const metadata = {};
   let continuationKey = null;
+  let continuationKind = null;
   for (const line of match[1].split('\n')) {
-    if (continuationKey && /^\s+\S/.test(line)) {
+    if (continuationKey && continuationKind === 'list' && /^\s*-\s+/.test(line)) {
+      const item = line.replace(/^\s*-\s+/, '').trim().replace(/^['"]|['"]$/g, '');
+      if (item) metadata[continuationKey] = `${metadata[continuationKey]} ${item}`.trim();
+      continue;
+    }
+    if (continuationKey && continuationKind === 'scalar' && /^\s+\S/.test(line)) {
       metadata[continuationKey] = `${metadata[continuationKey]} ${line.trim()}`.trim();
       continue;
     }
     continuationKey = null;
+    continuationKind = null;
     const field = line.match(/^([A-Za-z][A-Za-z0-9_-]*):\s*(.*)$/);
     if (!field) continue;
     const value = field[2].trim();
-    metadata[field[1]] = value === '>' || value === '|' ? '' : value.replace(/^['"]|['"]$/g, '');
-    if (value === '>' || value === '|') continuationKey = field[1];
+    metadata[field[1]] = value === '>' || value === '|' || value === '' ? '' : value.replace(/^['"]|['"]$/g, '');
+    if (value === '>' || value === '|') {
+      continuationKey = field[1];
+      continuationKind = 'scalar';
+    } else if (value === '') {
+      continuationKey = field[1];
+      continuationKind = 'list';
+    }
   }
   return { content, metadata };
 }
 
+const quarantinedSkillNames = new Set(['webapp-testing', 'concise-planning', 'strategic-research', 'docs-architect', 'incident-responder']);
 const skills = new Map();
 for (const skillFile of walk(skillRoot, (path) => path.endsWith('/SKILL.md'))) {
   const directoryName = relative(skillRoot, dirname(skillFile)).split('/').at(-1);
@@ -95,7 +118,16 @@ for (const skillFile of walk(skillRoot, (path) => path.endsWith('/SKILL.md'))) {
   }
   if (metadata.name) skills.set(metadata.name, { file: skillFile, content, metadata });
   const lines = content.split('\n').length;
-  if (lines > 500) warnings.push(`${label}: ${lines} lines; move conditional detail to references`);
+  const bytes = Buffer.byteLength(content, 'utf8');
+  if (lines > 200 || bytes > 12288) {
+    errors.push(`${label}: ${lines} lines / ${bytes} bytes exceeds hard cap (200 lines / 12288 bytes); move detail to references/`);
+  } else if (lines > 120 || bytes > 8192) {
+    warnings.push(`${label}: ${lines} lines / ${bytes} bytes; consider keeping SKILL.md <= 120 lines / 8192 bytes`);
+  }
+  const isThinAdapter = existsSync(join(workflowRoot, `${directoryName}.md`)) && /bộ chuyển tiếp workflow|workflow adapter|làm theo [`']?\.agent\/workflows\//i.test(content);
+  if (isThinAdapter && (lines > 24 || bytes > 2048)) {
+    warnings.push(`${label}: thin workflow adapter is ${lines} lines / ${bytes} bytes (target <= 24 lines / 2048 bytes)`);
+  }
   if (metadata.description && !/\buse\b|\bwhen\b/i.test(metadata.description)) {
     warnings.push(`${label}: description has no clear activation trigger`);
   }
@@ -114,17 +146,38 @@ for (const skillFile of walk(quarantineSkillRoot, (path) => path.endsWith('/SKIL
     errors.push(`${label}: name '${metadata.name}' does not match directory '${directoryName}'`);
   }
   quarantinedSkills.set(metadata.name, { file: skillFile, metadata });
+  quarantinedSkillNames.add(metadata.name);
 }
 
-function checkSkillReferences(path, content) {
+function checkSkillReferences(path, content, options = {}) {
   const label = relative(repoRoot, path);
-  for (const match of content.matchAll(/\[skill:([a-z0-9-]+)]/g)) {
+  const proseContent = content.replace(/^```[\s\S]*?^```/gm, '');
+  for (const match of proseContent.matchAll(/\[skill:([a-z0-9-]+)]/g)) {
     if (!skills.has(match[1])) errors.push(`${label}: missing [skill:${match[1]}]`);
   }
-  for (const match of content.matchAll(/\.agent\/skills\/([a-z0-9-]+)\/SKILL\.md/g)) {
+  for (const match of proseContent.matchAll(/@\[skills\/([a-z0-9-]+)\]/g)) {
+    if (!skills.has(match[1])) errors.push(`${label}: missing @[skills/${match[1]}]`);
+  }
+  for (const match of proseContent.matchAll(/\.agent\/skills\/([a-z0-9-]+)\/SKILL\.md/g)) {
     if (!skills.has(match[1])) errors.push(`${label}: missing skill path '${match[1]}'`);
   }
-  for (const match of content.matchAll(/\[[^\]]*]\(([^)]+)\)/g)) {
+  if (options.checkQuarantined) {
+    for (const qName of quarantinedSkillNames) {
+      if (new RegExp(`\\[skill:${qName}\\]|@\\[skills/${qName}\\]|\\.agent/skills/${qName}(?:/|(?![A-Za-z0-9_-]))`).test(proseContent)) {
+        errors.push(`${label}: references quarantined/removed skill '${qName}'`);
+      }
+    }
+  }
+  if (options.skillDir) {
+    for (const match of content.matchAll(/`((?:scripts|resources|references|sub-skills)\/[A-Za-z0-9_.-][A-Za-z0-9_./-]*)`/g)) {
+      const target = match[1].replace(/[.,:;)]+$/, '');
+      if (/[*{}<>[\]]/.test(target)) continue;
+      if (!existsSync(join(options.skillDir, target))) {
+        errors.push(`${label}: missing skill-local path '${target}'`);
+      }
+    }
+  }
+  for (const match of proseContent.matchAll(/\[[^\]]*]\(([^)]+)\)/g)) {
     const target = match[1].split('#')[0].trim();
     if (!target || target.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('/')) continue;
     const resolved = resolve(dirname(path), target);
@@ -132,7 +185,18 @@ function checkSkillReferences(path, content) {
   }
 }
 
-for (const { file, content } of skills.values()) checkSkillReferences(file, content);
+for (const skillDirEntry of readdirSync(skillRoot, { withFileTypes: true })) {
+  if (!skillDirEntry.isDirectory()) continue;
+  const skillDir = join(skillRoot, skillDirEntry.name);
+  for (const mdFile of walk(skillDir, (p) => p.endsWith('.md'))) {
+    if (!existsSync(mdFile)) {
+      errors.push(`${relative(repoRoot, mdFile)}: dangling symlink or unreadable markdown file`);
+      continue;
+    }
+    const isTopSkill = mdFile === join(skillDir, 'SKILL.md');
+    checkSkillReferences(mdFile, readFileSync(mdFile, 'utf8'), { skillDir, checkQuarantined: isTopSkill });
+  }
+}
 
 const agents = new Map();
 for (const agentFile of walk(agentRoot, (path) => path.endsWith('.md'))) {
@@ -150,7 +214,7 @@ for (const agentFile of walk(agentRoot, (path) => path.endsWith('.md'))) {
 }
 
 for (const workflowFile of walk(workflowRoot, (path) => path.endsWith('.md'))) {
-  checkSkillReferences(workflowFile, readFileSync(workflowFile, 'utf8'));
+  checkSkillReferences(workflowFile, readFileSync(workflowFile, 'utf8'), { checkQuarantined: !workflowFile.endsWith('/README.md') });
 }
 
 const coveredSkills = new Set();
@@ -302,23 +366,7 @@ function validateTaskManifestSchema() {
         }
       }
     } catch (error) {
-      if (error.code === 'INACTIVE_CONTRACT') {
-        const lifecyclePath = join(dirname(manifest.contract_ref), '00-OVERVIEW.md').replace(/\\/g, '/');
-        const lifecycle = readTaskLifecycle(repoRoot, lifecyclePath);
-        const canonicalLifecycle = JSON.stringify(lifecycle, (_, entry) =>
-          entry && typeof entry === 'object' && !Array.isArray(entry)
-            ? Object.fromEntries(Object.keys(entry).sort().map((k) => [k, entry[k]]))
-            : entry
-        );
-        const expectedLifecycleHash = createHash('sha256').update(canonicalLifecycle).digest('hex');
-        if (manifest.lifecycle_hash !== expectedLifecycleHash) {
-          errors.push(`${label}: derived field 'lifecycle_hash' differs from canonical lifecycle; regenerate when authorized`);
-        } else {
-          warnings.push(`${label}: ${error.message}`);
-        }
-      } else {
-        errors.push(`${label}: ${error.message}`);
-      }
+      errors.push(`${label}: ${error.message}`);
     }
   }
   for (const path of walk(join(repoRoot, '.agent', 'task-manifests'), (file) => file.endsWith('.json'))) {
@@ -398,14 +446,22 @@ function validateContextBudget() {
       errors.push(`.agent/contracts/context-budget.json: profile '${name}' budget exceeded (${profileBytes} bytes)`);
     }
     const estimated = (value) => Math.ceil(value / budget.estimated_chars_per_token);
+    const autoGlobRules = [...new Set(profile.auto_glob_rules ?? (profile.domain_rule ? [profile.domain_rule] : []))];
     const fast = entrypointBytes + profileBytes;
     const standard = fast + (profile.domain_rule ? bytes(profile.domain_rule) : 0);
+    const effectiveStandard = fast + sum(autoGlobRules);
     const governed = standard + sum(coreCodebaseFiles);
     if (estimated(fast) > budget.limits.fast_max_estimated_tokens) {
       errors.push(`.agent/contracts/context-budget.json: fast budget exceeded for '${name}'`);
     }
     if (estimated(standard) > budget.limits.standard_max_estimated_tokens) {
       errors.push(`.agent/contracts/context-budget.json: standard budget exceeded for '${name}'`);
+    }
+    if (
+      Number.isFinite(budget.limits.effective_standard_max_estimated_tokens) &&
+      estimated(effectiveStandard) > budget.limits.effective_standard_max_estimated_tokens
+    ) {
+      errors.push(`.agent/contracts/context-budget.json: effective-standard budget exceeded for '${name}' (${estimated(effectiveStandard)} > ${budget.limits.effective_standard_max_estimated_tokens})`);
     }
     if (estimated(governed) > budget.limits.governed_core_max_estimated_tokens) {
       errors.push(`.agent/contracts/context-budget.json: governed-core budget exceeded for '${name}'`);
@@ -928,6 +984,50 @@ function validateAutonomousContinuationGate() {
       errors.push(`stop-gate: explicit user stop intent must allow stop, got ${JSON.stringify(usrStop)}`);
     }
 
+    // 7b. Kiểm tra fullyIdle=false (chờ worker nền) và fullyIdle=true khi còn inFlightSlices chưa tick [x]
+    const inFlightFile = join(tmpDir, 'inflight.json');
+    const inFlightOpts = { stateFile: inFlightFile, sandbox: true, now: 1_700_000_000_000 };
+    armSessionContinuation(tmpDir, 's-flight', { planDir: planRel }, inFlightOpts);
+    const waitBg = evaluateMainStopGate(
+      tmpDir,
+      's-flight',
+      {
+        dispatchedRefs: [`${planRel}/TASK-01-a.md`, `${planRel}/TASK-02-b.md`],
+        completedRefs: [],
+        fullyIdle: false,
+      },
+      inFlightOpts
+    );
+    if (waitBg.decision !== 'allow') {
+      errors.push(`stop-gate: fullyIdle=false must allow waiting for background workers, got ${JSON.stringify(waitBg)}`);
+    }
+    const reviewReminder = evaluateMainStopGate(
+      tmpDir,
+      's-flight',
+      {
+        dispatchedRefs: [`${planRel}/TASK-01-a.md`, `${planRel}/TASK-02-b.md`],
+        completedRefs: [],
+        fullyIdle: true,
+      },
+      inFlightOpts
+    );
+    if (reviewReminder.decision !== 'block') {
+      errors.push(`stop-gate: fullyIdle=true with unchecked inFlightSlices must remind once, got ${JSON.stringify(reviewReminder)}`);
+    }
+    const afterReminder = evaluateMainStopGate(
+      tmpDir,
+      's-flight',
+      {
+        dispatchedRefs: [`${planRel}/TASK-01-a.md`, `${planRel}/TASK-02-b.md`],
+        completedRefs: [],
+        fullyIdle: true,
+      },
+      inFlightOpts
+    );
+    if (afterReminder.decision !== 'allow') {
+      errors.push(`stop-gate: repeated stop after inFlight reminder must allow, got ${JSON.stringify(afterReminder)}`);
+    }
+
     // 8. Kiểm tra chốt chặn OMP workflow-context.ts, config.yml, guard-guessed-code.md & dispatch-contract.mjs
     const wfHookPath = join(repoRoot, '.agent', 'harness', 'omp', 'hooks', 'pre', 'workflow-context.ts');
     if (existsSync(wfHookPath)) {
@@ -1228,6 +1328,470 @@ async function validateUiEvidenceFixtures() {
   }
 }
 
+function validateUiUxMcpEngine() {
+  const planPath = join(repoRoot, '.agent', 'workflows', 'plan.md');
+  if (existsSync(planPath)) {
+    const planBytes = statSync(planPath).size;
+    if (planBytes > 24576) {
+      errors.push(`.agent/workflows/plan.md (${planBytes} bytes) vượt trần 24576 bytes; giữ gọn để đọc trọn vẹn không bị cắt.`);
+    }
+  }
+
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'cogain-uiux-'));
+  try {
+    const emptyRes = inspectAppPalette({ root: tmpRoot });
+    if (emptyRes.status !== 'not_applicable') {
+      errors.push(`ui-ux fixture empty repo: expected status not_applicable, got ${emptyRes.status}`);
+    }
+    const emptyCat = catalogUiPrimitives({ root: tmpRoot });
+    if (emptyCat.status !== 'not_applicable') {
+      errors.push(`ui-ux fixture empty catalog: expected not_applicable, got ${emptyCat.status}`);
+    }
+
+    const appCssDir = join(tmpRoot, 'frontend', 'sampleapp', 'src');
+    const sharedDir = join(tmpRoot, 'frontend', 'shared', 'ui');
+    mkdirSync(appCssDir, { recursive: true });
+    mkdirSync(sharedDir, { recursive: true });
+    writeFileSync(
+      join(appCssDir, 'index.css'),
+      '@import "tailwindcss";\n@theme inline { --color-primary: var(--primary); }\n:root { --primary: var(--figma-brand-500, #008c7d); }\n.dark { --primary: oklch(0.922 0 0); }\n'
+    );
+
+    const pal = inspectAppPalette({ app: 'sampleapp', root: tmpRoot });
+    if (pal.status !== 'confirmed' || !pal.apps?.[0]?.anomalies?.some((a) => a.kind === 'dark_mode_primary_drift')) {
+      errors.push(`ui-ux fixture palette: expected dark_mode_primary_drift anomaly, got ${JSON.stringify(pal)}`);
+    }
+    if ((pal.apps?.[0]?.themeMappingTokens ?? 0) < 1 || pal.apps?.[0]?.tokens?.['--border']?.light !== null) {
+      errors.push(`ui-ux fixture palette: expected @theme parsed and missing --border null, got ${JSON.stringify(pal.apps?.[0])}`);
+    }
+
+    const budgetList = calculateViewportBudget(
+      {
+        layout: 'list',
+        viewportWidth: 1440,
+        viewportHeight: 900,
+        columns: [{ id: 'code', minWidth: 140 }, { id: 'name', minWidth: 240 }],
+        rowActions: [{ key: 'view' }, { key: 'edit' }, { key: 'delete' }],
+      },
+      tmpRoot
+    );
+    if (budgetList.metrics?.pageContentWidth !== 1078 || budgetList.verdict !== 'fits') {
+      errors.push(`ui-ux fixture budget list: expected width=1078 verdict=fits, got ${JSON.stringify(budgetList)}`);
+    }
+
+    const budgetDetail = calculateViewportBudget({ layout: 'detail-with-timeline', viewportWidth: 1440, viewportHeight: 900 }, tmpRoot);
+    if (!budgetDetail.metrics || budgetDetail.metrics.mainWidth >= budgetList.metrics.pageContentWidth) {
+      errors.push(`ui-ux fixture budget detail-with-timeline should shrink mainWidth below list (${JSON.stringify(budgetDetail)})`);
+    }
+
+    const budgetBadAction = calculateViewportBudget(
+      { layout: 'list', rowActions: [{ key: 'custom', hasCustomElement: true }] },
+      tmpRoot
+    );
+    if (budgetBadAction.verdict !== 'invalid_action_config') {
+      errors.push(`ui-ux fixture budget bad custom action: expected invalid_action_config, got ${budgetBadAction.verdict}`);
+    }
+
+    const badTsxPath = join(tmpRoot, 'frontend', 'sampleapp', 'src', 'bad.tsx');
+    const badCode = [
+      "import { ResizableWrapTable } from '@shared/components/resizable-wrap-table';",
+      "import { CustomTable } from '@shared/components/custom-table';",
+      "import { Button } from '@shared/ui/button';",
+      "export function Demo({ q }: { q: { isFetching: boolean } }) {",
+      "  const items = new Set<string>(['a']);",
+      "  const InlineRow = () => <div>{items.size}</div>;",
+      "  return (",
+      "    <div>",
+      "      <InlineRow />",
+      "      <Button>Luu</Button>",
+      "      <CustomTable data={[]} columns={[]} loading={q.isFetching} />",
+      "      <ResizableWrapTable data={[]} columns={[]} footer={<div>Tong</div>} />",
+      "    </div>",
+      "  );",
+      "}",
+    ].join('\n');
+    writeFileSync(badTsxPath, badCode);
+
+    const pdfTsxPath = join(tmpRoot, 'frontend', 'sampleapp', 'src', 'doc-pdf.tsx');
+    writeFileSync(
+      pdfTsxPath,
+      "import { Document, Text } from '@react-pdf/renderer';\nexport const Doc = () => <Document><Text style={{ color: '#1f2937' }}>Hi</Text></Document>;\n"
+    );
+
+    const brokenTsxPath = join(tmpRoot, 'frontend', 'sampleapp', 'src', 'incomplete.tsx');
+    writeFileSync(brokenTsxPath, 'export function Half() { return <div><span>; }\n');
+
+    // Run audit against repoRoot when typescript exists (so AST path is verified); fallback checks degraded status cleanly.
+    const auditBad = auditTsxUx({ paths: [badTsxPath], root: isStandaloneKit ? tmpRoot : repoRoot });
+    if (auditBad.parser_mode === 'degraded-regex') {
+      if (auditBad.status !== 'degraded' || !Array.isArray(auditBad.skipped_rules) || auditBad.skipped_rules.length === 0) {
+        errors.push(`ui-ux degraded fixture: expected degraded status + skipped_rules, got ${JSON.stringify(auditBad)}`);
+      }
+    } else if (auditBad.parser_mode === 'typescript-ast') {
+      const ruleIds = new Set(auditBad.findings.map((f) => f.rule_id));
+      for (const expectedRule of ['resizable-table-footer-outside-table', 'table-loading-uses-isfetching', 'inline-component-in-render']) {
+        if (!ruleIds.has(expectedRule)) {
+          errors.push(`ui-ux AST fixture missed ${expectedRule}: got ${[...ruleIds].join(', ')}`);
+        }
+      }
+      const noisyTsxPath = join(tmpRoot, 'frontend', 'sampleapp', 'src', 'noisy-with-broken.tsx');
+      const manyHexLines = Array.from({ length: 30 }, (_, i) => `      <div className="bg-red-500">r${i}</div>`).join('\n');
+      writeFileSync(
+        noisyTsxPath,
+        `import { ResizableWrapTable } from '@shared/components/resizable-wrap-table';\nexport function Noisy() {\n  return <div>\n${manyHexLines}\n    <ResizableWrapTable data={[]} columns={[]} footer={<div>Tong</div>} />\n  </div>;\n}\n`
+      );
+      const prioritizedConfirmed = auditTsxUx({ paths: [noisyTsxPath], root: repoRoot, confirmedOnly: true, maxFindings: 1 });
+      if (prioritizedConfirmed.findings?.[0]?.rule_id !== 'resizable-table-footer-outside-table') {
+        errors.push(`ui-ux confirmedOnly prioritization failed: got ${JSON.stringify(prioritizedConfirmed.findings)}`);
+      }
+      if (auditBad.findings.some((f) => /whitespace-nowrap|Set/.test(f.message))) {
+        errors.push('ui-ux AST fixture reported forbidden false-positive on Button whitespace-nowrap or Set');
+      }
+      const lineFiltered = auditTsxUx({
+        paths: [badTsxPath],
+        root: repoRoot,
+        changedLinesByFile: { [badTsxPath]: [1, 2, 3, 10] },
+      });
+      if (lineFiltered.findings.length !== 0) {
+        errors.push(`ui-ux changedLinesByFile filter leaked unchanged lines: ${JSON.stringify(lineFiltered.findings)}`);
+      }
+      const auditPdf = auditTsxUx({ paths: [pdfTsxPath], root: repoRoot });
+      if (auditPdf.findings.length !== 0) {
+        errors.push(`ui-ux PDF exemption failed: ${JSON.stringify(auditPdf.findings)}`);
+      }
+      const auditInc = auditTsxUx({ paths: [brokenTsxPath], root: repoRoot });
+      if (auditInc.status !== 'incomplete' || auditInc.findings.length !== 0) {
+        errors.push(`ui-ux incomplete TSX syntax should return incomplete with 0 findings, got ${JSON.stringify(auditInc)}`);
+      }
+      const changedMapOnlySafeEdit = buildChangedLinesMapFromChecks(tmpRoot, [
+        { tool_name: 'Edit', tool_input: { file_path: badTsxPath, new_content: '<Button>Luu</Button>' }, _incremental: true },
+      ]);
+      const untouchedFooterFiltered = auditTsxUx({
+        paths: [badTsxPath],
+        root: repoRoot,
+        changedLinesByFile: changedMapOnlySafeEdit,
+      });
+      if (untouchedFooterFiltered.findings.length !== 0) {
+        errors.push(`ui-ux buildChangedLinesMapFromChecks leaked untouched footer line: ${JSON.stringify(untouchedFooterFiltered.findings)}`);
+      }
+    }
+
+    const bpOk = validateUxBlueprint(
+      {
+        blueprint: {
+          user_goal: 'Duyet du toan nhanh',
+          screen_archetype: 'crud-list',
+          app: 'sampleapp',
+          layout: 'list',
+          primary_actions: ['Tao moi'],
+          states: { loading: 'skeleton', empty: 'empty', error: 'retry' },
+          viewport_budget_input: { viewportWidth: 1440, columns: [{ id: 'code', width: 140 }] },
+        },
+      },
+      tmpRoot
+    );
+    if (!bpOk.schema_valid || !bpOk.pre_code_blueprint) {
+      errors.push(`ui-ux blueprint valid fixture failed: ${JSON.stringify(bpOk)}`);
+    }
+  } catch (error) {
+    errors.push(`ui-ux fixtures failed: ${error.message}`);
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+validateUiUxMcpEngine();
+
+const execFileAsync = promisify(execFile);
+
+async function runPool(items, limit, worker) {
+  if (items.length === 0) return;
+  let cursor = 0;
+  const count = Math.min(limit, items.length);
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        await worker(items[idx], idx);
+      }
+    }),
+  );
+}
+
+async function validateSkillHygieneSyntaxCliRegistryAndHarnessDrift() {
+  for (const skillDirEntry of readdirSync(skillRoot, { withFileTypes: true })) {
+    if (!skillDirEntry.isDirectory()) continue;
+    const scriptsDir = join(skillRoot, skillDirEntry.name, 'scripts');
+    if (existsSync(scriptsDir) && statSync(scriptsDir).isDirectory()) {
+      const items = readdirSync(scriptsDir).filter((n) => n !== '.DS_Store');
+      if (items.length === 0) {
+        errors.push(`${relative(repoRoot, scriptsDir)}: empty scripts directory in active skill`);
+      }
+    }
+  }
+
+  const scanDirs = [skillRoot, join(repoRoot, '.agent', 'scripts')];
+  const pathExemptFiles = new Set([
+    '.agent/scripts/sys_watcher.py',
+    '.agent/scripts/sync-agent-kit.mjs',
+    '.agent/scripts/validate-agent-system.mjs',
+  ]);
+  const textExt = /\.(?:md|mjs|js|cjs|py|sh|json|ts|tsx|yml|yaml|rs|toml)$/i;
+  const winRuntimePathRe = /\/mnt\/[a-zA-Z]\/Users\//;
+  const syntaxChecks = [];
+
+  function scanTree(dir) {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'target') continue;
+      const full = join(dir, entry.name);
+      const rel = relative(repoRoot, full);
+      if (entry.isDirectory()) {
+        if (entry.name === '__pycache__') {
+          errors.push(`${rel}: forbidden __pycache__ directory`);
+          continue;
+        }
+        scanTree(full);
+        continue;
+      }
+      if (/^\.temp-/.test(entry.name) || entry.name.endsWith('.pyc')) {
+        errors.push(`${rel}: forbidden temp/bytecode artifact '${entry.name}'`);
+        continue;
+      }
+      if (/\.(?:mjs|js|cjs)$/i.test(entry.name)) {
+        syntaxChecks.push({ kind: 'js', full, rel });
+      } else if (entry.name.endsWith('.py')) {
+        syntaxChecks.push({ kind: 'py', full, rel });
+      }
+      if (textExt.test(entry.name) && !pathExemptFiles.has(rel)) {
+        const text = readFileSync(full, 'utf8');
+        if (winRuntimePathRe.test(text)) {
+          errors.push(`${rel}: hardcoded /mnt/<drive>/Users/ path in runtime skill/script`);
+        }
+      }
+    }
+  }
+  for (const d of scanDirs) scanTree(d);
+
+  const cliHelpChecks = [];
+  const cliRegistryPath = join(contractRoot, 'cli-registry.json');
+  if (!existsSync(cliRegistryPath)) {
+    errors.push('.agent/contracts/cli-registry.json: missing CLI registry');
+  } else {
+    const cliReg = readJson(cliRegistryPath);
+    if (!cliReg || cliReg.schemaVersion !== 1 || !Array.isArray(cliReg.clis)) {
+      errors.push('.agent/contracts/cli-registry.json: schemaVersion 1 and clis[] required');
+    } else {
+      const seenIds = new Set();
+      for (const entry of cliReg.clis) {
+        if (!entry?.id || !entry?.owner_skill || !entry?.entrypoint || !entry?.runtime) {
+          errors.push('.agent/contracts/cli-registry.json: each CLI needs id, owner_skill, entrypoint, runtime');
+          continue;
+        }
+        if (seenIds.has(entry.id)) errors.push(`.agent/contracts/cli-registry.json: duplicate CLI id '${entry.id}'`);
+        seenIds.add(entry.id);
+        if (isStandaloneKit && entry.standalone_kit === false) continue;
+        if (!skills.has(entry.owner_skill)) {
+          errors.push(`.agent/contracts/cli-registry.json:${entry.id}: missing owner_skill '${entry.owner_skill}'`);
+        }
+        const absEntry = join(repoRoot, entry.entrypoint);
+        if (!existsSync(absEntry)) {
+          errors.push(`.agent/contracts/cli-registry.json:${entry.id}: missing entrypoint '${entry.entrypoint}'`);
+          continue;
+        }
+        if (entry.help_check !== false) {
+          const bin =
+            entry.runtime === 'python3'
+              ? 'python3'
+              : entry.runtime === 'bash' || entry.runtime === 'shell'
+                ? 'bash'
+                : process.execPath;
+          const args = entry.runtime === 'python3' ? ['-B', absEntry, '--help'] : [absEntry, '--help'];
+          cliHelpChecks.push({ id: entry.id, bin, args });
+        }
+      }
+    }
+  }
+
+  await Promise.all([
+    runPool(syntaxChecks, 8, async (item) => {
+      try {
+        if (item.kind === 'js') {
+          await execFileAsync(process.execPath, ['--check', item.full], { cwd: repoRoot, timeout: 10000 });
+        } else {
+          await execFileAsync('python3', ['-B', '-c', "import ast,sys; ast.parse(open(sys.argv[1],'rb').read(), sys.argv[1])", item.full], { cwd: repoRoot, timeout: 10000 });
+        }
+      } catch (err) {
+        const prefix = item.kind === 'js' ? 'node --check' : 'python3 ast.parse';
+        errors.push(`${item.rel}: ${prefix} failed (${String(err.stderr || err.message).trim().split('\n')[0]})`);
+      }
+    }),
+    runPool(cliHelpChecks, 8, async (item) => {
+      try {
+        await execFileAsync(item.bin, item.args, { cwd: repoRoot, timeout: 10000 });
+      } catch (err) {
+        errors.push(`.agent/contracts/cli-registry.json:${item.id}: --help failed (${err.code ?? err.message})`);
+      }
+    }),
+  ]);
+
+  if (!isStandaloneKit) {
+    const extractBody = (raw) => raw.replace(/^---\s*\n[\s\S]*?\n---\s*\n/, '');
+    for (const agentFile of walk(agentRoot, (p) => p.endsWith('.md'))) {
+      const name = relative(agentRoot, agentFile);
+      const canonicalBody = extractBody(readFileSync(agentFile, 'utf8')).trim();
+      const claudeFile = join(repoRoot, '.claude', 'agents', name);
+      if (!existsSync(claudeFile)) {
+        warnings.push(`.claude/agents/${name}: missing generated/linked agent profile`);
+      } else if (extractBody(readFileSync(claudeFile, 'utf8')).trim() !== canonicalBody) {
+        warnings.push(`.claude/agents/${name}: harness agent body drift vs .agent/agents/${name}`);
+      }
+      for (const pair of [
+        [join(repoRoot, '.agent', 'harness', 'agy', 'agents', name), join(repoRoot, '.agents', 'agents', name), `.agents/agents/${name}`],
+        [join(repoRoot, '.agent', 'harness', 'omp', 'agents', name), join(repoRoot, '.omp', 'agents', name), `.omp/agents/${name}`],
+      ]) {
+        const [hdrFile, outFile, outLabel] = pair;
+        if (!existsSync(hdrFile)) continue;
+        if (!existsSync(outFile)) {
+          warnings.push(`${outLabel}: missing rendered harness agent (run install-harness-wiring.sh)`);
+          continue;
+        }
+        const expected = `${readFileSync(hdrFile, 'utf8')}\n${canonicalBody}`.trim();
+        const actual = readFileSync(outFile, 'utf8').trim();
+        if (actual !== expected) {
+          warnings.push(`${outLabel}: harness agent body drift vs .agent/agents/${name}`);
+        }
+      }
+    }
+  }
+}
+
+async function validateCodemodFixtures() {
+  const codemodBin = join(skillRoot, 'codemod', 'scripts', 'codemod.mjs');
+  const fixtureDir = join(skillRoot, 'codemod', 'fixtures');
+  if (!existsSync(codemodBin) || !existsSync(fixtureDir)) return;
+
+  const cases = [
+    { tx: 'query-initial-loading', file: '.agent/skills/codemod/fixtures/sample-table.fixture.tsx', minChanges: 1, minFindings: 2 },
+    { tx: 'query-initial-loading', file: '.agent/skills/codemod/fixtures/ambiguous-table.fixture.tsx', exactChanges: 0, minSkipped: 4 },
+    { tx: 'zod-guid', file: '.agent/skills/codemod/fixtures/zod-and-route.fixture.ts', exactChanges: 1, minFindings: 2, minSkipped: 2 },
+    { tx: 'route-search-optional', file: '.agent/skills/codemod/fixtures/zod-and-route.fixture.ts', exactChanges: 1, minFindings: 1, minSkipped: 2 },
+    { tx: 'lucide-named-import', file: '.agent/skills/codemod/fixtures/lucide-ns.fixture.tsx', exactChanges: 1, minFindings: 1 },
+    { tx: 'lucide-named-import', file: '.agent/skills/codemod/fixtures/lucide-ns-collision.fixture.tsx', exactChanges: 0, minSkipped: 1 },
+    { tx: 'apply-sortkey-mapping', file: '.agent/skills/codemod/fixtures/sortkey-columns.fixture.ts', exactChanges: 1, minFindings: 1, minSkipped: 1 },
+  ];
+
+  await runPool(cases, 6, async (c) => {
+    if (!existsSync(join(repoRoot, c.file))) {
+      errors.push(`.agent/skills/codemod: missing fixture '${c.file}'`);
+      return;
+    }
+    try {
+      const { stdout: out } = await execFileAsync(process.execPath, [codemodBin, 'preview', '--transform', c.tx, '--paths', c.file, '--json'], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        timeout: 15000,
+      });
+      const res = JSON.parse(out);
+      if (c.exactChanges !== undefined && res.changes.length !== c.exactChanges) {
+        errors.push(`codemod fixture ${c.tx}:${c.file}: expected ${c.exactChanges} changes, got ${res.changes.length}`);
+      }
+      if (c.minChanges !== undefined && res.changes.length < c.minChanges) {
+        errors.push(`codemod fixture ${c.tx}:${c.file}: expected >=${c.minChanges} changes, got ${res.changes.length}`);
+      }
+      if (c.minFindings !== undefined && res.findings.length < c.minFindings) {
+        errors.push(`codemod fixture ${c.tx}:${c.file}: expected >=${c.minFindings} findings, got ${res.findings.length}`);
+      }
+      if (c.minSkipped !== undefined && res.skipped.length < c.minSkipped) {
+        errors.push(`codemod fixture ${c.tx}:${c.file}: expected >=${c.minSkipped} skipped, got ${res.skipped.length}`);
+      }
+    } catch (err) {
+      if (isStandaloneKit && err.code === 3) return;
+      errors.push(`codemod fixture ${c.tx}:${c.file}: preview failed (${err.code ?? err.message})`);
+    }
+  });
+}
+
+async function validateCliSecurityGates() {
+  const mustBlockJobs = [];
+  const queueBlock = (label, args) => mustBlockJobs.push({ label, args });
+
+  const pgCli = join(skillRoot, 'postgresql', 'scripts', 'pg-readonly.mjs');
+  if (existsSync(pgCli)) {
+    queueBlock('pg-readonly mid-line backslash', [pgCli, 'query', '--env-pg', '--sql', 'SELECT 1 \\! id #', '--json']);
+    queueBlock('pg-readonly dollar tag bypass', [pgCli, 'explain', '--env-pg', '--sql', 'SELECT 1 AS x$a$ ; DROP TABLE t ; SELECT 1 AS y$a$', '--json']);
+    queueBlock('pg-readonly non-ASCII dollar tag', [pgCli, 'explain', '--env-pg', '--sql', "select $é$ ' $é$ ; COMMIT; DROP TABLE t", '--json']);
+    queueBlock('pg-readonly CR comment bypass', [pgCli, 'explain', '--env-pg', '--sql', 'select 1 --\r; COMMIT; DROP TABLE t', '--json']);
+    queueBlock('pg-readonly E-string bypass', [pgCli, 'query', '--env-pg', '--sql', "SELECT E'\\'' ) t; DROP TABLE t -- '", '--json']);
+    queueBlock('pg-readonly unicode escape', [pgCli, 'query', '--env-pg', '--sql', 'SELECT U&"dbl\\0069nk_exec"()', '--json']);
+    queueBlock('pg-readonly dblink_exec', [pgCli, 'query', '--env-pg', '--sql', "SELECT dblink_exec('x','select 1')", '--json']);
+    queueBlock('pg-readonly SET', [pgCli, 'query', '--env-pg', '--sql', 'SET work_mem = 64', '--json']);
+    queueBlock('pg-readonly set_config', [pgCli, 'query', '--env-pg', '--sql', "SELECT set_config('statement_timeout','0',false)", '--json']);
+    queueBlock('pg-readonly pg_try_advisory_xact_lock', [pgCli, 'query', '--env-pg', '--sql', 'SELECT pg_try_advisory_xact_lock(1)', '--json']);
+    queueBlock('pg-readonly pg_notify', [pgCli, 'query', '--env-pg', '--sql', "SELECT pg_notify('c','p')", '--json']);
+    queueBlock('pg-readonly pg_stat_reset', [pgCli, 'query', '--env-pg', '--sql', 'SELECT pg_stat_reset()', '--json']);
+    queueBlock('pg-readonly loread', [pgCli, 'query', '--env-pg', '--sql', 'SELECT loread(lo_open(1,0),10)', '--json']);
+  }
+
+  const dispatchCli = join(skillRoot, 'orchestrate', 'scripts', 'check-dispatch.mjs');
+  if (existsSync(dispatchCli)) {
+    queueBlock('check-dispatch dotted dir overlap', [
+      dispatchCli, 'validate', '--role', 'backend-specialist',
+      '--paths-a', 'backend/src/Services/ServiceDesk/ServiceDesk.API',
+      '--paths-b', 'backend/src/Services/ServiceDesk/ServiceDesk.API/Program.cs',
+      '--acceptance', 'Pass', '--json',
+    ]);
+    queueBlock('check-dispatch bare deny dir', [
+      dispatchCli, 'validate', '--role', 'backend-specialist',
+      '--paths-a', 'backend/tests', '--acceptance', 'Pass', '--json',
+    ]);
+    queueBlock('check-dispatch parent glob covering deny', [
+      dispatchCli, 'validate', '--role', 'backend-specialist',
+      '--paths-a', 'backend/**', '--acceptance', 'Pass', '--json',
+    ]);
+    queueBlock('check-dispatch mid-segment deny wildcard', [
+      dispatchCli, 'validate', '--role', 'backend-specialist',
+      '--paths-a', 'backend/src/Services/Foo/*igrations/x.sql', '--acceptance', 'Pass', '--json',
+    ]);
+    queueBlock('check-dispatch wildcard covering deny dir', [
+      dispatchCli, 'validate', '--role', 'backend-specialist',
+      '--paths-a', 'backend/*/Services/Foo/x.cs', '--acceptance', 'Pass', '--json',
+    ]);
+    queueBlock('check-dispatch zero write_paths role', [
+      dispatchCli, 'validate', '--role', 'verifier',
+      '--paths-a', 'backend/a.cs', '--acceptance', 'Pass', '--json',
+    ]);
+    queueBlock('check-dispatch glob overlap', [
+      dispatchCli, 'validate', '--role', 'frontend-specialist',
+      '--paths-a', 'frontend/hrm/src/**/*.tsx',
+      '--paths-b', 'frontend/hrm/src/routes/a.tsx',
+      '--acceptance', 'Pass', '--json',
+    ]);
+    queueBlock('check-dispatch path traversal', [
+      dispatchCli, 'validate', '--role', 'frontend-specialist',
+      '--paths-a', 'frontend/../.agent/rules/x.md',
+      '--acceptance', 'Pass', '--json',
+    ]);
+  }
+
+  await runPool(mustBlockJobs, 8, async ({ label, args }) => {
+    try {
+      await execFileAsync(process.execPath, args, { cwd: repoRoot, encoding: 'utf8', timeout: 10000 });
+      errors.push(`${label}: expected policy-deny exit 2, got 0`);
+    } catch (err) {
+      if (err.code !== 2) {
+        errors.push(`${label}: expected exit 2, got ${err.code ?? err.message}`);
+      }
+    }
+  });
+}
+
+await Promise.all([
+  validateSkillHygieneSyntaxCliRegistryAndHarnessDrift(),
+  validateCodemodFixtures(),
+  validateCliSecurityGates(),
+]);
+
 function writeCatalog() {
   const entries = [...skills.entries()].sort(([a], [b]) => a.localeCompare(b));
   const project = entries.filter(([name]) => name.startsWith('cogain-'));
@@ -1268,6 +1832,6 @@ if (process.argv.includes('--show-warnings')) {
   for (const warning of warnings) console.warn(`WARN ${warning}`);
 }
 for (const error of errors) console.error(`ERROR ${error}`);
-console.log(`Validated ${skills.size} active skills, ${quarantinedSkills.size} quarantined skills, ${walk(agentRoot, (path) => path.endsWith('.md')).length} agents, ${walk(workflowRoot, (path) => path.endsWith('.md')).length} workflows, and ${coveredSkills.size} eval-covered skills.`);
+console.log(`Validated ${skills.size} active skills, ${quarantinedSkills.size} quarantined skills, ${walk(agentRoot, (path) => path.endsWith('.md')).length} agents, ${walk(workflowRoot, (path) => path.endsWith('.md') && !path.endsWith('/README.md')).length} workflows, and ${coveredSkills.size} eval-covered skills.`);
 console.log(`${errors.length} error(s), ${warnings.length} warning(s).`);
 process.exitCode = errors.length === 0 ? 0 : 1;

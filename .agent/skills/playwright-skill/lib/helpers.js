@@ -377,8 +377,8 @@ async function createContext(browser, options = {}) {
 async function detectDevServers(customPorts = []) {
   const http = require('http');
 
-  // Common dev server ports
-  const commonPorts = [3000, 3001, 3002, 5173, 8080, 8000, 4200, 5000, 9000, 1234];
+  // Common dev server ports (includes Cogain frontend apps 3001-3007)
+  const commonPorts = [3000, 3001, 3002, 3003, 3004, 3005, 3006, 3007, 5173, 8080, 8000, 4200, 5000, 9000, 1234];
   const allPorts = [...new Set([...commonPorts, ...customPorts])];
 
   const detectedServers = [];

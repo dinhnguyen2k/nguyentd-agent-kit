@@ -228,25 +228,88 @@ async function auditUiSurface(page, options = {}) {
       if (smallTargets.length) addSignal('small_interaction_target', 'Có mục tiêu tương tác nhỏ hơn 24px; cần đánh giá ngữ cảnh và ngoại lệ.', smallTargets);
 
       const possibleOcclusions = [];
-      for (const el of Array.from(document.querySelectorAll('button, a, input, select, textarea')).filter(isVisible).slice(0, 40)) {
+      const overlaps = [];
+      const interactiveEls = Array.from(document.querySelectorAll('button, a[href], input, select, textarea, [role="button"], [role="tab"]'))
+        .filter((el) => isVisible(el) && !el.closest('[role="separator"]'))
+        .slice(0, 60);
+      for (let i = 0; i < interactiveEls.length; i++) {
+        const el = interactiveEls[i];
         const rect = el.getBoundingClientRect();
         const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-        if (top && top !== el && !el.contains(top)) possibleOcclusions.push({ element: describeEl(el), cover: describeEl(top) });
-        if (possibleOcclusions.length >= 5) break;
+        if (top && top !== el && !el.contains(top) && !top.closest('[role="separator"]')) {
+          possibleOcclusions.push({ element: describeEl(el), cover: describeEl(top) });
+        }
+        if (overlaps.length < 5) {
+          for (let j = i + 1; j < interactiveEls.length; j++) {
+            const other = interactiveEls[j];
+            if (el.contains(other) || other.contains(el)) continue;
+            const r2 = other.getBoundingClientRect();
+            const ix = Math.max(0, Math.min(rect.right, r2.right) - Math.max(rect.left, r2.left));
+            const iy = Math.max(0, Math.min(rect.bottom, r2.bottom) - Math.max(rect.top, r2.top));
+            if (ix * iy >= 6) {
+              overlaps.push({ first: describeEl(el), second: describeEl(other), areaPx: Math.round(ix * iy) });
+              if (overlaps.length >= 5) break;
+            }
+          }
+        }
+        if (possibleOcclusions.length >= 5 && overlaps.length >= 5) break;
       }
       if (possibleOcclusions.length) addSignal('possible_interaction_occlusion', 'Có thể có lớp phủ lên mục tiêu tương tác; cần kiểm tra trực quan.', possibleOcclusions, 'system_drift');
+      if (overlaps.length) addSignal('overlapping_interactive_controls', 'Hai phần tử tương tác chồng diện tích >= 6px²; kiểm tra lại khoảng trống và kích thước cột.', overlaps, 'warning');
+
+      const cellBleeds = [];
+      for (const cell of Array.from(rootEl.querySelectorAll('table th, table td')).filter(isVisible).slice(0, 120)) {
+        const style = window.getComputedStyle(cell);
+        const text = (cell.innerText || '').trim();
+        if (!text) continue;
+        const rect = cell.getBoundingClientRect();
+        if (rect.width <= 0) continue;
+        const overflowsX = cell.scrollWidth > cell.clientWidth + 4;
+        const isEllipsis = style.overflowX === 'hidden' && style.textOverflow === 'ellipsis';
+        if (overflowsX && !isEllipsis && style.overflowX === 'visible') {
+          cellBleeds.push({ cell: describeEl(cell), scrollWidth: Math.round(cell.scrollWidth), clientWidth: Math.round(cell.clientWidth), text: text.slice(0, 40) });
+          if (cellBleeds.length >= 5) break;
+        }
+      }
+      if (cellBleeds.length) addSignal('table_cell_text_bleed', 'Ô bảng tràn nội dung ra ngoài cell mà không cắt ellipsis; kiểm tra độ rộng cột hoặc xuống dòng.', cellBleeds, 'warning');
+
+      const singleTabs = [];
+      for (const tablist of Array.from(rootEl.querySelectorAll('[role="tablist"]')).filter(isVisible).slice(0, 10)) {
+        const visibleTabs = Array.from(tablist.querySelectorAll('[role="tab"]')).filter(isVisible);
+        if (visibleTabs.length === 1) {
+          singleTabs.push({ tablist: describeEl(tablist), label: (visibleTabs[0].innerText || '').trim().slice(0, 40) });
+        }
+      }
+      if (singleTabs.length) addSignal('single_action_tab_panel', 'Tablist chỉ có đúng 1 tab hiển thị; cân nhắc gộp thẳng vào nội dung thay vì tạo vỏ tab dư thừa.', singleTabs, 'warning');
 
       const lowContrast = [];
-      const luminance = (rgb) => {
-        const channels = rgb.match(/[\d.]+/g)?.slice(0, 3).map((n) => Number(n) / 255) || [];
-        if (channels.length !== 3) return null;
-        const linear = channels.map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      const parseRgb = (colorStr) => {
+        const m = String(colorStr || '').match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+        if (!m) return null;
+        const alpha = m[4] !== undefined ? Number(m[4]) : 1;
+        return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), alpha };
+      };
+      const luminanceFromRgb = (rgb) => {
+        if (!rgb || rgb.alpha === 0) return null;
+        const linear = [rgb.r, rgb.g, rgb.b].map((raw) => {
+          const v = raw / 255;
+          return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+        });
         return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+      };
+      const resolveEffectiveBgLuminance = (startEl) => {
+        let cur = startEl;
+        while (cur && cur.nodeType === 1) {
+          const parsed = parseRgb(window.getComputedStyle(cur).backgroundColor);
+          if (parsed && parsed.alpha > 0.05) return luminanceFromRgb(parsed);
+          cur = cur.parentElement;
+        }
+        return null;
       };
       for (const el of Array.from(rootEl.querySelectorAll('p, span, label, button, a, h1, h2, h3')).filter(isVisible).slice(0, 40)) {
         const style = window.getComputedStyle(el);
-        const fg = luminance(style.color);
-        const bg = luminance(style.backgroundColor);
+        const fg = luminanceFromRgb(parseRgb(style.color));
+        const bg = resolveEffectiveBgLuminance(el);
         if (fg !== null && bg !== null && Math.abs(fg - bg) < 0.12) lowContrast.push({ element: describeEl(el) });
         if (lowContrast.length >= 5) break;
       }

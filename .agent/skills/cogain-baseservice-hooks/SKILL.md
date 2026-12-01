@@ -2,62 +2,35 @@
 name: cogain-baseservice-hooks
 description: Extends Cogain BaseService through supported hooks without replacing shared CRUD orchestration. Use when changing CRUD, AutoFilter, create/update/delete lifecycles, dropdowns, or shared service behavior in backend/**.
 metadata:
-  version: 1.0.0
+  version: 2.0.0
   layer: project-skill
 ---
 
 # Cogain BaseService Hooks
 
-`BaseService` is shared orchestration. A derived service should override the smallest hook around the required behavior, not copy or replace the orchestration method.
+`BaseService` sở hữu orchestration; service con chỉ override hook nhỏ nhất đúng pha.
 
-## Source of Truth
+## 1. Hook Inspector CLI (`cogain-fast inspect-hooks`)
+Tra chữ ký thật trong `BaseService*.cs` và các service lân cận đang override trước khi sửa:
+```bash
+bash .agent/scripts/cogain-fast.sh inspect-hooks --list --json
+bash .agent/scripts/cogain-fast.sh inspect-hooks --hook BeforeApplyAutoFilterCoreAsync --service HR --json
+```
+Bản đồ định tuyến chi tiết: [references/hook-map.md](references/hook-map.md).
 
-Before editing, inspect:
+## 2. Choose the Seam
+| Need | Preferred Seam |
+| --- | --- |
+| Include riêng 1 read path | `BeforeGetByIdAsync`, `BeforeGetPagedAsync`, `BeforeGetAllAsync`, `BeforeGetDropdownAsync` |
+| Filter chung paged + non-paged / chỉ paged | `BeforeApplyAutoFilterCoreAsync` / `BeforeApplyAutoFilterAsync` |
+| Enrich entity / DTO | `AfterGet*Async` / `BeforeReturnGet*Async` |
+| Create / Update validation & mapping | `BeforeCreateAsync`, `AfterMapperAsync`, `BeforeUpdateAsync`, `AfterMappingAsync` |
+| Child sync / sau khi sync con | `[skill:cogain-child-sync]` / `AfterChildrenSyncedAsync` |
+| Wrap Create/Update trong WorkItem/Tx | `ExecuteCreateWriteAsync` / `ExecuteUpdateWriteAsync` (`write.PersistAsync()`) |
+| Post-save / Delete / Excel | `AfterCreateAsync`, `AfterUpdateAsync` / `GetEntityForDeleteAsync`, `BeforeDelete*Async` / `[skill:cogain-excel-import-export]` |
 
-- `backend/src/BuildingBlocks/Infrastructure/Services/BaseService.cs`
-- the derived service being changed
-- one nearby service using the same hook
-- [references/hook-map.md](references/hook-map.md) for routing, then verify the signature in source
-
-## Choose the Seam
-
-| Need                                             | Preferred seam                                                                                     |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| Change include string for one read path          | `BeforeGetByIdAsync`, `BeforeGetPagedAsync`, `BeforeGetAllAsync`, or `BeforeGetDropdownAsync`      |
-| Add a filter shared by paged and non-paged reads | `BeforeApplyAutoFilterCoreAsync`                                                                   |
-| Add only paged access/filter logic               | `BeforeApplyAutoFilterAsync`                                                                       |
-| Enrich entities before DTO mapping               | `AfterGetByIdAsync`, `AfterGetPagedAsync`, or `AfterGetAllAsync`                                   |
-| Enrich mapped DTO/result                         | `BeforeReturnGetByIdAsync`, `BeforeReturnGetPagedAsync`, or `BeforeReturnGetAllAsync`              |
-| Validate/enrich create input                     | `BeforeCreateAsync` and `AfterMapperAsync`                                                         |
-| Validate update                                  | `BeforeUpdateAsync`                                                                                |
-| Change mapped entity after update mapping        | `AfterMappingAsync`                                                                                |
-| Synchronize aggregate children                   | [skill:cogain-child-sync], not a mapping hook workaround                                           |
-| Resolve data after child synchronization         | `AfterChildrenSyncedAsync`                                                                         |
-| Wrap create/update in WorkItem or transaction    | `ExecuteCreateWriteAsync` / `ExecuteUpdateWriteAsync`, calling `write.PersistAsync()` inside        |
-| Post-save side effect                            | `AfterCreateAsync` or `AfterUpdateAsync`; assess remote consistency first                          |
-| Delete-specific include/validation               | `GetDeleteIncludeString`, `GetEntityForDeleteAsync`, `BeforeDeleteAsync`, `BeforeDeleteByIdsAsync` |
-| Excel import/export                              | [skill:cogain-excel-import-export]                                                                 |
-
-## Procedure
-
-1. Trace the base method around the candidate hook; verify when it runs relative to mapping and `SaveChangesAsync`.
-2. Find an existing override with the same intended outcome.
-3. Override only that seam and preserve the base method's result/exception contract.
-4. If the seam is missing, prove why composition or an existing hook cannot solve the case before changing `BaseService`.
-5. Add a focused test at the derived-service level; change architecture tests when introducing a repository-wide invariant.
-
-## Boundaries
-
-- Do not override an orchestration method solely to add validation, includes, mapping, or a side effect.
-- Do not add special-case entity checks to `BaseService` when a hook or domain interface can own the behavior.
-- Do not issue a remote write inside a transaction without compensation/outbox/saga analysis.
-- Do not call `ReconcileCollections*` from new code; declare an `AggregateShape` instead ([skill:cogain-child-sync]).
-- Do not wrap `base.Create`/`base.Update` in an outer transaction; snapshot collection must run outside it and fails fast otherwise.
-- `AfterMappingAsync` runs before aggregate child synchronization; use `AfterChildrenSyncedAsync` when newly synchronized children must exist first.
-
-## Verification
-
-- Hook signature and lifecycle position match current `BaseService.cs`.
-- No shared orchestration was duplicated.
-- Mapping, transaction, remote side effects, and persistence order are explicit.
-- Targeted tests/build pass or the unverified gap is reported.
+## 3. Hard Boundaries
+- Không override orchestration chính hoặc chèn nhánh entity riêng vào `BaseService`.
+- Không gọi `ReconcileCollections*` (dùng `AggregateShape`); không tự viết kiểm trùng mã khi đã dùng `[CodeGeneration]` + `CodeReservationScope`.
+- Không bọc `base.Create`/`base.Update` trong outer transaction (snapshot thu thập ngoài transaction sẽ fail-fast); lưu ý `AfterMappingAsync` chạy *trước* child sync (`AfterChildrenSyncedAsync` chạy *sau*).
+- Không gọi remote write trong transaction mà thiếu compensation/outbox/saga.

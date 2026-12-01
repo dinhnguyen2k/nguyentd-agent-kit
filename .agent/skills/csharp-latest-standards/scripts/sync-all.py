@@ -4,10 +4,13 @@ Master Sync Script — Chạy tất cả scripts cào dữ liệu tuần tự.
 Fail-safe: 1 script fail không ảnh hưởng các scripts còn lại.
 """
 
+import argparse
 import os
 import subprocess
 import sys
 from datetime import datetime
+
+sys.dont_write_bytecode = True
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 TIMEOUT_PER_SCRIPT = 15  # seconds
@@ -27,17 +30,17 @@ def run_script(script_name):
         return False
     try:
         result = subprocess.run(
-            [sys.executable, script_path],
+            [sys.executable, "-B", script_path],
             capture_output=True,
             text=True,
             timeout=TIMEOUT_PER_SCRIPT,
-            cwd=SCRIPTS_DIR
+            cwd=os.getcwd(),
         )
         if result.returncode == 0:
             print(f"  [OK]   {script_name}")
             return True
         else:
-            print(f"  [FAIL] {script_name}: {result.stderr.strip()[:100]}")
+            print(f"  [FAIL] {script_name}: {(result.stderr or result.stdout).strip()[:120]}")
             return False
     except subprocess.TimeoutExpired:
         print(f"  [TIMEOUT] {script_name} — exceeded {TIMEOUT_PER_SCRIPT}s")
@@ -47,9 +50,14 @@ def run_script(script_name):
         return False
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Fetch C#/.NET official feed proposals into .agent/scratch/csharp-standards-proposals/ (never overwrites canonical references)."
+    )
+    parser.parse_args()
+
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"{'='*50}")
-    print(f"  .NET Knowledge Sync — {now}")
+    print(f"  .NET Knowledge Proposal Sync — {now}")
     print(f"{'='*50}")
     
     success = 0
@@ -69,6 +77,8 @@ def main():
     print(f"\n{'='*50}")
     print(f"  Results: {success} OK | {failed} FAILED | {skipped} SKIPPED")
     print(f"{'='*50}")
+    if failed > 0 or skipped > 0:
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

@@ -11,6 +11,7 @@ import { evaluateBoundaryChecks } from "../../scripts/agent-boundary-guard.mjs";
 import {
   checkLspCircuit,
   findRepoRoot,
+  inferLspCircuitTarget,
   inferLspLanguage,
   isLspToolCall,
   normalizeToolChecks,
@@ -51,13 +52,16 @@ try {
       .trim()
       .toLowerCase();
     if (CODING_SPECIALISTS.has(subType)) {
+      const promptKey = Object.hasOwn(toolInput, "prompt")
+        ? "prompt"
+        : Object.hasOwn(toolInput, "message")
+          ? "message"
+          : "prompt";
       const prompt = String(toolInput.prompt ?? toolInput.message ?? "");
-      const lines = prompt
-        .trim()
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-      if (lines.length === 2 && lines.every((line) => /^contract_(?:ref|version):/.test(line))) {
+      const hasCanonicalRef =
+        /^contract_ref:[ \t]*\S+/m.test(prompt) && /^contract_version:[ \t]*[1-9]\d*/m.test(prompt);
+      const hasExplicitFence = /^```(?:json[ \t]+)?dispatch-contract[ \t]*\r?$/m.test(prompt);
+      if (hasCanonicalRef && !hasExplicitFence) {
         try {
           const hydrated = prepareDispatchAssignment(root, prompt);
           process.stdout.write(
@@ -65,7 +69,7 @@ try {
               hookSpecificOutput: {
                 hookEventName: "PreToolUse",
                 permissionDecision: "allow",
-                updatedInput: { ...toolInput, prompt: hydrated },
+                updatedInput: { ...toolInput, [promptKey]: hydrated },
               },
             })}\n`
           );
@@ -86,7 +90,7 @@ try {
   }
 
   if (isLspToolCall(toolName, toolInput)) {
-    const circuit = checkLspCircuit(root, inferLspLanguage(toolInput));
+    const circuit = checkLspCircuit(root, inferLspCircuitTarget(toolName, toolInput));
     if (!circuit.allowed) deny(circuit.reason);
     process.exit(0);
   }

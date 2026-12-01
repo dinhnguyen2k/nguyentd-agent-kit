@@ -5,7 +5,7 @@
 3. **Light or dark mode?** (sets foundation)
 4. **ASK USER** if not specified
 
-For detailed color theory: [color-system.md](color-system.md)
+See [decision-trees.md](../decision-trees.md) and `cogain-ui` CLI for semantic color tokens.
 
 ---
 

@@ -11,6 +11,7 @@ import { evaluateBoundaryChecks } from "../../scripts/agent-boundary-guard.mjs";
 import { prepareDispatchAssignment } from "../../scripts/dispatch-contract.mjs";
 import {
   armSessionContinuation,
+  buildChangedLinesMapFromChecks,
   checkLspCircuit,
   checkSubagentStopGate,
   evaluateMainStopGate,
@@ -29,6 +30,7 @@ import {
   recordSessionDispatch,
   recordSessionEdit,
   recordSessionToolOutcome,
+  runPostEditTsxUxCheck,
   updateSessionTodoState,
 } from "../../scripts/agent-lifecycle-core.mjs";
 
@@ -90,13 +92,10 @@ function handleDispatchPreToolUse(toolInput, root) {
   if (!CODING_SPECIALISTS.has(subagentType)) return {};
 
   const prompt = str(toolInput.prompt) ?? "";
-  const lines = prompt
-    .trim()
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const hasCanonicalRef = /^contract_ref:[ \t]*\S+/m.test(prompt) && /^contract_version:[ \t]*[1-9]\d*/m.test(prompt);
+  const hasExplicitFence = /^```(?:json[ \t]+)?dispatch-contract[ \t]*\r?$/m.test(prompt);
 
-  if (lines.length === 2 && lines.every((line) => /^contract_(?:ref|version):/.test(line))) {
+  if (hasCanonicalRef && !hasExplicitFence) {
     try {
       const hydrated = prepareDispatchAssignment(root, prompt);
       return {
@@ -215,11 +214,25 @@ export async function evaluateClaudeHook(payload, options = {}) {
       if (toolName === "Bash" && !errText) {
         const checkedPaths = extractCogainLspCheckedPaths(toolInput.command);
         if (checkedPaths.length > 0) {
-          markSessionFilesChecked(
-            root,
-            sessionId,
-            checkedPaths.map((p) => (p.startsWith("/") ? p : resolve(baseCwd, p)))
-          );
+          const outText = extractLspErrorText(payload);
+          let verifiedPaths = [];
+          try {
+            const parsed = JSON.parse(outText);
+            if (Array.isArray(parsed?.results)) {
+              verifiedPaths = parsed.results
+                .filter((r) => r?.file && !r.timedOut && !r.error && Array.isArray(r.diagnostics) && r.diagnostics.length === 0)
+                .map((r) => r.file);
+            }
+          } catch {
+            verifiedPaths = [...outText.matchAll(/^(.+?):\s+0 errors\s*$/gm)].map((m) => m[1].trim());
+          }
+          if (verifiedPaths.length > 0) {
+            markSessionFilesChecked(
+              root,
+              sessionId,
+              verifiedPaths.map((p) => (p.startsWith("/") ? p : resolve(baseCwd, p)))
+            );
+          }
         }
       }
 
@@ -227,12 +240,10 @@ export async function evaluateClaudeHook(payload, options = {}) {
       const edited = checks.map((c) => c.tool_input?.file_path).filter(Boolean);
       if (edited.length > 0) {
         recordSessionEdit(root, sessionId, edited);
-        for (const p of edited) {
-          const pDir = extractPlanDirFromPath(root, p);
-          if (pDir) armSessionContinuation(root, sessionId, { planDir: pDir });
-        }
         const codeEdited = edited.filter((p) => /\.(?:cs|ts|tsx)$/i.test(p));
-        if (codeEdited.length > 0) {
+        const tsxEdited = edited.filter((p) => /\.(?:tsx|jsx)$/i.test(p));
+        let lspMsg = "";
+        if (codeEdited.length > 0 && !errText) {
           const checkRes = await queryWarmLspCheck(codeEdited, { timeoutMs: 2200 });
           if (checkRes.ok) {
             const cleanFiles = (checkRes.results || [])
@@ -240,17 +251,33 @@ export async function evaluateClaudeHook(payload, options = {}) {
               .map((r) => r.file);
             if (cleanFiles.length > 0) markSessionFilesChecked(root, sessionId, cleanFiles);
             if (checkRes.totalErrors > 0) {
-              const msg = formatWarmLspErrors(checkRes, root);
-              if (msg) {
-                return {
-                  hookSpecificOutput: {
-                    hookEventName: "PostToolUse",
-                    additionalContext: msg,
-                  },
-                };
-              }
+              lspMsg = formatWarmLspErrors(checkRes, root) || "";
             }
           }
+        }
+
+        let uxMsg = "";
+        if (tsxEdited.length > 0 && !errText) {
+          try {
+            const changedLinesByFile = buildChangedLinesMapFromChecks(root, checks);
+            const uxRes = await runPostEditTsxUxCheck(root, tsxEdited, {
+              changedLinesByFile,
+              confirmedOnly: true,
+            });
+            if (uxRes?.summaryText) uxMsg = `[ui-ux static audit]\n${uxRes.summaryText}`;
+          } catch {
+            /* fail-open: lỗi UI audit không làm mất kết quả LSP */
+          }
+        }
+
+        const combined = [lspMsg, uxMsg].filter(Boolean).join("\n\n");
+        if (combined) {
+          return {
+            hookSpecificOutput: {
+              hookEventName: "PostToolUse",
+              additionalContext: combined,
+            },
+          };
         }
       }
       return {};

@@ -4,7 +4,7 @@
     {
       "id": "social-source-discovery-only",
       "skills": [
-        "strategic-research"
+        "research"
       ],
       "query": "A LinkedIn post claims a new React pattern should be added to Cogain skills immediately.",
       "expected_behavior": [

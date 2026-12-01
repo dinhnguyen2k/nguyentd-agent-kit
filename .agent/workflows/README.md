@@ -7,7 +7,7 @@ Mục tiêu: giúp khám phá workflow khi công cụ không có menu `/` native
 Tên role trong workflow là phase responsibility, không tự cấp quyền code cho current agent.
 Mặc định Main discovery, chốt giải pháp, giao specialist triển khai và nghiệm thu source theo `AI_RULES.md` §6, kể cả task nhỏ hoặc một slice.
 Main chỉ code khi user giao rõ làm trực tiếp tại Main cho task hiện tại; không dispatch được specialist thì báo blocker, không tự làm thay.
-Runtime agents được đăng ký tại `.agent/contracts/agent-registry.json`: `orchestrator`, `backend-specialist`, `frontend-specialist`, `test-author`, `verifier` và `reviewer`.
+Runtime agents được đăng ký tại `.agent/contracts/agent-registry.json`: `orchestrator`, `backend-specialist`, `frontend-specialist`, `test-author`, `verifier`, `researcher` và `reviewer`.
 `verifier` và `test-author` là subagent thật, xem `.agent/harness/README.md`.
 Code review chỉ chạy khi user yêu cầu rõ ràng qua skill `code-reviewer` / `code-review` hoặc role `reviewer`.
 `AI_RULES.md` quyết định routing và luôn có ưu tiên cao hơn workflow.
@@ -44,8 +44,7 @@ Tương đương slash command:
 | `security`        | Sợ bị hack? Quét lỗ hổng và bảo mật ngay theo chuẩn Security Senior.                                  |
 | `test`            | Sợ bug khi sửa code? Viết test tự động theo chuẩn TDD Master.                                         |
 | `update-docs`     | Tự động cập nhật tài liệu khi có tính năng mới hoặc thay đổi hệ thống.                                |
-| `upgrade-agent`   | Quy trình 6 bước bảo trì hệ thống agent, kết tinh ma sát thành luật tĩnh/mẫu chuẩn và tỉa tài liệu.   |
-| `upgrade-agent`   | Nâng cấp hệ thống agent trong phiên bảo trì riêng (chẩn đoán ma sát, đẩy xuống guard, validate & sync). |
+| `upgrade-agent`   | Nâng cấp hệ thống agent trong phiên bảo trì riêng (chẩn đoán ma sát, đẩy xuống guard, tỉa tài liệu, validate & sync). |
 
 ## Maintenance Note
 

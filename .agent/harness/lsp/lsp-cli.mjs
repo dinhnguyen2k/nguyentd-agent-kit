@@ -88,10 +88,12 @@ switch (cmd) {
       process.exit(1);
     }
     const res = await postJson("/check", { files, maxSeverity: 1, timeoutMs: 8000 }, 20000);
+    const items = Array.isArray(res?.results) ? res.results : [];
+    const unverifiedCount = items.filter((item) => item?.timedOut || Boolean(item?.error)).length;
     if (jsonMode) {
       console.log(JSON.stringify(res, null, 2));
     } else {
-      for (const item of res.results || []) {
+      for (const item of items) {
         if (item.timedOut) {
           console.log(`${item.file}: TIMEOUT`);
         } else if (item.error) {
@@ -105,7 +107,9 @@ switch (cmd) {
         }
       }
     }
-    process.exit(res.totalErrors > 0 ? 2 : 0);
+    if (res?.totalErrors > 0) process.exit(2);
+    if (!res?.ok || unverifiedCount > 0 || items.length < files.length) process.exit(3);
+    process.exit(0);
   }
   case "diagnostics": {
     if (!args[1]) process.exit(1);

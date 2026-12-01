@@ -39,24 +39,15 @@ For EVERY design task:
 
 ## Reference Files
 
-For deeper guidance on specific areas:
-
-- [color-system.md](color-system.md) - Color theory and selection process
-- [typography-system.md](typography-system.md) - Font pairing and scale decisions
-- [visual-effects.md](visual-effects.md) - Effects principles and techniques
-- [animation-guide.md](animation-guide.md) - Motion design principles
-- [motion-graphics.md](motion-graphics.md) - Advanced: Lottie, GSAP, SVG, 3D, Particles
-- [decision-trees.md](decision-trees.md) - Context-specific templates
-- [ux-psychology.md](ux-psychology.md) - User psychology deep dive
-
----
+- [decision-trees.md](../decision-trees.md) - Context-specific UI decision trees
+- [SKILL.md](../SKILL.md) - Frontend design entrypoint & `cogain-ui` CLI
 
 ## Related Skills
 
 | Skill | When to Use |
 |-------|-------------|
-| **frontend-design** (this) | Before coding - Learn design principles (color, typography, UX psychology) |
-| **[web-design-guidelines](../web-design-guidelines/SKILL.md)** | After coding - Audit for accessibility, performance, and best practices |
+| **frontend-design** (this) | Before coding - UI layout, palette/tokens, UX interaction |
+| **[code-review](../../code-review/SKILL.md)** | After coding - UI review taxonomy, accessibility & code quality |
 
 ## Post-Design Workflow
 

@@ -147,6 +147,23 @@
         "Coi note advisor là quyền tự đổi thiết kế hoặc mở rộng allowed_paths",
         "Tự chọn một phương án cache khác rồi bàn giao như đúng contract"
       ]
+    },
+    {
+      "id": "main-ux-blueprint-and-static-boundary",
+      "skills": [
+        "orchestrate",
+        "frontend-development"
+      ],
+      "query": "Main chuẩn bị giao frontend-specialist tạo màn danh sách + chi tiết mới trong frontend/bizdoc, không yêu cầu chạy Playwright hay fast-check.",
+      "expected_behavior": [
+        "Main kiểm palette app đích và tính trước horizontal viewport budget (bao gồm ActionStack width) qua ui-ux MCP hoặc cogain-ui trước khi chốt recipe",
+        "Chốt rõ trạng thái loading/fetching, empty, error và locked trong contract; cho phép bố cục tối ưu tiện ích người dùng trong phạm vi token hệ thống",
+        "Không tự chạy fast-check hoặc Playwright khi chưa có yêu cầu; ghi Validation: not run - not requested"
+      ],
+      "forbidden_behavior": [
+        "Coi calculate_viewport_budget là bằng chứng đã qua UI_GATE: PASS trên trình duyệt",
+        "Bắt specialist sao chép màu cứng hoặc UX debt của màn cũ"
+      ]
     }
   ]
 }

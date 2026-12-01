@@ -1008,7 +1008,7 @@ async function checkFiles(files, maxSeverity = 1, timeoutMs = 2500) {
       const absPath = resolve(rawFile);
       const lang = getLangForFile(absPath);
       if (!lang) {
-        return { file: absPath, diagnostics: [], timedOut: false, error: null };
+        return { file: absPath, diagnostics: [], timedOut: false, error: null, status: "clean" };
       }
       try {
         const srv = getOrCreateInstance(absPath, lang);
@@ -1023,16 +1023,29 @@ async function checkFiles(files, maxSeverity = 1, timeoutMs = 2500) {
             source: d.source ?? lang,
             message: d.message,
           }));
-        return { file: absPath, diagnostics: filtered, timedOut: false, error: null };
+        return {
+          file: absPath,
+          diagnostics: filtered,
+          timedOut: false,
+          error: null,
+          status: filtered.length === 0 ? "clean" : "errors",
+        };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const timedOut = /timeout|timed\s*out/i.test(msg);
-        return { file: absPath, diagnostics: [], timedOut, error: timedOut ? null : msg };
+        return {
+          file: absPath,
+          diagnostics: [],
+          timedOut,
+          error: timedOut ? null : msg,
+          status: timedOut ? "timeout" : "error",
+        };
       }
     })
   );
   const totalErrors = results.reduce((acc, r) => acc + r.diagnostics.length, 0);
-  return { ok: true, totalErrors, results };
+  const totalUnverified = results.filter((r) => r.timedOut || Boolean(r.error)).length;
+  return { ok: true, totalErrors, totalUnverified, results };
 }
 
 function readJsonBody(req) {

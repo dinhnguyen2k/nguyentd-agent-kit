@@ -19,6 +19,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -47,6 +48,7 @@ const AGENT_SUBPATHS = [
   "rules",
   "scripts",
   "skills",
+  "tools",
   "workflows",
 ];
 
@@ -59,12 +61,14 @@ const EXCLUDED_SEGMENTS = new Set([
   "artifacts",
   "task-manifests",
   "node_modules",
+  "target",
   "__pycache__",
   ".DS_Store",
 ]);
 
 const EXCLUDED_EXACT_OR_PREFIX = [
   ".agent/SKILLS.md",
+  ".agent/scripts/sys_watcher.py",
   ".agent/skills/cogain-gitlab-mr",
   ".agent/workflows/create-mr.md",
   ".agent/workflows/create-tag.md",
@@ -79,9 +83,9 @@ const INTERNAL_CONTENT_RE = new RegExp(
 );
 const SECRET_LEAK_RE =
   /\b(?:glpat-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/;
-const LOCAL_USER_PATH_RE = new RegExp(["", "(?:home|Users)", "[A-Za-z0-9._-]+", ""].join("/"));
+const LOCAL_USER_PATH_RE = new RegExp(`(?:/(?:home|Users)/[A-Za-z0-9._-]+/|/mnt/[a-zA-Z]/Users/[A-Za-z0-9._-]+/)`);
 
-const TEXT_EXT_RE = /\.(?:md|mjs|cjs|js|ts|tsx|json|yml|yaml|toml|sh|py|txt|csv)$/i;
+const TEXT_EXT_RE = /\.(?:md|mjs|cjs|js|ts|tsx|json|yml|yaml|toml|sh|py|rs|lock|c|h|txt|csv)$/i;
 
 function parseArgs(argv) {
   const opts = {
@@ -121,7 +125,7 @@ function parseArgs(argv) {
 function isExcludedRel(relPath) {
   const norm = relPath.replace(/\\/g, "/");
   const parts = norm.split("/");
-  if (parts.some((p) => EXCLUDED_SEGMENTS.has(p) || p.startsWith(".temp-"))) return true;
+  if (parts.some((p) => EXCLUDED_SEGMENTS.has(p) || p.startsWith(".temp-") || p.endsWith(".pyc"))) return true;
   return EXCLUDED_EXACT_OR_PREFIX.some((prefix) => norm === prefix || norm.startsWith(`${prefix}/`));
 }
 
@@ -239,6 +243,8 @@ function main() {
   const skippedInternal = [];
   const leakErrors = [];
 
+  // Preflight toàn bộ đường dẫn, symlink và nội dung trước khi chạm đĩa kit để không bao giờ để lại trạng thái nửa mới nửa cũ.
+  const pendingOps = [];
   for (const rel of candidates) {
     const src = join(project, rel);
     const dst = join(kit, rel);
@@ -254,11 +260,7 @@ function main() {
       const sameLink = dstExists && lstatSync(dst).isSymbolicLink() && readlinkSync(dst) === target;
       if (!sameLink) {
         dstExists ? updated.push(rel) : added.push(rel);
-        if (!checkOnly) {
-          mkdirSync(dirname(dst), { recursive: true });
-          if (dstExists) unlinkSync(dst);
-          symlinkSync(target, dst);
-        }
+        pendingOps.push({ kind: "symlink", rel, dst, target, dstExists });
       }
       continue;
     }
@@ -291,17 +293,81 @@ function main() {
     const isSame = dstExists && lstatSync(dst).isFile() && readFileSync(dst).equals(outBuf);
     if (!isSame) {
       dstExists ? updated.push(rel) : added.push(rel);
-      if (!checkOnly) {
-        mkdirSync(dirname(dst), { recursive: true });
-        writeFileSync(dst, outBuf, { mode: statSync(src).mode });
-      }
+      pendingOps.push({ kind: "file", rel, dst, outBuf, mode: statSync(src).mode, dstExists });
     }
   }
 
   if (leakErrors.length > 0) {
-    console.error("✖ Chặn đồng bộ do phát hiện dữ liệu nhạy cảm hoặc đường dẫn cục bộ:");
+    console.error("✖ Chặn đồng bộ ngay tại preflight (chưa ghi tệp nào ra kit) do phát hiện dữ liệu nhạy cảm hoặc đường dẫn cục bộ:");
     for (const err of leakErrors) console.error(`  - ${err}`);
     process.exit(2);
+  }
+
+  const backups = [];
+  const rollbackAll = () => {
+    for (const b of backups.reverse()) {
+      try {
+        if (b.kind === "missing") unlinkSync(b.dst);
+        else if (b.kind === "symlink") {
+          try { unlinkSync(b.dst); } catch { /* ignore */ }
+          symlinkSync(b.target, b.dst);
+        } else if (b.kind === "move") {
+          try { mkdirSync(dirname(b.from), { recursive: true }); } catch { /* ignore */ }
+          renameSync(b.to, b.from);
+        } else {
+          mkdirSync(dirname(b.dst), { recursive: true });
+          writeFileSync(b.dst, b.buf, { mode: b.mode });
+        }
+      } catch {
+        /* best effort restore */
+      }
+    }
+  };
+
+  const realKitRoot = existsSync(kit) ? realpathSync(kit) : resolve(kit);
+  const ensureSafeKitTarget = (dstPath) => {
+    const parent = dirname(dstPath);
+    mkdirSync(parent, { recursive: true });
+    const realParent = realpathSync(parent);
+    if (realParent !== realKitRoot && !realParent.startsWith(`${realKitRoot}/`)) {
+      throw new Error(`Từ chối ghi xuyên symlink ra ngoài thư mục kit: ${dstPath} -> ${realParent}`);
+    }
+    try {
+      const st = lstatSync(dstPath);
+      if (st.isSymbolicLink()) unlinkSync(dstPath);
+    } catch {
+      /* target does not exist */
+    }
+  };
+
+  if (!checkOnly) {
+    try {
+      for (const op of pendingOps) {
+        if (op.dstExists) {
+          try {
+            const st = lstatSync(op.dst);
+            backups.push(
+              st.isSymbolicLink()
+                ? { kind: "symlink", dst: op.dst, target: readlinkSync(op.dst) }
+                : { kind: "file", dst: op.dst, buf: readFileSync(op.dst), mode: st.mode }
+            );
+          } catch {
+            /* ignore */
+          }
+        } else {
+          backups.push({ kind: "missing", dst: op.dst });
+        }
+        ensureSafeKitTarget(op.dst);
+        if (op.kind === "symlink") {
+          symlinkSync(op.target, op.dst);
+        } else {
+          writeFileSync(op.dst, op.outBuf, { mode: op.mode });
+        }
+      }
+    } catch (err) {
+      rollbackAll();
+      throw err;
+    }
   }
 
   // Tự động di chuyển các skill đã đưa vào danh sách cách ly trong skill-governance.json sang .agent/quarantine/skills/ trên kit.
@@ -315,9 +381,15 @@ function main() {
       if (existsSync(activeInKit)) {
         quarantinedMoved.push(`.agent/skills/${item.name} -> .agent/quarantine/skills/${item.name}`);
         if (!checkOnly) {
-          mkdirSync(dirname(quarantineInKit), { recursive: true });
-          if (existsSync(quarantineInKit)) rmSync(quarantineInKit, { recursive: true, force: true });
-          renameSync(activeInKit, quarantineInKit);
+          try {
+            mkdirSync(dirname(quarantineInKit), { recursive: true });
+            if (existsSync(quarantineInKit)) rmSync(quarantineInKit, { recursive: true, force: true });
+            renameSync(activeInKit, quarantineInKit);
+            backups.push({ kind: "move", from: activeInKit, to: quarantineInKit });
+          } catch (err) {
+            rollbackAll();
+            throw err;
+          }
         }
       }
     }
@@ -331,7 +403,21 @@ function main() {
       if (!wf.endsWith(".md") || wf === "README.md") continue;
       if (!existsSync(join(projWfDir, wf))) {
         removedStaleWorkflows.push(`.agent/workflows/${wf}`);
-        if (!checkOnly) rmSync(join(kitWfDir, wf), { force: true });
+        if (!checkOnly) {
+          const wfPath = join(kitWfDir, wf);
+          try {
+            const st = lstatSync(wfPath);
+            backups.push(
+              st.isSymbolicLink()
+                ? { kind: "symlink", dst: wfPath, target: readlinkSync(wfPath) }
+                : { kind: "file", dst: wfPath, buf: readFileSync(wfPath), mode: st.mode }
+            );
+            rmSync(wfPath, { force: true });
+          } catch (err) {
+            rollbackAll();
+            throw err;
+          }
+        }
       }
     }
   }
@@ -359,10 +445,16 @@ function main() {
   }
 
   console.log("\n=== Chạy kiểm định trên kho kit & cập nhật SKILLS.md ===");
-  execFileSync(process.execPath, [".agent/scripts/validate-agent-system.mjs", "--write-catalog"], {
-    cwd: kit,
-    stdio: "inherit",
-  });
+  try {
+    execFileSync(process.execPath, [".agent/scripts/validate-agent-system.mjs", "--write-catalog"], {
+      cwd: kit,
+      stdio: "inherit",
+    });
+  } catch (err) {
+    console.error("✖ Kiểm định kit thất bại; đang hoàn tác các tệp vừa ghi...");
+    rollbackAll();
+    throw err;
+  }
 
   if (commitMessage) {
     const status = execFileSync("git", ["-C", kit, "status", "--porcelain"], { encoding: "utf8" }).trim();
@@ -370,7 +462,9 @@ function main() {
       console.log("Không có thay đổi mới trên kho kit để commit.");
       return;
     }
-    execFileSync("git", ["-C", kit, "add", "-A"], { stdio: "inherit" });
+    execFileSync("git", ["-C", kit, "add", "-A", "--", ".agent", ...ROOT_FILES.filter((f) => existsSync(join(kit, f)))], {
+      stdio: "inherit",
+    });
     execFileSync("git", ["-C", kit, "commit", "-m", commitMessage], { stdio: "inherit" });
     if (push) {
       execFileSync("git", ["-C", kit, "push", "origin", "main"], { stdio: "inherit" });

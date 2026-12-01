@@ -4,7 +4,8 @@
   "base_files": [
     "AGENTS.md",
     "AI_RULES.md",
-    ".agent/rules/GEMINI.md"
+    ".agent/rules/GEMINI.md",
+    ".agent/rules/execution-safety.md"
   ],
   "profiles": {
     "backend-specialist": {
@@ -43,6 +44,11 @@
       "file": ".agent/agents/researcher.md",
       "domain_rule": null,
       "auto_glob_rules": []
+    },
+    "reviewer": {
+      "file": ".agent/agents/reviewer.md",
+      "domain_rule": null,
+      "auto_glob_rules": []
     }
   },
   "core_codebase_files": [
@@ -56,6 +62,7 @@
     "profile_max_bytes": 7200,
     "fast_max_estimated_tokens": 8000,
     "standard_max_estimated_tokens": 11500,
+    "effective_standard_max_estimated_tokens": 13500,
     "governed_core_max_estimated_tokens": 20000
   }
 }

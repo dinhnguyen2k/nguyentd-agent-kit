@@ -22,7 +22,7 @@ Không tự động chặn hay tự động chạy sau mỗi task viết code th
    ```bash
    bash .agent/scripts/ci-parity.sh
    ```
-   Script dùng cache fingerprint, chỉ kiểm tra target bị thay đổi (backend qua `fast-build.sh`, frontend qua `fast-check.sh`).
+   Script mặc định chạy chế độ nhanh (`tsgo` + Vite fast-check + tối đa 12 luồng CPU) và dùng cache fingerprint theo target bị thay đổi; chỉ truyền `--prod-parity` hoặc `--strict` khi user yêu cầu rõ.
 4. **Báo cáo kết quả**:
    - `pass`: Đạt các tiêu chí review D1-D10 (không ngụ ý đã chạy build/CI nếu user không yêu cầu validation; khi đó ghi `Validation: not run - not requested`).
    - `rework`: Có finding kỹ thuật cần xử lý kèm `<file>:<line>`.

@@ -6,6 +6,8 @@ Chọn bố cục theo tác vụ, không theo danh sách recipe cố định; đ
 ## 1. Trạng thái dữ liệu và tương tác
 
 - Mọi màn hình hoặc panel dữ liệu phải xử lý đủ bốn trạng thái: loading, empty, error và disabled.
+- Khi dùng `CustomTable` hoặc `ReportDetailTable` với TanStack Query, phân tách `loading={query.isLoading} fetching={query.isFetching}` (`custom-table.tsx:1697,1703`) để refetch nền không xóa trắng bảng thành skeleton; trạng thái khóa/đã phát hành (`isLocked`) hiển thị badge/chỉ báo trạng thái sạch thay vì checklist lỗi đỏ.
+- Tránh để tổng nhóm 1 dòng (`group.count === 1`) khi thông tin dòng đã hiển thị đủ trên dòng đơn.
 - Panel chi tiết (như vùng detail của `MasterDetailLayout`) dùng `QueryStateGate` (`frontend/shared/components/query-state-gate.tsx`).
 - Khi dùng `QueryStateGate`, bắt buộc kiểm tra `selected` trước `isLoading` vì TanStack Query v5 để query disabled ở `status === 'pending'` nên đảo thứ tự sẽ gây treo trạng thái tải vĩnh viễn.
 - Khi cần hiển thị lỗi tải kèm nút thử lại tại chỗ, dùng `QueryErrorAlert` (`frontend/shared/components/query-error-alert.tsx`) với prop `onRetry`.
@@ -23,8 +25,9 @@ Chọn bố cục theo tác vụ, không theo danh sách recipe cố định; đ
 - Trang danh sách CRUD thường dùng `TableToolbar` (`frontend/shared/components/custom/table-toolbar.tsx`) và `CustomTable`; chỉ dùng `MasterDetailLayout` (`frontend/shared/components/master-detail-layout.tsx`) khi tác vụ cần giữ danh sách và chi tiết trong cùng ngữ cảnh.
 - Trang báo cáo dùng `ReportLayout`, `ReportPanel`, `ReportSummaryTable`, `ReportDetailTable` và `ReportFilterChips` (`frontend/shared/components/report-layout.tsx`).
 - Trang form hoặc trang chi tiết độc lập dùng `Container` (`frontend/shared/components/container.tsx`) với `variant="default"` cho màn bảng hoặc `variant="card"` cho form và chi tiết độc lập.
-- Giữ nguyên token semantic do theme của app đích cung cấp (`--background`, `--foreground`, `--card`, `--popover`, `--primary`, `--primary-hover`, `--destructive`, `--border`, `--input`, `--ring`, `--muted`, `--muted-foreground` nếu có).
-- Không tự chế màu nền, mã hex cứng hoặc bóng đổ mới thay cho token hiện có.
+- Giữ nguyên token semantic do theme của app đích cung cấp (`--background`, `--foreground`, `--card`, `--popover`, `--primary`, `--primary-hover`, `--destructive`, `--border`, `--input`, `--ring`, `--muted`, `--muted-foreground` ở cả `:root` và `.dark`). Khi tạo màn mới, khóa màu + primitive nhưng tự do tối ưu bố cục, phân cấp và số thao tác cho tiện ích người dùng (không sao chép UX debt của màn cũ, bỏ vỏ tab 1 tab dư thừa).
+- Không tự chế màu nền, mã hex cứng hoặc màu Tailwind thô (`bg-red-500`, `text-blue-600`, ...) trong JSX route (trừ file `@react-pdf/renderer` hoặc thuộc tính hình học SVG).
+- Tính trước ngân sách chiều ngang qua `ui-ux` MCP (`calculate_viewport_budget`) theo zoom (`use-zoom.tsx`), sidebar 2 cấp (`parent-sidebar-constants.ts`), khung `WorkItemDetailLayout` (80/20 ngang) hoặc `MasterDetailLayout` (70/30 dọc) và rộng cột thao tác `ActionStack`.
 - `Card` (`frontend/shared/ui/card.tsx`) giữ nguyên `shadow-sm`, viền chuẩn và nền `--card`.
 - Không lồng quá hai tầng khối và không bọc `CustomTable` vào thêm một `Card` có padding thừa bên ngoài vì bảng đã có khung riêng.
 - Đường chia giữa các nhóm trong menu hoặc card cần chạm sát mép khối hợp lý, tránh dùng margin âm thủ công lệch padding cha.
@@ -70,9 +73,10 @@ Chọn bố cục theo tác vụ, không theo danh sách recipe cố định; đ
 - `DialogContent` và `SheetContent` có form nhập liệu giữ mặc định `onPointerDownOutside={(e) => e.preventDefault()}` để bấm nhầm ra ngoài không làm mất dữ liệu đang nhập.
 - Modal hoặc sheet chỉ đóng chủ động qua nút đóng, nút Hủy hoặc phím `Esc`.
 - Thao tác trên dòng bảng `CustomTable` truyền qua prop `rowActions` (`RowActionsConfig` từ `@shared/components/custom/table-row-actions`).
-- `RowActionsConfig` hỗ trợ `onView`, `onEdit`, `onDelete`, `canView`, `canUpdate`, `canDelete`, `editDisabledReason`, `deleteDisabledReason` và tự co số nút hiển thị theo bề rộng bảng (`maxVisible` mặc định 3, co còn 2 dưới 768px và 1 dưới 480px).
+- `RowActionsConfig` hỗ trợ `onView`, `onEdit`, `onDelete`, `canView`, `canUpdate`, `canDelete`, `editDisabledReason`, `deleteDisabledReason` và tự co số nút hiển thị theo bề rộng bảng (`maxVisible` mặc định 3, co còn 2 dưới 768px và 1 dưới 480px); mọi `ActionItem` dùng `element` tùy biến phải khai báo `width` dương hữu hạn.
+- `CustomSelect` (`@shared/components/custom/custom-select`) nhận prop **`onChangeValue`** (KHÔNG phải `onValueChange` như `LazyCombobox`).
 - Cấm tự dựng cột `id: 'actions'` và state `DeleteConfirm` riêng trong từng route danh sách.
-- Bảng con nhập liệu (`useFieldArray`) dùng `ResizableWrapTable` (`frontend/shared/components/resizable-wrap-table.tsx`) với `headerVariant="sub-primary"`, `isSubTable`, `disableEntryAnimation` và `useFieldRowActions` (`frontend/shared/hooks/use-field-row-actions.ts`) để đồng bộ cụm nút `ActionStack` (`mode="row"`) chuẩn `CustomTable`.
+- Bảng con nhập liệu (`useFieldArray`) dùng `ResizableWrapTable` (`frontend/shared/components/resizable-wrap-table.tsx`) với `headerVariant="sub-primary"`, `isSubTable`, `disableEntryAnimation` và `useFieldRowActions` (`frontend/shared/hooks/use-field-row-actions.ts`); lưu ý bug hiện hữu tại `resizable-wrap-table.tsx:1547-1558` render `footer=` ngoài `</table>`, nên tránh thêm mới `footer=` trên `ResizableWrapTable` (dùng summary bar riêng hoặc `CustomTable enableFooter`).
 - Khóa cứng độ rộng pixel cho cột checkbox (`40px`), cột `STT` (`defaultWidth: 48, minWidth: 48, maxWidth: 48`) và cột `Thao tác`, chỉ phân bổ phần dư khung nhìn cho các cột dữ liệu co giãn.
 - Mọi thao tác xóa hàng loạt (`Xóa hết` hoặc xóa các dòng đang chọn) trên bảng nhập liệu nháp không thể hoàn tác bắt buộc phải xác nhận qua `DeleteConfirm` trước khi thực thi.
 

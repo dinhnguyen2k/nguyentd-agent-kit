@@ -5,7 +5,7 @@
 # Trong Claude Code, gõ trực tiếp ở ô nhập:  ! .agent/scripts/agent-role.sh verifier
 #
 #   agent-role.sh                 -> hiện role hiện tại
-#   agent-role.sh verifier        -> mở cổng chạy test suite (TTL 8h)
+#   agent-role.sh verifier        -> mở cổng chạy test suite (TTL 14h)
 #   agent-role.sh test-author     -> mở cổng ghi backend/tests/**
 #   agent-role.sh maintainer      -> mở cổng sửa file cấu hình enforcement
 #   agent-role.sh clear           -> quay lại implementer (chặt nhất)
@@ -40,7 +40,7 @@ show() {
 arg="${1:-show}"
 
 case "$arg" in
-  show|--show|-s)
+  show|status|--show|-s)
     show
     ;;
   clear|reset|off)

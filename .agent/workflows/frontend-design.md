@@ -32,10 +32,10 @@ $ARGUMENTS
 **Execution role**: `frontend-specialist` + `integration role`
 **Mission**: Tạo blueprint có thể triển khai.
 - Output: blueprint trong câu trả lời; chỉ ghi `UI-SPEC-<slug>.md` (hoặc cập nhật spec liên quan nếu đã tồn tại) khi user yêu cầu lưu.
-- Bắt buộc nêu:
-  1. Layout structure + information hierarchy
-  2. Component map (shared vs app-local)
-  3. State/data flow (query/mutation/form state)
+- Bắt buộc nêu (dùng `ui-ux` MCP hoặc `cogain-ui` kiểm palette và chiều ngang trước khi viết TSX):
+  1. Mục tiêu người dùng, phân cấp thông tin và thiết kế tối ưu tiện ích (không copy mù quáng UX debt của màn cũ)
+  2. Component map (`@shared/ui` / `@shared/components` vs app-local) + khóa semantic tokens của app đích
+  3. Horizontal viewport budget (theo `zoomPercent`, sidebar 2 cấp, `ActionStack`) + State/data flow (`loading/fetching/empty/error/locked`)
   4. Accessibility & performance checkpoints
 - Chốt blueprint đủ để triển khai. Chỉ hỏi user xác nhận khi còn quyết định mở có hệ quả đáng kể đến workflow, nghiệp vụ trải nghiệm hoặc phạm vi; không đặt gate xác nhận vô điều kiện trước mọi implementation.
 

@@ -23,7 +23,7 @@ Dùng router `frontend-development` đã nạp; chỉ đọc skill hoặc phần
 
 ## UI đúng điểm chạm
 
-- Tạo/mở rộng UI/form/dialog: đọc `cogain-ui-guide.md`, bám màn anh em cùng họ do Main chốt (toolbar/tab, mật độ pane/dialog, `ColumnCode`/`DoubleLineCell`/`tabular-nums`, `ActionStack`, `-`, cấm UUID thô).
+- Tạo/mở rộng UI/form/dialog: đọc `cogain-ui-guide.md`, dùng `ui-ux` MCP (hoặc `cogain-ui`) để khóa đúng semantic CSS tokens của app đích (`--primary`, `--background`, `--foreground`, `--destructive`, `--border`, `--muted-foreground`), kiểm primitive `@shared/ui` / `@shared/components` và tính trước viewport budget chiều ngang (bao gồm `ActionStack` width); **màn anh em chỉ để tham khảo cấu trúc tác vụ, KHÔNG sao chép mẫu màu cứng hoặc bố cục rườm rà cũ — thiết kế lại tối ưu tiện ích người dùng trong ranh giới đã chốt** (`ColumnCode`/`DoubleLineCell`/`tabular-nums`, `ActionStack`, `-`, cấm UUID thô).
 - Sửa logic/query/service thuần túy không tự đổi UI; trái contract hoặc vượt phạm vi thì trả Main.
 
 ## Bất biến frontend
