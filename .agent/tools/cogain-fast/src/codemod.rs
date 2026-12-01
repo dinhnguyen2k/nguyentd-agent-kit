@@ -1276,6 +1276,86 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("");
+    if cmd == "verify-fixtures" {
+        let mut r_arg: Option<String> = None;
+        let mut idx = 1;
+        while idx < args.len() {
+            if args[idx] == "--root" && idx + 1 < args.len() {
+                idx += 1;
+                r_arg = Some(args[idx].clone());
+            }
+            idx += 1;
+        }
+        let root = match resolve_target_root(r_arg.as_deref()) {
+            Ok(r) => r,
+            Err((msg, code)) => {
+                println!("{}", serde_json::to_string_pretty(&json!({ "status": "failed", "error": msg })).unwrap());
+                return code;
+            }
+        };
+        struct FixCase {
+            tx: TransformId,
+            file: &'static str,
+            exact_changes: Option<usize>,
+            min_changes: Option<usize>,
+            min_findings: Option<usize>,
+            min_skipped: Option<usize>,
+        }
+        let cases = [
+            FixCase { tx: TransformId::QueryInitialLoading, file: ".agent/skills/codemod/fixtures/sample-table.fixture.tsx", exact_changes: None, min_changes: Some(1), min_findings: Some(2), min_skipped: None },
+            FixCase { tx: TransformId::QueryInitialLoading, file: ".agent/skills/codemod/fixtures/ambiguous-table.fixture.tsx", exact_changes: Some(0), min_changes: None, min_findings: None, min_skipped: Some(4) },
+            FixCase { tx: TransformId::ZodGuid, file: ".agent/skills/codemod/fixtures/zod-and-route.fixture.ts", exact_changes: Some(1), min_changes: None, min_findings: Some(2), min_skipped: Some(2) },
+            FixCase { tx: TransformId::RouteSearchOptional, file: ".agent/skills/codemod/fixtures/zod-and-route.fixture.ts", exact_changes: Some(1), min_changes: None, min_findings: Some(1), min_skipped: Some(2) },
+            FixCase { tx: TransformId::LucideNamedImport, file: ".agent/skills/codemod/fixtures/lucide-ns.fixture.tsx", exact_changes: Some(1), min_changes: None, min_findings: Some(1), min_skipped: None },
+            FixCase { tx: TransformId::LucideNamedImport, file: ".agent/skills/codemod/fixtures/lucide-ns-collision.fixture.tsx", exact_changes: Some(0), min_changes: None, min_findings: None, min_skipped: Some(1) },
+            FixCase { tx: TransformId::ApplySortkeyMapping, file: ".agent/skills/codemod/fixtures/sortkey-columns.fixture.ts", exact_changes: Some(1), min_changes: None, min_findings: Some(1), min_skipped: Some(1) },
+        ];
+        let fix_errs: Vec<String> = cases
+            .par_iter()
+            .filter_map(|c| {
+                let abs = root.join(c.file);
+                if !abs.exists() {
+                    return Some(format!(".agent/skills/codemod: missing fixture '{}'", c.file));
+                }
+                let Ok(src) = fs::read_to_string(&abs) else {
+                    return Some(format!("codemod fixture {}:{}: read failed", c.tx.as_str(), c.file));
+                };
+                let plan = plan_for_file(c.tx, &abs, c.file, &src, None);
+                let changes_len = usize::from(!plan.edits.is_empty());
+                if let Some(ex) = c.exact_changes {
+                    if changes_len != ex {
+                        return Some(format!("codemod fixture {}:{}: expected {} changes, got {}", c.tx.as_str(), c.file, ex, changes_len));
+                    }
+                }
+                if let Some(mc) = c.min_changes {
+                    if changes_len < mc {
+                        return Some(format!("codemod fixture {}:{}: expected >={} changes, got {}", c.tx.as_str(), c.file, mc, changes_len));
+                    }
+                }
+                if let Some(mf) = c.min_findings {
+                    if plan.findings.len() < mf {
+                        return Some(format!("codemod fixture {}:{}: expected >={} findings, got {}", c.tx.as_str(), c.file, mf, plan.findings.len()));
+                    }
+                }
+                if let Some(ms) = c.min_skipped {
+                    if plan.skipped.len() < ms {
+                        return Some(format!("codemod fixture {}:{}: expected >={} skipped, got {}", c.tx.as_str(), c.file, ms, plan.skipped.len()));
+                    }
+                }
+                None
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "status": if fix_errs.is_empty() { "ok" } else { "failed" },
+                "checked": cases.len(),
+                "errors": fix_errs
+            }))
+            .unwrap()
+        );
+        return if fix_errs.is_empty() { EXIT_OK } else { EXIT_FAIL };
+    }
     if !matches!(cmd, "list" | "preview" | "apply") {
         return emit_out(want_json, false, &json!({
             "schema_version": SCHEMA_VERSION,

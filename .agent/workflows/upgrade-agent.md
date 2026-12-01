@@ -18,8 +18,8 @@ Không dọn state/log, cài wiring, đồng bộ Agent Kit hay đổi quyền p
 1. **Mở quyền `maintainer` (tạm thời trong phiên bảo trì)**:
    - Người dùng mở cổng: `.agent/scripts/agent-role.sh maintainer` (hoặc cấp quyền `maintainer` cho phiên nâng cấp).
 2. **Dọn rác quá 10 ngày, tổng hợp ma sát & kiểm toán độ trôi 3 chiều**:
-   - Chạy `node .agent/scripts/prune-agent-state.mjs --days 10` để dọn sạch phân tích, plan và log quá 10 ngày (giữ nguyên `.planning/codebase/` và `.planning/errors/ERRORS.md`).
-   - Chạy `node .agent/scripts/summarize-friction.mjs` để đọc `.agent/reports/agent-friction.jsonl`, `.agent/reports/boundary-guard.log` và `enforcement.allowlist` trong `.agent/contracts/agent-registry.json`.
+   - Chạy `bash .agent/scripts/cogain-fast.sh prune-state --days 10` để dọn sạch phân tích, plan và log quá 10 ngày (giữ nguyên `.planning/codebase/` và `.planning/errors/ERRORS.md`).
+   - Chạy `bash .agent/scripts/cogain-fast.sh summarize-friction` để đọc `.agent/reports/agent-friction.jsonl`, `.agent/reports/boundary-guard.log` và `enforcement.allowlist` trong `.agent/contracts/agent-registry.json`.
    - Rà soát độ trôi giữa **Code thực tế ↔ Tài liệu/Rule/Skill ↔ Khuôn mẫu** (`.agent/contracts/archetype-exemplars.json`): xử lý allowlist đã/sắp hết hạn `expires_at`, rule bị nghi chặn nhầm và tài liệu lỗi thời.
    - Báo cáo ma sát gồm cả log lịch sử: đối chiếu ngày, mã hiện tại và mẫu hồi quy trước khi sửa luật.
    - Với ca đọc bị báo là ghi, xác định harness, tên công cụ và đối số đã khử bí mật để kiểm tra lớp ánh xạ; riêng đường dẫn trong log `DENY` không đủ căn cứ để nới quyền.
@@ -30,7 +30,7 @@ Không dọn state/log, cài wiring, đồng bộ Agent Kit hay đổi quyền p
 4. **Kiểm tra toàn hệ thống & đồng bộ catalog**:
    - Chạy `node .agent/scripts/validate-agent-system.mjs --write-catalog` (xác nhận `0 error(s)`, kiểm đủ `guard-fixtures.json`, `allowlist`, `archetype-exemplars.json` và `context-budget.json`).
 5. **Đồng bộ wiring harness, worktree & kho Agent Kit**:
-   - Chạy `bash .agent/scripts/install-harness-wiring.sh` và `COGAIN_AGENT_ROLE=maintainer python3 .agent/scripts/treehouse_harness.py --all` (khi có Treehouse worktree).
+   - Chạy `bash .agent/scripts/install-harness-wiring.sh` và `COGAIN_AGENT_ROLE=maintainer bash .agent/scripts/cogain-fast.sh treehouse --all` (khi có Treehouse worktree).
    - Chạy `node .agent/scripts/sync-agent-kit.mjs` để tự động lọc khử riêng tư, đồng bộ sang `~/nguyentd-agent-kit` và kiểm định độc lập trên kho kit (chỉ thêm `--commit "<thông điệp>" --push` khi người dùng yêu cầu đẩy lên GitHub).
 6. **Đóng quyền `maintainer` & mở phiên mới**:
    - Chạy `.agent/scripts/agent-role.sh clear` để quay về `implementer` và mở phiên làm việc mới để harness nạp hook/profile mới.

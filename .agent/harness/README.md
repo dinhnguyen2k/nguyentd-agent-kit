@@ -22,13 +22,13 @@ Chỉ kiểm tra: `bash .agent/scripts/install-harness-wiring.sh --check`
 
 ## Treehouse: một nguồn policy cho các worktree
 
-Allowlist nằm tại `SHARED_PATHS` và `LOCAL_LINKS` trong `.agent/scripts/treehouse_harness.py`, không chia sẻ nguyên `.agent`.
+Allowlist nằm tại `SHARED_PATHS` và `LOCAL_LINKS` trong `.agent/tools/cogain-fast/src/sys_tools.rs` (lệnh `cogain-fast treehouse`), không chia sẻ nguyên `.agent`.
 Rule/entry, workflow, nguồn OMP/AGY, registry và schema/validator của contract trỏ về repo gốc; `.omp` và `.agents` dùng liên kết tương đối tới nguồn chuẩn trong worktree.
 Sửa qua bất kỳ symlink nào cũng sửa nguồn chung và ảnh hưởng mọi Treehouse đã nối, không cần watcher hoặc chạy lại sync.
 
 Chuyển các Treehouse hiện có của cùng repo:
 ```bash
-COGAIN_AGENT_ROLE=maintainer python3 .agent/scripts/treehouse_harness.py --all
+COGAIN_AGENT_ROLE=maintainer bash .agent/scripts/cogain-fast.sh treehouse --all
 ```
 Chỉ chạy khi user cho phép rõ ràng bước maintainer; biến role chỉ có hiệu lực cho lệnh này, không lưu role state.
 Công cụ chỉ nhận linked worktree đang tồn tại dưới `~/.treehouse` và kiểm cùng Git common directory trước khi ghi.
@@ -74,7 +74,7 @@ Luật thực thi gồm: R1 chạy test, R2 ghi cây test, R3 sửa file enforce
 R5/R6/R8/R9 khai báo bằng pattern và chạy trước các luật khác; R5 không in lệnh vào log.
 R5 cho phép đọc password từ file cấu hình vào env ngay trong lệnh, ví dụ `PGPASSWORD="$(jq -r '.ConnectionStrings.DefaultConnection' <appsettings.json> | sed -E 's/.*Password=([^;]*).*/\1/')" psql ...`, hoặc dùng `~/.pgpass`; không echo/in giá trị.
 Harness nào có cơ chế chạy lệnh trước mỗi tool call thì nối vào đây, không viết lại luật lần thứ hai.
-Nâng cấp luật/skill/harness thực hiện theo chu trình 6 bước `/upgrade-agent` (`.agent/workflows/upgrade-agent.md`) từ hộp thư `.agent/reports/agent-friction.jsonl` và `node .agent/scripts/summarize-friction.mjs`.
+Nâng cấp luật/skill/harness thực hiện theo chu trình 6 bước `/upgrade-agent` (`.agent/workflows/upgrade-agent.md`) từ hộp thư `.agent/reports/agent-friction.jsonl` và `bash .agent/scripts/cogain-fast.sh summarize-friction`.
 
 ## Subagent thật và nạp theo chế độ (Mode-Specific Loading)
 

@@ -7,7 +7,7 @@ Main điều phối, giữ quyền quyết định và tổng hợp cuối cùng
 ## 1. Bước 0 Bắt buộc: Bản đồ Kiểm kê Định lượng (`Baseline Structural Census`)
 
 Trước khi chia nhánh hoặc kết luận bất kỳ điều gì:
-- Main chạy `node .agent/scripts/code-inventory.mjs`:
+- Main chạy `bash .agent/scripts/cogain-fast.sh inventory`:
   - `--mode hotspots` để khóa danh sách các tệp mã nguồn thuần lớn nhất theo từng phân hệ và các thư mục đặc biệt ngoài luồng chính (`.agent/`, `.planning/`, `docs/adr/`).
   - `--mode mechanisms` để quét 5 trục cơ chế xuyên phân hệ (`Saga/Lifecycle/Compensation`, `AggregateShape/Snapshot/Import`, `MassTransit/ScheduledTasks/PubSub`, `Permission/Lock/Auth`, `BuildingBlocks/Shared`).
   - `--mode git-author` (khi tổng hợp đóng góp theo tác giả/thời gian) để có số liệu từng tháng/quý, từng phân hệ và top 30 tệp đóng góp nhiều nhất, triệt tiêu thiên kiến chỉ nhìn tháng cuối hoặc nhìn `docs/adr/`.
@@ -33,7 +33,7 @@ Trước khi chia nhánh hoặc kết luận bất kỳ điều gì:
 
 **CẤM trả lời ngay sau Pha 1** với mọi cuộc nghiên cứu chuyên sâu:
 1. Main tổng hợp đầy đủ phát hiện từ Pha 1 thành **Bản nháp Tổng hợp** (không gọt bỏ các hệ thống lõi lớn để làm đẹp bố cục).
-2. Main khởi chạy **1 nhánh `researcher` độc lập hoàn toàn mới** (`swarm` `action: "add"` với tiền tố `gap1`, kế thừa model mạnh của phiên chính; hoặc `invoke_subagent` `Model: "inherit"`), cung cấp: Bản nháp Tổng hợp + kết quả `code-inventory.mjs` Bước 0.
+2. Main khởi chạy **1 nhánh `researcher` độc lập hoàn toàn mới** (`swarm` `action: "add"` với tiền tố `gap1`, kế thừa model mạnh của phiên chính; hoặc `invoke_subagent` `Model: "inherit"`), cung cấp: Bản nháp Tổng hợp + kết quả `cogain-fast inventory` Bước 0.
 3. Nhiệm vụ duy nhất của `Gap-Auditor`:
    - Đối chiếu Bản nháp với bảng `hotspots`, `mechanisms`, `git-author`, `callers` và cây mã nguồn thực tế.
    - Chỉ ra chính xác: (a) các hệ thống lõi, vòng đời, Saga, consumer, job hoặc tính năng lớn đang bị thiếu hoàn toàn hoặc bị gọt mỏng; (b) các số liệu/luận điểm trong Bản nháp chưa khớp source hoặc bị thiên kiến tháng gần nhất/ADR.

@@ -19,7 +19,7 @@ bash .agent/scripts/cogain-fast.sh check-parity enums --json
 bash .agent/scripts/cogain-fast.sh check-parity proto --base origin/develop --json
 
 # Gọi thử endpoint GET loopback dev (chỉ đọc, no-redirect, kiểm AutoFilter params, redact secret)
-node .agent/skills/api-patterns/scripts/cogain-api.mjs get --url http://localhost:5000/api/... --check-autofilter --json
+bash .agent/scripts/cogain-fast.sh api-probe get --url http://localhost:5000/api/... --check-autofilter --json
 ```
 
 ## 2. Design Decision Checklist

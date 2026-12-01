@@ -7,20 +7,20 @@ metadata:
 
 # PostgreSQL Design & Read-Only Inspection
 
-## 1. Read-Only DB Inspector CLI (`pg-readonly.mjs`)
+## 1. Read-Only DB Inspector CLI (`cogain-fast pg-readonly`)
 Dùng CLI này thay cho lệnh `psql` kèm mật khẩu trực tiếp (chống lộ secret `R5-secret-inline`, chạy trong `BEGIN TRANSACTION READ ONLY` + timeout 5s + tự ẩn cột nhạy cảm):
 
 ```bash
-node .agent/skills/postgresql/scripts/pg-readonly.mjs tables --service ServiceDesk --json
-node .agent/skills/postgresql/scripts/pg-readonly.mjs columns --service ServiceDesk --table work_items --json
-node .agent/skills/postgresql/scripts/pg-readonly.mjs indexes --service ServiceDesk --table work_items --json
-node .agent/skills/postgresql/scripts/pg-readonly.mjs explain --service ServiceDesk --sql "SELECT id FROM work_items LIMIT 10" --json
+bash .agent/scripts/cogain-fast.sh pg-readonly tables --service ServiceDesk --json
+bash .agent/scripts/cogain-fast.sh pg-readonly columns --service ServiceDesk --table work_items --json
+bash .agent/scripts/cogain-fast.sh pg-readonly indexes --service ServiceDesk --table work_items --json
+bash .agent/scripts/cogain-fast.sh pg-readonly explain --service ServiceDesk --sql "SELECT id FROM work_items LIMIT 10" --json
 ```
 
 ## 2. Hard DoD Extension (Mandatory for Schema/Index/Query Changes)
 1. **Access patterns**: liệt kê 1-3 truy vấn đại diện (`list`, `detail`, `report/job`) và phân biệt tải `OLTP` vs `Report`.
 2. **Index-to-query mapping**: mọi index mới/sửa phải khớp predicate & thứ tự cột (`equality` trước `range`/`sort`); cột FK mặc định phải có index; unique trên bảng soft-delete cần `.HasFilter("\"deleted_date\" IS NULL")`.
-3. **Plan evidence**: đính kèm `EXPLAIN` (dùng `pg-readonly.mjs explain`), tránh `Seq Scan` / `Nested Loop` thừa trên bảng lớn.
+3. **Plan evidence**: đính kèm `EXPLAIN` (dùng `cogain-fast.sh pg-readonly explain`), tránh `Seq Scan` / `Nested Loop` thừa trên bảng lớn.
 4. **Migration safety**: đánh giá rủi ro khóa bảng (`CREATE INDEX CONCURRENTLY` không chạy trong transaction) và kế hoạch rollback (`backend.md` §4.6).
 
 ## 3. Core Cogain Modeling Rules & Modules

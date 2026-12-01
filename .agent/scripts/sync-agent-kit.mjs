@@ -68,7 +68,6 @@ const EXCLUDED_SEGMENTS = new Set([
 
 const EXCLUDED_EXACT_OR_PREFIX = [
   ".agent/SKILLS.md",
-  ".agent/scripts/sys_watcher.py",
   ".agent/skills/cogain-gitlab-mr",
   ".agent/workflows/create-mr.md",
   ".agent/workflows/create-tag.md",
@@ -370,8 +369,80 @@ function main() {
     }
   }
 
-  // Tự động di chuyển các skill đã đưa vào danh sách cách ly trong skill-governance.json sang .agent/quarantine/skills/ trên kit.
+  // Dọn các tệp lỗi thời trên kit (nằm dưới AGENT_SUBPATHS nhưng không còn trong dự án nguồn).
+  const candidateSet = new Set(candidates.map((p) => p.replace(/\\/g, "/")));
+  const quarantinedSkillSet = new Set();
   const govPath = join(project, ".agent", "knowledge", "skill-governance.json");
+  if (existsSync(govPath)) {
+    const gov = JSON.parse(readFileSync(govPath, "utf8"));
+    for (const item of gov.quarantinedSkills || []) {
+      if (item?.name) quarantinedSkillSet.add(item.name);
+    }
+  }
+  const skippedInternalSet = new Set(skippedInternal.map((p) => p.replace(/\\/g, "/")));
+  const staleKitFiles = [];
+  const walkKit = (rel) => {
+    const norm = rel.replace(/\\/g, "/");
+    if (isExcludedRel(norm)) return;
+    if (norm.startsWith(".agent/skills/")) {
+      const skillName = norm.split("/")[2];
+      if (skillName && quarantinedSkillSet.has(skillName)) return;
+    }
+    const full = join(kit, norm);
+    let st;
+    try {
+      st = lstatSync(full);
+    } catch {
+      return;
+    }
+    if (st.isSymbolicLink() || st.isFile()) {
+      if (!candidateSet.has(norm) && !skippedInternalSet.has(norm)) {
+        staleKitFiles.push(norm);
+      }
+      return;
+    }
+    if (st.isDirectory()) {
+      for (const entry of readdirSync(full).sort()) {
+        walkKit(posix.join(norm, entry));
+      }
+    }
+  };
+  for (const sub of AGENT_SUBPATHS) {
+    walkKit(posix.join(".agent", sub));
+  }
+  if (!checkOnly && staleKitFiles.length > 0) {
+    const touchedParents = new Set();
+    try {
+      for (const rel of staleKitFiles) {
+        const full = join(kit, rel);
+        const st = lstatSync(full);
+        backups.push(
+          st.isSymbolicLink()
+            ? { kind: "symlink", dst: full, target: readlinkSync(full) }
+            : { kind: "file", dst: full, buf: readFileSync(full), mode: st.mode }
+        );
+        rmSync(full, { force: true });
+        touchedParents.add(dirname(full));
+      }
+      const subpathRoots = new Set(AGENT_SUBPATHS.map((s) => join(kit, ".agent", s)));
+      for (const startDir of touchedParents) {
+        let cur = startDir;
+        while (cur.startsWith(join(kit, ".agent")) && !subpathRoots.has(cur) && existsSync(cur)) {
+          if (readdirSync(cur).length === 0) {
+            rmSync(cur, { recursive: true, force: true });
+            cur = dirname(cur);
+          } else {
+            break;
+          }
+        }
+      }
+    } catch (err) {
+      rollbackAll();
+      throw err;
+    }
+  }
+
+  // Tự động di chuyển các skill đã đưa vào danh sách cách ly trong skill-governance.json sang .agent/quarantine/skills/ trên kit.
   if (existsSync(govPath)) {
     const gov = JSON.parse(readFileSync(govPath, "utf8"));
     for (const item of gov.quarantinedSkills || []) {
@@ -395,43 +466,18 @@ function main() {
     }
   }
 
-  // Dọn các workflow đã gỡ khỏi dự án nguồn (trừ README.md).
-  const kitWfDir = join(kit, ".agent", "workflows");
-  const projWfDir = join(project, ".agent", "workflows");
-  if (existsSync(kitWfDir) && existsSync(projWfDir)) {
-    for (const wf of readdirSync(kitWfDir).sort()) {
-      if (!wf.endsWith(".md") || wf === "README.md") continue;
-      if (!existsSync(join(projWfDir, wf))) {
-        removedStaleWorkflows.push(`.agent/workflows/${wf}`);
-        if (!checkOnly) {
-          const wfPath = join(kitWfDir, wf);
-          try {
-            const st = lstatSync(wfPath);
-            backups.push(
-              st.isSymbolicLink()
-                ? { kind: "symlink", dst: wfPath, target: readlinkSync(wfPath) }
-                : { kind: "file", dst: wfPath, buf: readFileSync(wfPath), mode: st.mode }
-            );
-            rmSync(wfPath, { force: true });
-          } catch (err) {
-            rollbackAll();
-            throw err;
-          }
-        }
-      }
-    }
-  }
-
-  const totalChanges = added.length + updated.length + quarantinedMoved.length + removedStaleWorkflows.length;
+  const totalChanges =
+    added.length + updated.length + quarantinedMoved.length + staleKitFiles.length + removedStaleWorkflows.length;
   console.log(`=== Đồng bộ Agent Kit (${checkOnly ? "KIỂM TRA TRƯỚC" : "GHI THẬT"}) ===`);
   console.log(`Nguồn : ${project}`);
   console.log(`Đích  : ${kit}`);
   console.log(
-    `Mới: ${added.length} | Cập nhật: ${updated.length} | Cách ly skill: ${quarantinedMoved.length} | Gỡ workflow cũ: ${removedStaleWorkflows.length} | Bỏ qua nội bộ: ${skippedInternal.length}`
+    `Mới: ${added.length} | Cập nhật: ${updated.length} | Cách ly skill: ${quarantinedMoved.length} | Gỡ tệp cũ: ${staleKitFiles.length} | Gỡ workflow cũ: ${removedStaleWorkflows.length} | Bỏ qua nội bộ: ${skippedInternal.length}`
   );
   for (const f of added) console.log(`  [+] ${f}`);
   for (const f of updated) console.log(`  [~] ${f}`);
   for (const f of quarantinedMoved) console.log(`  [quarantine] ${f}`);
+  for (const f of staleKitFiles) console.log(`  [-] ${f}`);
   for (const f of removedStaleWorkflows) console.log(`  [-] ${f}`);
   for (const f of skippedInternal) console.log(`  [skip-internal] ${f} (giữ bản trung lập trên kit)`);
 

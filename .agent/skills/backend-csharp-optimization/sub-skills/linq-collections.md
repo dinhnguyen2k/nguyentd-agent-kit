@@ -6,38 +6,38 @@ Sử dụng Sub-Skill này khi anh làm việc với mã nguồn C# (.NET 8) li�
 
 ## 🚀 Kịch bản Rà soát tự động (Automated Linter Tool)
 
-Sub-Skill này đi kèm với một **Tool rà soát tự động** bằng Python đặt tại:
-`[scan-linq.py](../scripts/scan-linq.py)`
+Sub-Skill này đi kèm với **Tool rà soát tự động bằng Rust (`cogain-fast scan-linq`)** đặt tại:
+[cogain-fast.sh](../../../scripts/cogain-fast.sh)
 
 ### Cách sử dụng khi kiểm tra hiệu năng LINQ (on-demand):
 Chạy công cụ quét nhanh chỉ đọc trên các tệp C# phạm vi hẹp khi tối ưu hiệu năng hoặc theo yêu cầu user (`AI_RULES.md` §2):
 ```bash
-python3 -B .agent/skills/backend-csharp-optimization/scripts/scan-linq.py --no-report
+bash .agent/scripts/cogain-fast.sh scan-linq --no-report
 ```
 
 Nếu cần quét đúng file đang xử lý:
 ```bash
-python3 .agent/skills/backend-csharp-optimization/scripts/scan-linq.py --files backend/src/Services/MasterData/MasterData.Services/Implement/Products/ProductService.Import.cs
+bash .agent/scripts/cogain-fast.sh scan-linq --files backend/src/Services/MasterData/MasterData.Services/Implement/Products/ProductService.Import.cs
 ```
 
 Nếu cần quét full toàn bộ backend (legacy mode):
 ```bash
-python3 .agent/skills/backend-csharp-optimization/scripts/scan-linq.py --all
+bash .agent/scripts/cogain-fast.sh scan-linq --all
 ```
 
 Nếu cần report JSON để parse tự động:
 ```bash
-python3 .agent/skills/backend-csharp-optimization/scripts/scan-linq.py --report-format json --report-file .agent/reports/scan-linq-report.json
+bash .agent/scripts/cogain-fast.sh scan-linq --report-format json --report-file .agent/reports/scan-linq-report.json
 ```
 
 Nếu muốn tự động dọn `using` không còn dùng (unused usings) chỉ trong đúng scope file đang quét:
 ```bash
-python3 .agent/skills/backend-csharp-optimization/scripts/scan-linq.py --cleanup-unused-usings
+bash .agent/scripts/cogain-fast.sh scan-linq --cleanup-unused-usings
 ```
 
 Khi cần dọn theo file cụ thể:
 ```bash
-python3 .agent/skills/backend-csharp-optimization/scripts/scan-linq.py --files backend/src/Services/MasterData/MasterData.Services/Implement/Production/SemiFinishedGoodService.Import.cs --cleanup-unused-usings
+bash .agent/scripts/cogain-fast.sh scan-linq --files backend/src/Services/MasterData/MasterData.Services/Implement/Production/SemiFinishedGoodService.Import.cs --cleanup-unused-usings
 ```
 
 Nếu script phát hiện vi phạm, hãy tiến hành sửa mã nguồn theo đúng gợi ý của script trước khi bàn giao công việc.

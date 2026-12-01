@@ -2,7 +2,7 @@
 
 | Agent | Script | Command |
 |-------|--------|---------|
-| **backend-specialist** | LINQ/collection scan | `python3 .agent/skills/backend-csharp-optimization/scripts/scan-linq.py` |
+| **backend-specialist** | LINQ/collection scan | `bash .agent/scripts/cogain-fast.sh scan-linq` |
 | **researcher** | Codebase & Git inventory | `node .agent/scripts/code-inventory.mjs` |
 | **reviewer** | Cross-service caller inventory | `node .agent/scripts/code-inventory.mjs --mode callers` |
 | **verifier** | Agent-system validation | `node .agent/scripts/validate-agent-system.mjs` |

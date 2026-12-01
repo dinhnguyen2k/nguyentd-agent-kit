@@ -10,17 +10,17 @@ metadata:
 
 Measure, analyze, optimize - in that order. No Lighthouse runner is bundled; execute profiling/benchmarks only when explicitly authorized (`AI_RULES.md` §2).
 
-## 1. Reusable CLIs (`scripts/` & Browser/DB)
+## 1. Reusable CLIs (`cogain-fast` & Browser)
 ```bash
 # Kiểm độ mới DLL backend & tiến trình Vite so với HEAD trước khi đo (tránh đo nhầm bản cũ)
-node .agent/skills/performance-profiling/scripts/runtime-freshness.mjs check --service <Svc> --port <3001..3007> --json
+bash .agent/scripts/cogain-fast.sh runtime-freshness check --service <Svc> --port <3001..3007> --json
 
 # Tính median/min/max/p95/delta% và kiểm n >= 7 lượt, drift <= 15%
-node .agent/skills/performance-profiling/scripts/runtime-freshness.mjs bench-stats --input <bench.json> --json
+bash .agent/scripts/cogain-fast.sh runtime-freshness bench-stats --input <bench.json> --json
 
 # Thu Chrome DevTools metrics + waterfall / SQL EXPLAIN ANALYZE
 node .agent/skills/playwright-skill/scripts/cogain-browser.cjs cdp-perf --app <app> --route </...> --json
-node .agent/skills/postgresql/scripts/pg-readonly.mjs explain --service <Svc> --sql "SELECT ..." --analyze --json
+bash .agent/scripts/cogain-fast.sh pg-readonly explain --service <Svc> --sql "SELECT ..." --analyze --json
 ```
 
 ## 2. Cogain Diagnostic Protocol

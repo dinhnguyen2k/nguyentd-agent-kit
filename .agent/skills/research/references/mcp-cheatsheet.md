@@ -22,8 +22,8 @@ Dùng trực tiếp các mẫu tham số chuẩn dưới đây với `call_mcp_t
 2. **Bước 2 - Truy vấn tài liệu (`query-docs`)**:
    - `ServerName`: `"context7"`, `ToolName`: `"query-docs"`, `Arguments`: `{ "libraryId": "/dotnet/entityframework.docs", "query": "global query filters soft delete navigation fixup" }`.
 
-## 3. MCP `filesystem` & Quy tắc chống tràn bộ đệm (`> 10KB`)
+## 3. Đọc tệp nhanh, MCP `filesystem` & Quy tắc chống tràn bộ đệm (`> 10KB`)
 
-- `filesystem` (`search_files` với `{ "path": "<thư_mục>", "pattern": "*Overtime*" }`) **chỉ khớp tên tệp**, không tìm chuỗi bên trong nội dung mã nguồn.
-- Để tìm nội dung chuỗi nhanh nhất: dùng công cụ `Grep` nội tại (trên Claude/OMP/App) hoặc `rg -n "<mẫu>" <thư_mục>` chỉ đọc (khi runtime cấp lệnh đọc).
-- **Tránh bẫy tràn bộ đệm**: Không gọi `filesystem:directory_tree` trên thư mục gốc và không gộp đọc quá 4 tệp lớn trong `filesystem:read_multiple_files`, vì đầu ra vượt `~10-20KB` sẽ bị ghi tràn ra tệp tạm khiến tốn gấp đôi lượt đọc lại. Luôn đọc khoanh vùng theo `StartLine` / `EndLine` (`<= 400` dòng mỗi đoạn khi đã biết vị trí).
+- Ưu tiên `read_file` native (tối đa `800` dòng/`45 KB`, không đi qua hook `PreToolUse`/`PostToolUse`), gom nhiều tệp hoặc nhiều khung `StartLine..EndLine` độc lập gọi song song trong cùng một lượt.
+- Không dùng MCP `filesystem` (`filesystem:read_multiple_files`, `filesystem:directory_tree`) để đọc mã nguồn vì vừa dính hook vừa dễ tràn bộ đệm `~10-20KB` ra tệp tạm khiến tốn gấp đôi lượt đọc lại.
+- `filesystem` (`search_files` với `{ "path": "<thư_mục>", "pattern": "*Overtime*" }`) **chỉ khớp tên tệp**, không tìm chuỗi bên trong nội dung mã nguồn. Để tìm nội dung chuỗi nhanh nhất: dùng công cụ `Grep` nội tại (trên Claude/OMP/App) hoặc `rg -n "<mẫu>" <thư_mục>` chỉ đọc (khi runtime cấp lệnh đọc).

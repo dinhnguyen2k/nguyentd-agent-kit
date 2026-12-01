@@ -1532,7 +1532,6 @@ async function validateSkillHygieneSyntaxCliRegistryAndHarnessDrift() {
 
   const scanDirs = [skillRoot, join(repoRoot, '.agent', 'scripts')];
   const pathExemptFiles = new Set([
-    '.agent/scripts/sys_watcher.py',
     '.agent/scripts/sync-agent-kit.mjs',
     '.agent/scripts/validate-agent-system.mjs',
   ]);
@@ -1606,7 +1605,11 @@ async function validateSkillHygieneSyntaxCliRegistryAndHarnessDrift() {
               : entry.runtime === 'bash' || entry.runtime === 'shell'
                 ? 'bash'
                 : process.execPath;
-          const args = entry.runtime === 'python3' ? ['-B', absEntry, '--help'] : [absEntry, '--help'];
+          const extraArgs = Array.isArray(entry.args) ? entry.args.map(String) : [];
+          const args =
+            entry.runtime === 'python3'
+              ? ['-B', absEntry, ...extraArgs, '--help']
+              : [absEntry, ...extraArgs, '--help'];
           cliHelpChecks.push({ id: entry.id, bin, args });
         }
       }
@@ -1666,109 +1669,109 @@ async function validateSkillHygieneSyntaxCliRegistryAndHarnessDrift() {
   }
 }
 
+function resolveCogainFastLauncher() {
+  const binPath = process.env.COGAIN_FAST_BIN || join(process.env.HOME || '', '.local', 'share', 'cogain-agent', 'bin', 'cogain-fast');
+  if (existsSync(binPath)) {
+    return { bin: binPath, prefixArgs: [] };
+  }
+  const shPath = join(repoRoot, '.agent', 'scripts', 'cogain-fast.sh');
+  if (existsSync(shPath)) {
+    return { bin: 'bash', prefixArgs: [shPath] };
+  }
+  return null;
+}
+
 async function validateCodemodFixtures() {
-  const codemodBin = join(skillRoot, 'codemod', 'scripts', 'codemod.mjs');
+  const launcher = resolveCogainFastLauncher();
   const fixtureDir = join(skillRoot, 'codemod', 'fixtures');
-  if (!existsSync(codemodBin) || !existsSync(fixtureDir)) return;
+  if (!launcher || !existsSync(fixtureDir)) return;
 
-  const cases = [
-    { tx: 'query-initial-loading', file: '.agent/skills/codemod/fixtures/sample-table.fixture.tsx', minChanges: 1, minFindings: 2 },
-    { tx: 'query-initial-loading', file: '.agent/skills/codemod/fixtures/ambiguous-table.fixture.tsx', exactChanges: 0, minSkipped: 4 },
-    { tx: 'zod-guid', file: '.agent/skills/codemod/fixtures/zod-and-route.fixture.ts', exactChanges: 1, minFindings: 2, minSkipped: 2 },
-    { tx: 'route-search-optional', file: '.agent/skills/codemod/fixtures/zod-and-route.fixture.ts', exactChanges: 1, minFindings: 1, minSkipped: 2 },
-    { tx: 'lucide-named-import', file: '.agent/skills/codemod/fixtures/lucide-ns.fixture.tsx', exactChanges: 1, minFindings: 1 },
-    { tx: 'lucide-named-import', file: '.agent/skills/codemod/fixtures/lucide-ns-collision.fixture.tsx', exactChanges: 0, minSkipped: 1 },
-    { tx: 'apply-sortkey-mapping', file: '.agent/skills/codemod/fixtures/sortkey-columns.fixture.ts', exactChanges: 1, minFindings: 1, minSkipped: 1 },
-  ];
-
-  await runPool(cases, 6, async (c) => {
-    if (!existsSync(join(repoRoot, c.file))) {
-      errors.push(`.agent/skills/codemod: missing fixture '${c.file}'`);
-      return;
+  try {
+    const { stdout } = await execFileAsync(
+      launcher.bin,
+      [...launcher.prefixArgs, 'codemod', 'verify-fixtures', '--root', repoRoot],
+      { cwd: repoRoot, encoding: 'utf8', timeout: 20000 }
+    );
+    const res = JSON.parse(stdout);
+    if (res?.status !== 'ok') {
+      for (const msg of Array.isArray(res?.errors) ? res.errors : ['codemod verify-fixtures failed']) {
+        errors.push(String(msg));
+      }
     }
-    try {
-      const { stdout: out } = await execFileAsync(process.execPath, [codemodBin, 'preview', '--transform', c.tx, '--paths', c.file, '--json'], {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        timeout: 15000,
-      });
-      const res = JSON.parse(out);
-      if (c.exactChanges !== undefined && res.changes.length !== c.exactChanges) {
-        errors.push(`codemod fixture ${c.tx}:${c.file}: expected ${c.exactChanges} changes, got ${res.changes.length}`);
+  } catch (err) {
+    if (isStandaloneKit && err.code === 3) return;
+    if (typeof err.stdout === 'string') {
+      try {
+        const res = JSON.parse(err.stdout);
+        for (const msg of Array.isArray(res?.errors) ? res.errors : []) {
+          errors.push(String(msg));
+        }
+        return;
+      } catch {
+        /* fallback */
       }
-      if (c.minChanges !== undefined && res.changes.length < c.minChanges) {
-        errors.push(`codemod fixture ${c.tx}:${c.file}: expected >=${c.minChanges} changes, got ${res.changes.length}`);
-      }
-      if (c.minFindings !== undefined && res.findings.length < c.minFindings) {
-        errors.push(`codemod fixture ${c.tx}:${c.file}: expected >=${c.minFindings} findings, got ${res.findings.length}`);
-      }
-      if (c.minSkipped !== undefined && res.skipped.length < c.minSkipped) {
-        errors.push(`codemod fixture ${c.tx}:${c.file}: expected >=${c.minSkipped} skipped, got ${res.skipped.length}`);
-      }
-    } catch (err) {
-      if (isStandaloneKit && err.code === 3) return;
-      errors.push(`codemod fixture ${c.tx}:${c.file}: preview failed (${err.code ?? err.message})`);
     }
-  });
+    errors.push(`codemod verify-fixtures failed (${err.code ?? err.message})`);
+  }
 }
 
 async function validateCliSecurityGates() {
+  const launcher = resolveCogainFastLauncher();
+  if (!launcher) return;
   const mustBlockJobs = [];
-  const queueBlock = (label, args) => mustBlockJobs.push({ label, args });
+  const queueBlock = (label, args) => mustBlockJobs.push({ label, args: [...launcher.prefixArgs, ...args] });
 
-  const pgCli = join(skillRoot, 'postgresql', 'scripts', 'pg-readonly.mjs');
-  if (existsSync(pgCli)) {
-    queueBlock('pg-readonly mid-line backslash', [pgCli, 'query', '--env-pg', '--sql', 'SELECT 1 \\! id #', '--json']);
-    queueBlock('pg-readonly dollar tag bypass', [pgCli, 'explain', '--env-pg', '--sql', 'SELECT 1 AS x$a$ ; DROP TABLE t ; SELECT 1 AS y$a$', '--json']);
-    queueBlock('pg-readonly non-ASCII dollar tag', [pgCli, 'explain', '--env-pg', '--sql', "select $é$ ' $é$ ; COMMIT; DROP TABLE t", '--json']);
-    queueBlock('pg-readonly CR comment bypass', [pgCli, 'explain', '--env-pg', '--sql', 'select 1 --\r; COMMIT; DROP TABLE t', '--json']);
-    queueBlock('pg-readonly E-string bypass', [pgCli, 'query', '--env-pg', '--sql', "SELECT E'\\'' ) t; DROP TABLE t -- '", '--json']);
-    queueBlock('pg-readonly unicode escape', [pgCli, 'query', '--env-pg', '--sql', 'SELECT U&"dbl\\0069nk_exec"()', '--json']);
-    queueBlock('pg-readonly dblink_exec', [pgCli, 'query', '--env-pg', '--sql', "SELECT dblink_exec('x','select 1')", '--json']);
-    queueBlock('pg-readonly SET', [pgCli, 'query', '--env-pg', '--sql', 'SET work_mem = 64', '--json']);
-    queueBlock('pg-readonly set_config', [pgCli, 'query', '--env-pg', '--sql', "SELECT set_config('statement_timeout','0',false)", '--json']);
-    queueBlock('pg-readonly pg_try_advisory_xact_lock', [pgCli, 'query', '--env-pg', '--sql', 'SELECT pg_try_advisory_xact_lock(1)', '--json']);
-    queueBlock('pg-readonly pg_notify', [pgCli, 'query', '--env-pg', '--sql', "SELECT pg_notify('c','p')", '--json']);
-    queueBlock('pg-readonly pg_stat_reset', [pgCli, 'query', '--env-pg', '--sql', 'SELECT pg_stat_reset()', '--json']);
-    queueBlock('pg-readonly loread', [pgCli, 'query', '--env-pg', '--sql', 'SELECT loread(lo_open(1,0),10)', '--json']);
+  if (existsSync(join(repoRoot, '.agent', 'tools', 'cogain-fast', 'src', 'pg_readonly.rs'))) {
+    queueBlock('pg-readonly mid-line backslash', ['pg-readonly', 'query', '--env-pg', '--sql', 'SELECT 1 \\! id #', '--json']);
+    queueBlock('pg-readonly dollar tag bypass', ['pg-readonly', 'explain', '--env-pg', '--sql', 'SELECT 1 AS x$a$ ; DROP TABLE t ; SELECT 1 AS y$a$', '--json']);
+    queueBlock('pg-readonly non-ASCII dollar tag', ['pg-readonly', 'explain', '--env-pg', '--sql', "select $é$ ' $é$ ; COMMIT; DROP TABLE t", '--json']);
+    queueBlock('pg-readonly CR comment bypass', ['pg-readonly', 'explain', '--env-pg', '--sql', 'select 1 --\r; COMMIT; DROP TABLE t', '--json']);
+    queueBlock('pg-readonly E-string bypass', ['pg-readonly', 'query', '--env-pg', '--sql', "SELECT E'\\'' ) t; DROP TABLE t -- '", '--json']);
+    queueBlock('pg-readonly unicode escape', ['pg-readonly', 'query', '--env-pg', '--sql', 'SELECT U&"dbl\\0069nk_exec"()', '--json']);
+    queueBlock('pg-readonly dblink_exec', ['pg-readonly', 'query', '--env-pg', '--sql', "SELECT dblink_exec('x','select 1')", '--json']);
+    queueBlock('pg-readonly SET', ['pg-readonly', 'query', '--env-pg', '--sql', 'SET work_mem = 64', '--json']);
+    queueBlock('pg-readonly set_config', ['pg-readonly', 'query', '--env-pg', '--sql', "SELECT set_config('statement_timeout','0',false)", '--json']);
+    queueBlock('pg-readonly pg_try_advisory_xact_lock', ['pg-readonly', 'query', '--env-pg', '--sql', 'SELECT pg_try_advisory_xact_lock(1)', '--json']);
+    queueBlock('pg-readonly pg_notify', ['pg-readonly', 'query', '--env-pg', '--sql', "SELECT pg_notify('c','p')", '--json']);
+    queueBlock('pg-readonly pg_stat_reset', ['pg-readonly', 'query', '--env-pg', '--sql', 'SELECT pg_stat_reset()', '--json']);
+    queueBlock('pg-readonly loread', ['pg-readonly', 'query', '--env-pg', '--sql', 'SELECT loread(lo_open(1,0),10)', '--json']);
   }
 
-  const dispatchCli = join(skillRoot, 'orchestrate', 'scripts', 'check-dispatch.mjs');
-  if (existsSync(dispatchCli)) {
+  if (existsSync(join(repoRoot, '.agent', 'tools', 'cogain-fast', 'src', 'dispatch_check.rs'))) {
     queueBlock('check-dispatch dotted dir overlap', [
-      dispatchCli, 'validate', '--role', 'backend-specialist',
+      'check-dispatch', 'validate', '--role', 'backend-specialist',
       '--paths-a', 'backend/src/Services/ServiceDesk/ServiceDesk.API',
       '--paths-b', 'backend/src/Services/ServiceDesk/ServiceDesk.API/Program.cs',
       '--acceptance', 'Pass', '--json',
     ]);
     queueBlock('check-dispatch bare deny dir', [
-      dispatchCli, 'validate', '--role', 'backend-specialist',
+      'check-dispatch', 'validate', '--role', 'backend-specialist',
       '--paths-a', 'backend/tests', '--acceptance', 'Pass', '--json',
     ]);
     queueBlock('check-dispatch parent glob covering deny', [
-      dispatchCli, 'validate', '--role', 'backend-specialist',
+      'check-dispatch', 'validate', '--role', 'backend-specialist',
       '--paths-a', 'backend/**', '--acceptance', 'Pass', '--json',
     ]);
     queueBlock('check-dispatch mid-segment deny wildcard', [
-      dispatchCli, 'validate', '--role', 'backend-specialist',
+      'check-dispatch', 'validate', '--role', 'backend-specialist',
       '--paths-a', 'backend/src/Services/Foo/*igrations/x.sql', '--acceptance', 'Pass', '--json',
     ]);
     queueBlock('check-dispatch wildcard covering deny dir', [
-      dispatchCli, 'validate', '--role', 'backend-specialist',
+      'check-dispatch', 'validate', '--role', 'backend-specialist',
       '--paths-a', 'backend/*/Services/Foo/x.cs', '--acceptance', 'Pass', '--json',
     ]);
     queueBlock('check-dispatch zero write_paths role', [
-      dispatchCli, 'validate', '--role', 'verifier',
+      'check-dispatch', 'validate', '--role', 'verifier',
       '--paths-a', 'backend/a.cs', '--acceptance', 'Pass', '--json',
     ]);
     queueBlock('check-dispatch glob overlap', [
-      dispatchCli, 'validate', '--role', 'frontend-specialist',
+      'check-dispatch', 'validate', '--role', 'frontend-specialist',
       '--paths-a', 'frontend/hrm/src/**/*.tsx',
       '--paths-b', 'frontend/hrm/src/routes/a.tsx',
       '--acceptance', 'Pass', '--json',
     ]);
     queueBlock('check-dispatch path traversal', [
-      dispatchCli, 'validate', '--role', 'frontend-specialist',
+      'check-dispatch', 'validate', '--role', 'frontend-specialist',
       '--paths-a', 'frontend/../.agent/rules/x.md',
       '--acceptance', 'Pass', '--json',
     ]);
@@ -1776,9 +1779,10 @@ async function validateCliSecurityGates() {
 
   await runPool(mustBlockJobs, 8, async ({ label, args }) => {
     try {
-      await execFileAsync(process.execPath, args, { cwd: repoRoot, encoding: 'utf8', timeout: 10000 });
+      await execFileAsync(launcher.bin, args, { cwd: repoRoot, encoding: 'utf8', timeout: 10000 });
       errors.push(`${label}: expected policy-deny exit 2, got 0`);
     } catch (err) {
+      if (isStandaloneKit && err.code === 3) return;
       if (err.code !== 2) {
         errors.push(`${label}: expected exit 2, got ${err.code ?? err.message}`);
       }

@@ -24,7 +24,7 @@ metadata:
 ## Raising an Objection (`BLOCK` / `FLAG` / `NOTE`)
 - Every `BLOCK` (data loss, security, broken caller) or `FLAG` (hidden coupling, N+1, silent failure) needs a concrete failure scenario (`inputs -> wrong outcome`) with `file:line`; otherwise it is a `NOTE`.
 - Inspect affected callers (`code-inventory.mjs --mode callers`) before changing shared symbols; escalate out-of-boundary caller updates to Main/user.
-- For bulk deterministic refactors, prefer `[skill:codemod]` (`codemod.mjs`) over repetitive manual edits.
+- For bulk deterministic refactors, prefer `[skill:codemod]` (`bash .agent/scripts/cogain-fast.sh codemod`) over repetitive manual edits.
 
 ## On-Demand Modules
 - Heuristics, counter-forces & pre-handoff self-check: [Heuristics](references/heuristics.md)

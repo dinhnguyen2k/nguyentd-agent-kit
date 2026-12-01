@@ -90,7 +90,7 @@ Task checkpoints and verification:
 
 Context cost is a quality and latency constraint. The tracked budget is
 `.agent/contracts/context-budget.json`; run
-`node .agent/scripts/report-agent-context.mjs` before and after policy changes.
+`bash .agent/scripts/cogain-fast.sh report-context` before and after policy changes.
 The report measures static bytes and estimates tokens conservatively. Runtime token
 usage, tool calls, validation outcome, and rework must be recorded when the harness
 exposes them; byte estimates are a fallback, not a billing metric.

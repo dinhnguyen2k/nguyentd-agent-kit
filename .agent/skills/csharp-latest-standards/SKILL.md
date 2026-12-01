@@ -52,7 +52,7 @@ If a reference has stale metadata or contradicts source code, report the mismatc
 
 ## Freshness Workflow
 
-Crawler scripts under `scripts/` are proposal inputs only. Before publishing any change:
+Proposal feed sync runs via `bash .agent/scripts/cogain-fast.sh csharp-docs-sync` (parallel Rust fetcher writing to `.agent/scratch/csharp-standards-proposals/`). Before publishing any change:
 
 1. Record source URL, source version or hash, fetched date, and applies-to version.
 2. Compare against Cogain source and package/runtime versions.
