@@ -24,26 +24,9 @@ chmod +x "$SCRIPT_DIR"/*.sh
 cp -f "$SCRIPT_DIR"/*.sh "$AGY_LSP_HOME/"
 chmod +x "$AGY_LSP_HOME"/*.sh
 
-rm -f "$AGY_LSP_HOME/bin/cogain-hook" "$AGY_LSP_HOME/bin/cogain-mcp-bridge"
-cat > "$AGY_LSP_HOME/bin/cogain-hook.tmp" <<'EOF'
-#!/usr/bin/env bash
-B="${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}"
-case "${1:-}" in
-  pre) exec "$B" hook agy-pre ;;
-  lifecycle) exec "$B" hook agy-lifecycle ;;
-  claude) exec "$B" hook claude ;;
-  *) exec "$B" hook "${1:-agy-pre}" ;;
-esac
-EOF
-chmod +x "$AGY_LSP_HOME/bin/cogain-hook.tmp"
-mv -f "$AGY_LSP_HOME/bin/cogain-hook.tmp" "$AGY_LSP_HOME/bin/cogain-hook"
-
-cat > "$AGY_LSP_HOME/bin/cogain-mcp-bridge.tmp" <<'EOF'
-#!/usr/bin/env bash
-exec "${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}" lsp-mcp "$@"
-EOF
-chmod +x "$AGY_LSP_HOME/bin/cogain-mcp-bridge.tmp"
-mv -f "$AGY_LSP_HOME/bin/cogain-mcp-bridge.tmp" "$AGY_LSP_HOME/bin/cogain-mcp-bridge"
+COGAIN_FAST_BIN="${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}"
+ln -sf "$COGAIN_FAST_BIN" "$AGY_LSP_HOME/bin/cogain-hook"
+ln -sf "$COGAIN_FAST_BIN" "$AGY_LSP_HOME/bin/cogain-mcp-bridge"
 
 if [ ! -x "$AGY_LSP_HOME/tsgo-lib/tsgo" ] && [ -d "$HOME/.cache/pnpm/dlx" ]; then
   CACHED_LIB_DIR="$(find "$HOME/.cache/pnpm/dlx" -path '*@typescript+native-preview-*/lib/tsgo' -type f 2>/dev/null | head -n 1 | xargs -r dirname || true)"
@@ -53,12 +36,7 @@ if [ ! -x "$AGY_LSP_HOME/tsgo-lib/tsgo" ] && [ -d "$HOME/.cache/pnpm/dlx" ]; the
   fi
 fi
 
-rm -f "$HOME/.local/bin/cogain-lsp"
-cat > "$HOME/.local/bin/cogain-lsp" <<'EOF'
-#!/usr/bin/env bash
-exec "${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}" lsp-cli "$@"
-EOF
-chmod +x "$HOME/.local/bin/cogain-lsp"
+ln -sf "$COGAIN_FAST_BIN" "$HOME/.local/bin/cogain-lsp"
 
 if (( RESTART_DAEMON )); then
   pkill -f "$AGY_LSP_HOME/daemon.mjs" 2>/dev/null || true

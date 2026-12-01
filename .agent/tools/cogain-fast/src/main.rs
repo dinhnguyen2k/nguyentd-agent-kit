@@ -86,7 +86,38 @@ Tùy chọn chung:
 }
 
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut raw_args = env::args();
+    let argv0 = raw_args.next().unwrap_or_default();
+    let args: Vec<String> = raw_args.collect();
+    let bin_name = std::path::Path::new(&argv0)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let bin_name = bin_name.strip_suffix(".exe").unwrap_or(bin_name);
+    match bin_name {
+        "cogain-ui" => process::exit(ui_audit::run_ui(&args)),
+        "cogain-lsp" => process::exit(lsp_daemon::run_cli(&args)),
+        "cogain-mcp-bridge" => process::exit(lsp_daemon::run_mcp(&args)),
+        "cogain-ui-mcp" => process::exit(ui_mcp::run(&args)),
+        "cogain-hook" => {
+            let mut hook_args = args;
+            if hook_args.is_empty() {
+                hook_args.push("agy-pre".to_string());
+            } else {
+                let mapped = match hook_args[0].as_str() {
+                    "pre" => Some("agy-pre"),
+                    "lifecycle" => Some("agy-lifecycle"),
+                    _ => None,
+                };
+                if let Some(m) = mapped {
+                    hook_args[0] = m.to_string();
+                }
+            }
+            process::exit(hook_runner::run(&hook_args));
+        }
+        _ => {}
+    }
+
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         print_help();
         process::exit(EXIT_OK);

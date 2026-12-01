@@ -67,10 +67,20 @@ if [ ! -f "$CRATE_DIR/Cargo.toml" ]; then
   exit 1
 fi
 
+ensure_symlinks() {
+  local bin_dir="$HOME/.local/bin"
+  mkdir -p "$bin_dir" 2>/dev/null || return 0
+  local name
+  for name in cogain-fast cogain-ui cogain-lsp cogain-hook cogain-ui-mcp cogain-mcp-bridge; do
+    ln -sf "$BIN" "$bin_dir/$name"
+  done
+}
+
 WANT_HASH="$(compute_fingerprint)"
 CUR_HASH="$(read_cur_hash)"
 
 if [ "$FORCE" -eq 0 ] && [ -x "$BIN" ] && [ "$CUR_HASH" = "$WANT_HASH" ]; then
+  ensure_symlinks
   if [ "$CHECK_ONLY" -eq 1 ]; then
     echo "ok $BIN ($WANT_HASH)"
   fi
@@ -91,6 +101,7 @@ fi
 # Double-checked locking sau khi chiếm khóa (tránh 9 tiến trình song song build/cài lặp)
 CUR_HASH="$(read_cur_hash)"
 if [ "$FORCE" -eq 0 ] && [ -x "$BIN" ] && [ "$CUR_HASH" = "$WANT_HASH" ]; then
+  ensure_symlinks
   exit 0
 fi
 
@@ -124,4 +135,5 @@ TMP_HASH="${HASH_FILE}.tmp.$$"
 printf '%s\n' "$WANT_HASH" > "$TMP_HASH"
 mv -f "$TMP_HASH" "$HASH_FILE"
 TMP_HASH=""
+ensure_symlinks
 log "✓ Đã cài cogain-fast tại $BIN ($WANT_HASH)"

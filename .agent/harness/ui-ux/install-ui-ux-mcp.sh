@@ -15,12 +15,9 @@ chmod +x "$SCRIPT_DIR/run-ui-ux-mcp.sh"
 cp -f "$SCRIPT_DIR/run-ui-ux-mcp.sh" "$UI_HOME/"
 chmod +x "$UI_HOME/run-ui-ux-mcp.sh"
 
-rm -f "$HOME/.local/bin/cogain-ui"
-cat > "$HOME/.local/bin/cogain-ui" <<'EOF'
-#!/usr/bin/env bash
-exec "${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}" ui "$@"
-EOF
-chmod +x "$HOME/.local/bin/cogain-ui"
+rm -f "$HOME/.local/bin/cogain-ui" "$HOME/.local/bin/cogain-ui-mcp"
+ln -sf "$COGAIN_FAST_BIN" "$HOME/.local/bin/cogain-ui"
+ln -sf "$COGAIN_FAST_BIN" "$HOME/.local/bin/cogain-ui-mcp"
 
 "$COGAIN_FAST_BIN" ui-mcp --install-schemas "$MCP_SCHEMA_DIR"
 echo "Installed AGY UI-UX MCP schemas into $MCP_SCHEMA_DIR and $HOME/.local/bin/cogain-ui."
