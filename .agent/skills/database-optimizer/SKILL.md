@@ -9,10 +9,10 @@ metadata:
 # Database Optimizer
 
 ## Read-Only Query & Plan Inspection
-Use `pg-readonly.mjs` to inspect indexes/constraints and collect `EXPLAIN` plans without leaking credentials (`R5`):
+Use `cogain-fast pg-readonly` to inspect indexes/constraints and collect `EXPLAIN` plans without leaking credentials (`R5`):
 ```bash
-node .agent/skills/postgresql/scripts/pg-readonly.mjs indexes --service <Service> --table <table> --json
-node .agent/skills/postgresql/scripts/pg-readonly.mjs explain --service <Service> --sql "SELECT ..." --analyze --json
+bash .agent/scripts/cogain-fast.sh pg-readonly indexes --service <Service> --table <table> --json
+bash .agent/scripts/cogain-fast.sh pg-readonly explain --service <Service> --sql "SELECT ..." --analyze --json
 ```
 
 ## Hard Output Contract (Mandatory)

@@ -1,0 +1,887 @@
+use crate::common::{resolve_target_root, to_posix_rel, EXIT_OK};
+use crate::contracts::prepare_dispatch_assignment;
+use crate::guard::{evaluate_boundary_checks_detailed, GuardOptions};
+use crate::lifecycle::{
+    arm_session_continuation, build_changed_lines_map_from_checks, check_lsp_circuit,
+    check_subagent_stop_gate, evaluate_main_stop_gate, format_warm_lsp_errors,
+    get_compaction_summary, inspect_plan_dir_remaining, mark_session_files_checked,
+    normalize_tool_checks, query_warm_lsp_check, record_lsp_outcome, record_session_dispatch,
+    record_session_edit, record_session_slice_completed, reset_session_turn_counters,
+    run_post_edit_tsx_ux_check, update_session_todo_state,
+};
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const AGY_SESSIONS_REL: &str = ".agent/scratch/.runtime/agy-sessions.json";
+const AGY_SESSION_TTL_MS: u128 = 16 * 60 * 60 * 1000;
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn find_repo_root_from(start: Option<&str>) -> Option<PathBuf> {
+    if let Some(s) = start {
+        if !s.trim().is_empty() {
+            let mut cur = PathBuf::from(s);
+            if cur.is_file() {
+                cur.pop();
+            }
+            for _ in 0..16 {
+                if cur.join(".agent/contracts/agent-registry.json").exists() {
+                    return Some(cur);
+                }
+                if !cur.pop() {
+                    break;
+                }
+            }
+        }
+    }
+    resolve_target_root(None).ok()
+}
+
+fn is_coding_specialist(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "backend-specialist" | "frontend-specialist" | "test-author"
+    )
+}
+
+fn is_known_role(role: &str) -> bool {
+    matches!(
+        role.to_ascii_lowercase().as_str(),
+        "implementer"
+            | "test-author"
+            | "verifier"
+            | "researcher"
+            | "reviewer"
+            | "code-reviewer"
+            | "maintainer"
+            | "backend-specialist"
+            | "frontend-specialist"
+    )
+}
+
+fn load_agy_sessions(root: &Path) -> Value {
+    let p = root.join(AGY_SESSIONS_REL);
+    let Ok(raw) = fs::read_to_string(&p) else {
+        return json!({ "conversations": {}, "pendingDispatches": [], "usedSwarmNames": {} });
+    };
+    let mut val: Value = serde_json::from_str(&raw).unwrap_or_else(|_| {
+        json!({ "conversations": {}, "pendingDispatches": [], "usedSwarmNames": {} })
+    });
+    let now = now_ms();
+    if let Some(convs) = val.get_mut("conversations").and_then(|v| v.as_object_mut()) {
+        let stale: Vec<String> = convs
+            .iter()
+            .filter_map(|(k, v)| {
+                let ts = v.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0) as u128;
+                if ts > 0 && now.saturating_sub(ts) > AGY_SESSION_TTL_MS {
+                    Some(k.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for k in stale {
+            convs.remove(&k);
+        }
+    }
+    val
+}
+
+fn save_agy_sessions(root: &Path, val: &Value) {
+    let p = root.join(AGY_SESSIONS_REL);
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = p.with_extension(format!("json.{}.tmp", std::process::id()));
+    if let Ok(mut f) = OpenOptions::new().create(true).truncate(true).write(true).open(&tmp) {
+        let _ = f.write_all(serde_json::to_string_pretty(val).unwrap().as_bytes());
+        let _ = f.write_all(b"\n");
+        let _ = fs::rename(&tmp, &p);
+    }
+}
+
+fn extract_agy_tool(payload: &Value) -> (String, Value) {
+    if let Some(tc) = payload.get("toolCall").and_then(|v| v.as_object()) {
+        let name = tc
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let args = tc.get("args").cloned().unwrap_or_else(|| json!({}));
+        return (name, args);
+    }
+    let name = payload
+        .get("tool_name")
+        .or_else(|| payload.get("toolName"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let args = payload
+        .get("tool_input")
+        .or_else(|| payload.get("tool_info"))
+        .or_else(|| payload.get("input"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    (name, args)
+}
+
+fn extract_contract_ref_and_ver(text: &str) -> (Option<String>, Option<u64>) {
+    let ref_re = Regex::new(r"(?m)^contract_ref:[ \t]*(\S+)").unwrap();
+    let ver_re = Regex::new(r"(?m)^contract_version:[ \t]*([1-9]\d*)").unwrap();
+    let cref = ref_re
+        .captures(text)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string());
+    let cver = ver_re
+        .captures(text)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<u64>().ok());
+    (cref, cver)
+}
+
+fn check_dispatch_gate_text(root: &Path, text: &str) -> Result<(), String> {
+    let (cref_opt, cver_opt) = extract_contract_ref_and_ver(text);
+    let has_fence = Regex::new(r"(?m)^```(?:json[ \t]+)?dispatch-contract[ \t]*\r?$")
+        .unwrap()
+        .is_match(text);
+    if let (Some(cref), Some(cver)) = (cref_opt, cver_opt) {
+        if !has_fence {
+            let res = prepare_dispatch_assignment(
+                root,
+                &json!({ "contract_ref": cref, "contract_version": cver }),
+            );
+            if res["ok"].as_bool() != Some(true) {
+                return Err(res["error"]
+                    .as_str()
+                    .unwrap_or("dispatch-contract invalid")
+                    .to_string());
+            }
+            return Ok(());
+        }
+    }
+    let has_scope = Regex::new(r"(?i)\ballowed_paths\b|\bcontract_ref:")
+        .unwrap()
+        .is_match(text);
+    let has_acc = Regex::new(r"(?i)\bacceptance\b|tiêu\s+chí\s+nghiệm\s+thu")
+        .unwrap()
+        .is_match(text);
+    if !has_scope || !has_acc {
+        return Err(
+            "Giao việc cho specialist viết code bắt buộc phải ghi rõ phạm vi đường dẫn (`allowed_paths` hoặc `contract_ref:`) VÀ tiêu chí nghiệm thu (`acceptance` hoặc `Tiêu chí nghiệm thu`).".to_string()
+        );
+    }
+    Ok(())
+}
+
+fn compute_swarm_names(args: &Value) -> Vec<String> {
+    let base = args
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if base.is_empty() {
+        return Vec::new();
+    }
+    let count = args
+        .get("tasks")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .or_else(|| args.get("n").and_then(|v| v.as_u64()).map(|n| n as usize))
+        .unwrap_or(1);
+    if count <= 1 && args.get("tasks").is_none() && args.get("n").is_none() {
+        vec![base]
+    } else {
+        (1..=count.max(1)).map(|k| format!("{base}-{k}")).collect()
+    }
+}
+
+fn is_lsp_tool_name(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l == "lsp"
+        || l.starts_with("mcp__lsp")
+        || matches!(
+            l.as_str(),
+            "find_definition"
+                | "find_references"
+                | "rename_symbol"
+                | "rename_symbol_strict"
+                | "get_diagnostics"
+                | "get_hover"
+                | "find_workspace_symbols"
+                | "find_implementation"
+                | "prepare_call_hierarchy"
+                | "get_incoming_calls"
+                | "get_outgoing_calls"
+        )
+}
+
+pub fn evaluate_agy_pre(payload: &Value) -> Value {
+    let (tool_name, args) = extract_agy_tool(payload);
+    if tool_name.trim().is_empty() {
+        return json!({ "decision": "allow" });
+    }
+    let lower = tool_name.to_ascii_lowercase();
+    let cwd_s = payload.get("cwd").and_then(|v| v.as_str());
+    let ws_s = payload
+        .get("workspacePaths")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str());
+    let Some(root) = find_repo_root_from(cwd_s).or_else(|| find_repo_root_from(ws_s)) else {
+        return json!({ "decision": "allow" });
+    };
+
+    if is_lsp_tool_name(&lower) {
+        let circ = check_lsp_circuit(&root);
+        if circ.get("state").and_then(|v| v.as_str()) == Some("OPEN") {
+            return json!({
+                "decision": "deny",
+                "reason": "[boundary-guard] LSP circuit breaker đang OPEN (server lỗi liên tiếp); hãy dùng `rg` hoặc chờ TTL 4 phút."
+            });
+        }
+        return json!({ "decision": "allow" });
+    }
+
+    if lower == "invoke_subagent" {
+        let ws_mode = args
+            .get("workspace")
+            .or_else(|| args.get("Workspace"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if ws_mode == "branch" {
+            return json!({
+                "decision": "deny",
+                "reason": "[boundary-guard] Không dùng workspace: 'branch' vì tệp hook .agents/ bị gitignore nên bản clone độc lập thiếu hook bảo vệ."
+            });
+        }
+        let tn = args
+            .get("TypeName")
+            .or_else(|| args.get("typeName"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if is_coding_specialist(tn) {
+            return json!({
+                "decision": "deny",
+                "reason": format!("[boundary-guard] Trên AGY, invoke_subagent không cấp công cụ sửa tệp/chạy lệnh cho '{tn}'. Hãy điều phối qua swarm (action: \"add\").")
+            });
+        }
+        let prompt = args
+            .get("Prompt")
+            .or_else(|| args.get("prompt"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if is_known_role(tn) {
+            let (cref, _) = extract_contract_ref_and_ver(prompt);
+            let conv_id = payload
+                .get("conversationId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("default");
+            record_session_dispatch(&root, conv_id, tn, cref.as_deref());
+        }
+        return json!({ "decision": "allow" });
+    }
+
+    if lower == "swarm"
+        && args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .eq_ignore_ascii_case("add")
+    {
+        let ws_mode = args
+            .get("workspace")
+            .or_else(|| args.get("Workspace"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if ws_mode == "branch" {
+            return json!({
+                "decision": "deny",
+                "reason": "[boundary-guard] Không dùng workspace: 'branch' trong swarm."
+            });
+        }
+        let conv_id = payload
+            .get("conversationId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default");
+        let names = compute_swarm_names(&args);
+        if !names.is_empty() {
+            let mut state = load_agy_sessions(&root);
+            let dup = state
+                .pointer(&format!("/usedSwarmNames/{conv_id}/names"))
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    names
+                        .iter()
+                        .find(|n| arr.iter().any(|x| x.as_str() == Some(n.as_str())))
+                })
+                .cloned();
+            if let Some(d) = dup {
+                return json!({
+                    "decision": "deny",
+                    "reason": format!("[boundary-guard] Tên worker swarm '{d}' đã dùng ở đợt trước trong phiên này. Hãy đổi tiền tố tên theo đợt mới.")
+                });
+            }
+            let brief = args.get("brief").and_then(|v| v.as_str()).unwrap_or("");
+            if let Err(reason) = check_dispatch_gate_text(&root, brief) {
+                return json!({
+                    "decision": "deny",
+                    "reason": format!("[boundary-guard] {reason}")
+                });
+            }
+            let used = state
+                .as_object_mut()
+                .unwrap()
+                .entry("usedSwarmNames")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap()
+                .entry(conv_id.to_string())
+                .or_insert_with(|| json!({ "names": [] }))
+                .as_object_mut()
+                .unwrap()
+                .entry("names")
+                .or_insert_with(|| json!([]))
+                .as_array_mut();
+            if let Some(arr) = used {
+                for n in names {
+                    if !arr.iter().any(|v| v.as_str() == Some(&n)) {
+                        arr.push(json!(n));
+                    }
+                }
+            }
+            save_agy_sessions(&root, &state);
+        }
+        return json!({ "decision": "allow" });
+    }
+
+    let base_cwd = cwd_s
+        .or(ws_s)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.clone());
+    let checks = normalize_tool_checks(&tool_name, &args, &base_cwd);
+    if checks.is_empty() {
+        return json!({ "decision": "allow" });
+    }
+
+    let conv_id = payload
+        .get("conversationId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let state = load_agy_sessions(&root);
+    let agent_name = payload
+        .get("agentName")
+        .or_else(|| payload.get("agent_type"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            state
+                .pointer(&format!("/conversations/{conv_id}/role"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        });
+
+    let opts = GuardOptions {
+        root: Some(root),
+        sandbox: false,
+        agent_name,
+        ..Default::default()
+    };
+    let decision = evaluate_boundary_checks_detailed(&checks, &opts);
+    if decision.blocked {
+        json!({
+            "decision": "deny",
+            "reason": format!("[boundary-guard] {}", decision.reason.unwrap_or_default())
+        })
+    } else {
+        json!({ "decision": "allow" })
+    }
+}
+
+pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
+    let event_name = payload
+        .get("hookEventName")
+        .or_else(|| payload.get("event"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let cwd_s = payload.get("cwd").and_then(|v| v.as_str());
+    let ws_s = payload
+        .get("workspacePaths")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str());
+    let Some(root) = find_repo_root_from(cwd_s).or_else(|| find_repo_root_from(ws_s)) else {
+        return json!({});
+    };
+    let conv_id = payload
+        .get("conversationId")
+        .or_else(|| payload.get("session_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("default");
+
+    match event_name {
+        "PostToolUse" => {
+            let (tool_name, args) = extract_agy_tool(payload);
+            let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
+            let checks = normalize_tool_checks(&tool_name, &args, &base_cwd);
+            let mut notices = Vec::new();
+            let mut touched_files = Vec::new();
+            for chk in &checks {
+                if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
+                    record_session_edit(&root, conv_id, fp);
+                    touched_files.push(fp.to_string());
+                }
+            }
+            if !checks.is_empty() {
+                let changed = build_changed_lines_map_from_checks(&root, &checks);
+                if let Some(ux) = run_post_edit_tsx_ux_check(&root, &checks, Some(&changed)) {
+                    notices.push(format!("[ui-ux-ast]\n{ux}"));
+                }
+                let lsp_targets: Vec<String> = touched_files
+                    .iter()
+                    .filter(|p| {
+                        let l = p.to_ascii_lowercase();
+                        l.ends_with(".ts") || l.ends_with(".tsx") || l.ends_with(".cs")
+                    })
+                    .cloned()
+                    .collect();
+                if !lsp_targets.is_empty() {
+                    if let Ok(resp) = query_warm_lsp_check(&root, &lsp_targets) {
+                        let errs = format_warm_lsp_errors(&resp, 5);
+                        if !errs.is_empty() {
+                            notices.push(format!("[warm-lsp]\n{errs}"));
+                        }
+                        mark_session_files_checked(&root, conv_id, Some(&lsp_targets));
+                    }
+                }
+            }
+            if notices.is_empty() {
+                json!({})
+            } else {
+                json!({ "additionalContext": notices.join("\n\n") })
+            }
+        }
+        "Stop" => {
+            let txt = payload
+                .get("lastAssistantMessage")
+                .or_else(|| payload.get("last_assistant_message"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let active = payload
+                .get("stopHookActive")
+                .or_else(|| payload.get("stop_hook_active"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if let Some(reason) = evaluate_main_stop_gate(&root, conv_id, txt, active) {
+                json!({ "decision": "block", "reason": reason })
+            } else {
+                json!({})
+            }
+        }
+        _ => json!({}),
+    }
+}
+
+pub fn evaluate_claude_hook(payload: &Value) -> Value {
+    let event_name = payload
+        .get("hook_event_name")
+        .or_else(|| payload.get("hookEventName"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("PreToolUse");
+    let cwd_s = payload.get("cwd").and_then(|v| v.as_str());
+    let Some(root) = find_repo_root_from(cwd_s) else {
+        return json!({});
+    };
+    let session_id = payload
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("default");
+
+    match event_name {
+        "PreToolUse" => {
+            let (tool_name, args) = extract_agy_tool(payload);
+            let lower = tool_name.to_ascii_lowercase();
+            if is_lsp_tool_name(&lower) {
+                let circ = check_lsp_circuit(&root);
+                if circ.get("state").and_then(|v| v.as_str()) == Some("OPEN") {
+                    return json!({
+                        "hookSpecificOutput": {
+                            "hookEventName": "PreToolUse",
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": "[boundary-guard] LSP circuit breaker đang OPEN; dùng rg hoặc đợi TTL."
+                        }
+                    });
+                }
+                return json!({});
+            }
+            if lower == "agent" || lower == "task" {
+                let sub_type = args
+                    .get("subagent_type")
+                    .or_else(|| args.get("agent_type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if is_coding_specialist(sub_type) {
+                    let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+                    if let Err(reason) = check_dispatch_gate_text(&root, prompt) {
+                        return json!({
+                            "hookSpecificOutput": {
+                                "hookEventName": "PreToolUse",
+                                "permissionDecision": "deny",
+                                "permissionDecisionReason": format!("[dispatch-gate] {reason}")
+                            }
+                        });
+                    }
+                }
+                return json!({});
+            }
+            let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
+            let checks = normalize_tool_checks(&tool_name, &args, &base_cwd);
+            if checks.is_empty() {
+                return json!({});
+            }
+            let agent_name = payload
+                .get("agent_type")
+                .or_else(|| payload.get("subagent_type"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let opts = GuardOptions {
+                root: Some(root),
+                agent_name,
+                ..Default::default()
+            };
+            let decision = evaluate_boundary_checks_detailed(&checks, &opts);
+            if decision.blocked {
+                let reason = decision.reason.unwrap_or_default();
+                json!({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": reason
+                    },
+                    "systemMessage": format!("[boundary-guard] {reason}")
+                })
+            } else {
+                json!({})
+            }
+        }
+        "PostToolUse" => {
+            let (tool_name, args) = extract_agy_tool(payload);
+            let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
+            let checks = normalize_tool_checks(&tool_name, &args, &base_cwd);
+            for chk in &checks {
+                if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
+                    record_session_edit(&root, session_id, fp);
+                }
+            }
+            let changed = build_changed_lines_map_from_checks(&root, &checks);
+            if let Some(ux) = run_post_edit_tsx_ux_check(&root, &checks, Some(&changed)) {
+                json!({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PostToolUse",
+                        "additionalContext": format!("[ui-ux-ast]\n{ux}")
+                    }
+                })
+            } else {
+                json!({})
+            }
+        }
+        "PreCompact" => {
+            let summary = get_compaction_summary(&root, session_id);
+            if summary.is_empty() {
+                json!({})
+            } else {
+                json!({ "systemMessage": summary })
+            }
+        }
+        "Stop" => {
+            let txt = payload
+                .get("last_assistant_message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let active = payload
+                .get("stop_hook_active")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if let Some(reason) = evaluate_main_stop_gate(&root, session_id, txt, active) {
+                json!({ "decision": "block", "reason": reason })
+            } else {
+                json!({})
+            }
+        }
+        "SubagentStop" => {
+            let agent = payload
+                .get("agent_type")
+                .or_else(|| payload.get("subagent_type"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let out = payload
+                .get("last_assistant_message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if let Some(reason) = check_subagent_stop_gate(&root, agent, session_id, out) {
+                json!({ "decision": "block", "reason": reason })
+            } else {
+                json!({})
+            }
+        }
+        _ => json!({}),
+    }
+}
+
+pub fn evaluate_codex_hook(payload: &Value) -> Value {
+    let mut claude_shape = payload.clone();
+    if let Some(m) = claude_shape.as_object_mut() {
+        m.entry("hook_event_name")
+            .or_insert_with(|| json!("PreToolUse"));
+    }
+    evaluate_claude_hook(&claude_shape)
+}
+
+pub fn evaluate_omp_guard(payload: &Value) -> Value {
+    let cwd_s = payload.get("cwd").and_then(|v| v.as_str());
+    let Some(root) = find_repo_root_from(cwd_s) else {
+        return json!({});
+    };
+    let tool_name = payload
+        .get("toolName")
+        .or_else(|| payload.get("tool_name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
+    let is_sub = payload.get("isSub").and_then(|v| v.as_bool()).unwrap_or(false);
+    let agent_name = if is_sub {
+        payload
+            .get("agentName")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    } else {
+        None
+    };
+
+    if is_sub && is_lsp_tool_name(tool_name) {
+        let circ = check_lsp_circuit(&root);
+        if circ.get("state").and_then(|v| v.as_str()) == Some("OPEN") {
+            return json!({
+                "block": true,
+                "reason": "[boundary-guard] LSP circuit breaker đang OPEN."
+            });
+        }
+    }
+
+    let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
+    let mut checks = if let Some(arr) = payload.get("checks").and_then(|v| v.as_array()) {
+        arr.clone()
+    } else {
+        normalize_tool_checks(tool_name, &input, &base_cwd)
+    };
+    for chk in &mut checks {
+        if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+            let abs = if Path::new(&fp).is_absolute() {
+                PathBuf::from(&fp)
+            } else {
+                base_cwd.join(&fp)
+            };
+            chk["tool_input"]["file_path"] = json!(abs.to_string_lossy());
+        }
+    }
+    if checks.is_empty() {
+        return json!({});
+    }
+    let opts = GuardOptions {
+        root: Some(root),
+        agent_name,
+        ..Default::default()
+    };
+    let decision = evaluate_boundary_checks_detailed(&checks, &opts);
+    if decision.blocked {
+        json!({
+            "block": true,
+            "reason": format!("[boundary-guard] {}", decision.reason.unwrap_or_default())
+        })
+    } else {
+        json!({})
+    }
+}
+
+pub fn evaluate_omp_dispatch(payload: &Value) -> Value {
+    let cwd_s = payload.get("cwd").and_then(|v| v.as_str());
+    let Some(root) = find_repo_root_from(cwd_s) else {
+        return json!({});
+    };
+    let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
+    let items: Vec<Value> = if let Some(arr) = input.get("tasks").and_then(|v| v.as_array()) {
+        arr.clone()
+    } else {
+        vec![input.clone()]
+    };
+    for item in items {
+        let agent = item.get("agent").and_then(|v| v.as_str()).unwrap_or("");
+        if is_coding_specialist(agent) {
+            let task_text = item.get("task").and_then(|v| v.as_str()).unwrap_or("");
+            if let Err(reason) = check_dispatch_gate_text(&root, task_text) {
+                return json!({
+                    "block": true,
+                    "reason": format!("[dispatch-gate] {reason}")
+                });
+            }
+        }
+    }
+    json!({})
+}
+
+pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
+    let op = payload.get("op").and_then(|v| v.as_str()).unwrap_or("");
+    let cwd_s = payload.get("cwd").and_then(|v| v.as_str());
+    let Some(root) = find_repo_root_from(cwd_s) else {
+        return json!({});
+    };
+    let sid = payload
+        .get("sessionId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("default");
+
+    match op {
+        "reset_turn" => {
+            let prompt = payload.get("userPrompt").and_then(|v| v.as_str());
+            reset_session_turn_counters(&root, sid, prompt);
+            json!({ "ok": true })
+        }
+        "plan_remaining" => {
+            let plan_dir = payload.get("planDir").and_then(|v| v.as_str()).unwrap_or("");
+            let completed: Vec<String> = payload
+                .get("completedRefs")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            let dispatched: Vec<String> = payload
+                .get("dispatchedRefs")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            let rem = inspect_plan_dir_remaining(&root, plan_dir, &completed, &dispatched);
+            json!({ "remainingSlices": rem })
+        }
+        "tool_result" => {
+            let tool_name = payload.get("toolName").and_then(|v| v.as_str()).unwrap_or("");
+            let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
+            let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
+            let checks = normalize_tool_checks(tool_name, &input, &base_cwd);
+            let mut notices = Vec::new();
+            for chk in &checks {
+                if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
+                    record_session_edit(&root, sid, fp);
+                }
+            }
+            if !checks.is_empty() {
+                let changed = build_changed_lines_map_from_checks(&root, &checks);
+                if let Some(ux) = run_post_edit_tsx_ux_check(&root, &checks, Some(&changed)) {
+                    notices.push(ux);
+                }
+            }
+            let _ = HashMap::<String, HashSet<usize>>::new();
+            json!({ "ok": true, "notices": notices })
+        }
+        "todo_snapshot" => {
+            let open_cnt = payload
+                .get("openCount")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            update_session_todo_state(&root, sid, open_cnt);
+            json!({ "ok": true })
+        }
+        "record_dispatch" => {
+            let agent = payload.get("agentType").and_then(|v| v.as_str()).unwrap_or("");
+            let cref = payload.get("contractRef").and_then(|v| v.as_str());
+            record_session_dispatch(&root, sid, agent, cref);
+            if let Some(pd) = payload.get("planDir").and_then(|v| v.as_str()) {
+                let _ = pd;
+                arm_session_continuation(&root, sid, true);
+            }
+            json!({ "ok": true })
+        }
+        "slice_completed" => {
+            if let Some(sr) = payload.get("sliceRef").and_then(|v| v.as_str()) {
+                record_session_slice_completed(&root, sid, sr);
+            }
+            json!({ "ok": true })
+        }
+        "compaction_summary" => {
+            json!({ "summary": get_compaction_summary(&root, sid) })
+        }
+        "lsp_outcome" => {
+            let ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+            let reason = payload.get("reason").and_then(|v| v.as_str());
+            record_lsp_outcome(&root, ok, reason);
+            json!({ "ok": true })
+        }
+        "stop_gate" => {
+            let txt = payload
+                .get("lastAssistantText")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let active = payload
+                .get("signalAborted")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if let Some(reason) = evaluate_main_stop_gate(&root, sid, txt, active) {
+                json!({ "decision": "block", "reason": reason })
+            } else {
+                json!({})
+            }
+        }
+        _ => json!({ "ok": true }),
+    }
+}
+
+pub fn evaluate_hook_value(kind: &str, payload: &Value) -> Value {
+    match kind {
+        "agy-pre" => evaluate_agy_pre(payload),
+        "agy-lifecycle" => evaluate_agy_lifecycle(payload),
+        "claude" => evaluate_claude_hook(payload),
+        "codex" => evaluate_codex_hook(payload),
+        "omp-guard" => evaluate_omp_guard(payload),
+        "omp-dispatch" => evaluate_omp_dispatch(payload),
+        "omp-lifecycle" | "omp-stop" => evaluate_omp_lifecycle(payload),
+        _ => json!({}),
+    }
+}
+
+pub fn run(args: &[String]) -> i32 {
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "cogain-fast hook <agy-pre|agy-lifecycle|claude|codex|omp-guard|omp-dispatch|omp-lifecycle>"
+        );
+        return EXIT_OK;
+    }
+    let kind = args[0].as_str();
+    let mut stdin_buf = String::new();
+    if std::io::stdin().read_to_string(&mut stdin_buf).is_err() || stdin_buf.trim().is_empty() {
+        return EXIT_OK;
+    }
+    let payload: Value = match serde_json::from_str(&stdin_buf) {
+        Ok(v) => v,
+        Err(_) => return EXIT_OK,
+    };
+    let resp = evaluate_hook_value(kind, &payload);
+    if !resp.as_object().map(|m| m.is_empty()).unwrap_or(true) {
+        let mut s = serde_json::to_string(&resp).unwrap();
+        s.push('\n');
+        let _ = std::io::stdout().write_all(s.as_bytes());
+    }
+    let _ = (to_posix_rel, Map::<String, Value>::new());
+    EXIT_OK
+}

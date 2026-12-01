@@ -8,7 +8,7 @@ metadata:
 
 # Tailwind CSS v4 Patterns
 
-Always check the target app's semantic CSS tokens (`:root`/`.dark`/`@theme`) via `node .agent/harness/ui-ux/ui-cli.mjs palette <app>` before styling; avoid hardcoded palette colors (`bg-red-500`, hex literals) outside PDF/charts.
+Always check the target app's semantic CSS tokens (`:root`/`.dark`/`@theme`) via `bash .agent/scripts/cogain-fast.sh ui palette <app>` before styling; avoid hardcoded palette colors (`bg-red-500`, hex literals) outside PDF/charts.
 
 ## Reference
 - Consolidated Tailwind v4 guide (theme, dark mode, containers, grid/flex, OKLCH, transitions): [Tailwind v4 Patterns](references/tailwind-v4-patterns.md)

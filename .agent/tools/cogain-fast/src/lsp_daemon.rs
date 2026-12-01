@@ -1,0 +1,1082 @@
+use crate::common::{resolve_target_root, sha1_hex, to_posix_rel, EXIT_FAIL, EXIT_OK};
+use crate::hook_runner;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const DEFAULT_LSP_PORT: u16 = 48991;
+
+fn lsp_port() -> u16 {
+    std::env::var("COGAIN_LSP_PORT")
+        .or_else(|_| std::env::var("AGY_LSP_PORT"))
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_LSP_PORT)
+}
+
+pub fn agy_lsp_home() -> PathBuf {
+    if let Ok(v) = std::env::var("AGY_LSP_HOME") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".local/share/agy-lsp")
+}
+
+fn path_to_uri(abs: &Path) -> String {
+    let s = abs.to_string_lossy().replace('\\', "/");
+    let mut encoded = String::with_capacity(s.len() + 10);
+    encoded.push_str("file://");
+    if !s.starts_with('/') {
+        encoded.push('/');
+    }
+    for b in s.as_bytes() {
+        match b {
+            b' ' => encoded.push_str("%20"),
+            b'#' => encoded.push_str("%23"),
+            b'?' => encoded.push_str("%3F"),
+            b'%' => encoded.push_str("%25"),
+            c => encoded.push(*c as char),
+        }
+    }
+    encoded
+}
+
+fn uri_to_path(uri: &str) -> PathBuf {
+    let stripped = uri.strip_prefix("file://").unwrap_or(uri);
+    let decoded = stripped
+        .replace("%20", " ")
+        .replace("%23", "#")
+        .replace("%3F", "?")
+        .replace("%25", "%");
+    PathBuf::from(decoded)
+}
+
+fn detect_lang(file_path: &str) -> Option<&'static str> {
+    let lower = file_path.to_ascii_lowercase();
+    if lower.ends_with(".ts")
+        || lower.ends_with(".tsx")
+        || lower.ends_with(".js")
+        || lower.ends_with(".jsx")
+        || lower.ends_with(".mts")
+        || lower.ends_with(".cts")
+    {
+        Some("ts")
+    } else if lower.ends_with(".cs") {
+        Some("csharp")
+    } else {
+        None
+    }
+}
+
+struct LspServerState {
+    #[allow(dead_code)]
+    child: Child,
+    stdin: Mutex<ChildStdin>,
+    next_id: AtomicU64,
+    pending: Mutex<HashMap<u64, Value>>,
+    cvar: Condvar,
+    diagnostics: Mutex<HashMap<String, Vec<Value>>>,
+    diag_gen: AtomicU64,
+    diag_cvar: Condvar,
+    open_docs: Mutex<HashMap<String, (u64, String)>>, // uri -> (version, sha1)
+    initialized: AtomicBool,
+    alive: AtomicBool,
+    lang: String,
+    root: PathBuf,
+}
+
+impl LspServerState {
+    fn write_msg(&self, msg: &Value) -> Result<(), String> {
+        let body = serde_json::to_string(msg).map_err(|e| e.to_string())?;
+        let header = format!("Content-Length: {}\r\n\r\n", body.len());
+        let mut stdin = self.stdin.lock().map_err(|e| e.to_string())?;
+        stdin
+            .write_all(header.as_bytes())
+            .map_err(|e| e.to_string())?;
+        stdin.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+        stdin.flush().map_err(|e| e.to_string())
+    }
+
+    fn notify(&self, method: &str, params: Value) -> Result<(), String> {
+        self.write_msg(&json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params
+        }))
+    }
+
+    fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err("LSP server exited".to_string());
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        self.write_msg(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }))?;
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.pending.lock().map_err(|e| e.to_string())?;
+        loop {
+            if let Some(resp) = guard.remove(&id) {
+                if let Some(err) = resp.get("error") {
+                    return Err(err
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("LSP error")
+                        .to_string());
+                }
+                return Ok(resp.get("result").cloned().unwrap_or(Value::Null));
+            }
+            if !self.alive.load(Ordering::SeqCst) {
+                return Err("LSP server exited while waiting".to_string());
+            }
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err(format!("LSP timeout ({method})"));
+            }
+            let (ng, _) = self.cvar.wait_timeout(guard, rem).map_err(|e| e.to_string())?;
+            guard = ng;
+        }
+    }
+
+    fn sync_file(&self, abs_path: &Path) -> Result<(String, bool), String> {
+        let uri = path_to_uri(abs_path);
+        let bytes = fs::read(abs_path).map_err(|e| e.to_string())?;
+        let hash = sha1_hex(&bytes);
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let lang_id = if self.lang == "csharp" {
+            "csharp"
+        } else if uri.ends_with(".tsx") {
+            "typescriptreact"
+        } else if uri.ends_with(".jsx") {
+            "javascriptreact"
+        } else if uri.ends_with(".js") {
+            "javascript"
+        } else {
+            "typescript"
+        };
+
+        let mut docs = self.open_docs.lock().map_err(|e| e.to_string())?;
+        if let Some((ver, prev_hash)) = docs.get(&uri).cloned() {
+            if prev_hash == hash {
+                return Ok((uri, false));
+            }
+            let next_ver = ver + 1;
+            docs.insert(uri.clone(), (next_ver, hash));
+            drop(docs);
+            self.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": uri, "version": next_ver },
+                    "contentChanges": [{ "text": text }]
+                }),
+            )?;
+            Ok((uri, true))
+        } else {
+            docs.insert(uri.clone(), (1, hash));
+            drop(docs);
+            self.notify(
+                "textDocument/didOpen",
+                json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": lang_id,
+                        "version": 1,
+                        "text": text
+                    }
+                }),
+            )?;
+            Ok((uri, true))
+        }
+    }
+
+    fn get_diagnostics_for(&self, abs_path: &Path) -> Result<Vec<Value>, String> {
+        let prev_gen = self.diag_gen.load(Ordering::SeqCst);
+        let (uri, changed) = self.sync_file(abs_path)?;
+        if changed {
+            let guard = self.diagnostics.lock().map_err(|e| e.to_string())?;
+            let deadline = Instant::now() + Duration::from_millis(2500);
+            let mut g = guard;
+            while self.diag_gen.load(Ordering::SeqCst) == prev_gen {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                let (ng, _) = self
+                    .diag_cvar
+                    .wait_timeout(g, rem)
+                    .map_err(|e| e.to_string())?;
+                g = ng;
+            }
+        }
+        // Also try pull diagnostics if available
+        if let Ok(res) = self.request(
+            "textDocument/diagnostic",
+            json!({ "textDocument": { "uri": uri } }),
+            Duration::from_millis(4000),
+        ) {
+            if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                return Ok(items.clone());
+            }
+        }
+        let guard = self.diagnostics.lock().map_err(|e| e.to_string())?;
+        Ok(guard.get(&uri).cloned().unwrap_or_default())
+    }
+}
+
+fn spawn_lsp_server(lang: &str, root: &Path) -> Result<Arc<LspServerState>, String> {
+    let home_dir = agy_lsp_home();
+    let repo_lsp = root.join(".agent/harness/lsp");
+    let wrapper = if lang == "ts" {
+        let cand = home_dir.join("tsgo-wrapper.sh");
+        if cand.exists() {
+            cand
+        } else {
+            repo_lsp.join("tsgo-wrapper.sh")
+        }
+    } else {
+        let cand = home_dir.join("csharp-ls-wrapper.sh");
+        if cand.exists() {
+            cand
+        } else {
+            repo_lsp.join("csharp-ls-wrapper.sh")
+        }
+    };
+
+    if !wrapper.exists() {
+        return Err(format!("LSP wrapper not found: {}", wrapper.display()));
+    }
+
+    let mut cmd = Command::new("bash");
+    cmd.arg(&wrapper);
+    if lang == "ts" {
+        cmd.args(["--lsp", "--stdio"]);
+    }
+    cmd.current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    let mut child = cmd.spawn().map_err(|e| format!("Spawn {lang} LSP failed: {e}"))?;
+    let stdin = child.stdin.take().ok_or("missing child stdin")?;
+    let stdout = child.stdout.take().ok_or("missing child stdout")?;
+
+    let state = Arc::new(LspServerState {
+        child,
+        stdin: Mutex::new(stdin),
+        next_id: AtomicU64::new(1),
+        pending: Mutex::new(HashMap::new()),
+        cvar: Condvar::new(),
+        diagnostics: Mutex::new(HashMap::new()),
+        diag_gen: AtomicU64::new(0),
+        diag_cvar: Condvar::new(),
+        open_docs: Mutex::new(HashMap::new()),
+        initialized: AtomicBool::new(false),
+        alive: AtomicBool::new(true),
+        lang: lang.to_string(),
+        root: root.to_path_buf(),
+    });
+
+    let st_reader = Arc::clone(&state);
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut content_len: Option<usize> = None;
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => {
+                        st_reader.alive.store(false, Ordering::SeqCst);
+                        st_reader.cvar.notify_all();
+                        return;
+                    }
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = trimmed.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                content_len = v.trim().parse().ok();
+                            }
+                        }
+                    }
+                }
+            }
+            let Some(len) = content_len else {
+                continue;
+            };
+            let mut buf = vec![0u8; len];
+            if reader.read_exact(&mut buf).is_err() {
+                st_reader.alive.store(false, Ordering::SeqCst);
+                st_reader.cvar.notify_all();
+                return;
+            }
+            let Ok(msg) = serde_json::from_slice::<Value>(&buf) else {
+                continue;
+            };
+            if let Some(id) = msg.get("id").and_then(|v| v.as_u64()) {
+                if msg.get("method").is_some() {
+                    // Server-to-client request: reply cleanly
+                    let method = msg["method"].as_str().unwrap_or("");
+                    let result = if method == "workspace/configuration" {
+                        json!([{}])
+                    } else {
+                        Value::Null
+                    };
+                    let _ = st_reader.write_msg(&json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": result
+                    }));
+                } else {
+                    if let Ok(mut guard) = st_reader.pending.lock() {
+                        guard.insert(id, msg);
+                        st_reader.cvar.notify_all();
+                    }
+                }
+            } else if msg.get("method").and_then(|v| v.as_str())
+                == Some("textDocument/publishDiagnostics")
+            {
+                if let Some(uri) = msg.pointer("/params/uri").and_then(|v| v.as_str()) {
+                    let diags = msg
+                        .pointer("/params/diagnostics")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Ok(mut guard) = st_reader.diagnostics.lock() {
+                        guard.insert(uri.to_string(), diags);
+                        st_reader.diag_gen.fetch_add(1, Ordering::SeqCst);
+                        st_reader.diag_cvar.notify_all();
+                    }
+                }
+            }
+        }
+    });
+
+    let root_uri = path_to_uri(root);
+    let init_params = json!({
+        "processId": std::process::id(),
+        "rootUri": root_uri,
+        "workspaceFolders": [{ "uri": root_uri, "name": root.file_name().and_then(|s| s.to_str()).unwrap_or("repo") }],
+        "capabilities": {
+            "textDocument": {
+                "synchronization": { "didSave": true },
+                "definition": { "dynamicRegistration": false },
+                "references": { "dynamicRegistration": false },
+                "implementation": { "dynamicRegistration": false },
+                "hover": { "contentFormat": ["markdown", "plaintext"] },
+                "rename": { "prepareSupport": true },
+                "publishDiagnostics": { "relatedInformation": true },
+                "diagnostic": { "dynamicRegistration": false },
+                "callHierarchy": { "dynamicRegistration": false }
+            },
+            "workspace": { "workspaceFolders": true }
+        }
+    });
+
+    state.request("initialize", init_params, Duration::from_secs(20))?;
+    state.notify("initialized", json!({}))?;
+    state.initialized.store(true, Ordering::SeqCst);
+    Ok(state)
+}
+
+struct DaemonCtx {
+    servers: Mutex<HashMap<String, Arc<LspServerState>>>, // key: "{lang}:{root}"
+    requests: AtomicU64,
+    shutdown: AtomicBool,
+    port: u16,
+}
+
+impl DaemonCtx {
+    fn get_or_spawn(&self, lang: &str, root: &Path) -> Result<Arc<LspServerState>, String> {
+        let canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let key = format!("{lang}:{}", canon.display());
+        {
+            let guard = self.servers.lock().map_err(|e| e.to_string())?;
+            if let Some(st) = guard.get(&key) {
+                if st.alive.load(Ordering::SeqCst) {
+                    return Ok(Arc::clone(st));
+                }
+            }
+        }
+        let st = spawn_lsp_server(lang, &canon)?;
+        let mut guard = self.servers.lock().map_err(|e| e.to_string())?;
+        guard.insert(key, Arc::clone(&st));
+        Ok(st)
+    }
+
+    fn restart_all(&self) {
+        if let Ok(mut guard) = self.servers.lock() {
+            for (_, st) in guard.drain() {
+                let _ = st.notify("exit", Value::Null);
+            }
+        }
+    }
+
+    fn status_json(&self) -> Value {
+        let mut list = Vec::new();
+        if let Ok(guard) = self.servers.lock() {
+            for (k, st) in guard.iter() {
+                list.push(json!({
+                    "key": k,
+                    "lang": st.lang,
+                    "root": st.root.to_string_lossy(),
+                    "alive": st.alive.load(Ordering::SeqCst),
+                    "initialized": st.initialized.load(Ordering::SeqCst)
+                }));
+            }
+        }
+        json!({
+            "ok": true,
+            "pid": std::process::id(),
+            "port": self.port,
+            "requests": self.requests.load(Ordering::SeqCst),
+            "servers": list
+        })
+    }
+
+    fn handle_check(&self, root: &Path, files: &[String]) -> Value {
+        let mut errors = Vec::new();
+        for f in files {
+            let abs = if Path::new(f).is_absolute() {
+                PathBuf::from(f)
+            } else {
+                root.join(f)
+            };
+            let rel = to_posix_rel(root, &abs);
+            let Some(lang) = detect_lang(&rel) else {
+                continue;
+            };
+            match self.get_or_spawn(lang, root) {
+                Ok(srv) => {
+                    if let Ok(diags) = srv.get_diagnostics_for(&abs) {
+                        for d in diags {
+                            let sev = d.get("severity").and_then(|v| v.as_u64()).unwrap_or(1);
+                            if sev == 1 {
+                                let line = d
+                                    .pointer("/range/start/line")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0)
+                                    + 1;
+                                let msg = d
+                                    .get("message")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                errors.push(json!({
+                                    "file": rel,
+                                    "line": line,
+                                    "severity": "error",
+                                    "message": msg
+                                }));
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    errors.push(json!({
+                        "file": rel,
+                        "line": 0,
+                        "severity": "error",
+                        "message": e
+                    }));
+                }
+            }
+        }
+        json!({ "ok": errors.is_empty(), "errors": errors })
+    }
+
+    fn handle_lsp_tool(&self, tool: &str, root: &Path, args: &Value) -> Result<Value, String> {
+        if tool == "restart_server" {
+            self.restart_all();
+            return Ok(json!({ "restarted": true }));
+        }
+        if tool == "find_workspace_symbols" {
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let lang = args
+                .get("language")
+                .and_then(|v| v.as_str())
+                .unwrap_or("ts");
+            let srv = self.get_or_spawn(lang, root)?;
+            return srv.request(
+                "workspace/symbol",
+                json!({ "query": query }),
+                Duration::from_secs(12),
+            );
+        }
+
+        let file_str = args
+            .get("filePath")
+            .or_else(|| args.get("file"))
+            .or_else(|| args.get("path"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| format!("Tool `{tool}` thiếu `filePath`"))?;
+        let abs = if Path::new(file_str).is_absolute() {
+            PathBuf::from(file_str)
+        } else {
+            root.join(file_str)
+        };
+        let lang = detect_lang(file_str).ok_or_else(|| format!("Unsupported LSP extension: {file_str}"))?;
+        let srv = self.get_or_spawn(lang, root)?;
+
+        if tool == "get_diagnostics" {
+            let diags = srv.get_diagnostics_for(&abs)?;
+            let rel = to_posix_rel(root, &abs);
+            return Ok(json!({ "file": rel, "diagnostics": diags }));
+        }
+
+        let (uri, _) = srv.sync_file(&abs)?;
+        let line = args.get("line").and_then(|v| v.as_u64()).unwrap_or(1).saturating_sub(1);
+        let character = args
+            .get("character")
+            .or_else(|| args.get("column"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1)
+            .saturating_sub(1);
+        let pos_params = json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": line, "character": character }
+        });
+
+        match tool {
+            "find_definition" => srv.request("textDocument/definition", pos_params, Duration::from_secs(10)),
+            "find_implementation" => srv.request("textDocument/implementation", pos_params, Duration::from_secs(10)),
+            "find_references" => {
+                let mut p = pos_params;
+                p["context"] = json!({
+                    "includeDeclaration": args.get("includeDeclaration").and_then(|v| v.as_bool()).unwrap_or(true)
+                });
+                srv.request("textDocument/references", p, Duration::from_secs(12))
+            }
+            "get_hover" => srv.request("textDocument/hover", pos_params, Duration::from_secs(10)),
+            "prepare_call_hierarchy" => srv.request("textDocument/prepareCallHierarchy", pos_params, Duration::from_secs(10)),
+            "get_incoming_calls" => {
+                let item = args.get("item").cloned().unwrap_or(Value::Null);
+                let target = if item.is_null() {
+                    let prep = srv.request("textDocument/prepareCallHierarchy", pos_params, Duration::from_secs(10))?;
+                    prep.as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::Null)
+                } else {
+                    item
+                };
+                if target.is_null() {
+                    return Ok(json!([]));
+                }
+                srv.request("callHierarchy/incomingCalls", json!({ "item": target }), Duration::from_secs(10))
+            }
+            "get_outgoing_calls" => {
+                let item = args.get("item").cloned().unwrap_or(Value::Null);
+                let target = if item.is_null() {
+                    let prep = srv.request("textDocument/prepareCallHierarchy", pos_params, Duration::from_secs(10))?;
+                    prep.as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::Null)
+                } else {
+                    item
+                };
+                if target.is_null() {
+                    return Ok(json!([]));
+                }
+                srv.request("callHierarchy/outgoingCalls", json!({ "item": target }), Duration::from_secs(10))
+            }
+            "rename_symbol" | "rename_symbol_strict" => {
+                let new_name = args
+                    .get("newName")
+                    .or_else(|| args.get("new_name"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("Thiếu `newName`")?;
+                let mut p = pos_params;
+                p["newName"] = json!(new_name);
+                let edit = srv.request("textDocument/rename", p, Duration::from_secs(15))?;
+                Ok(edit)
+            }
+            _ => Err(format!("Unknown LSP tool: {tool}")),
+        }
+    }
+}
+
+fn send_http(mut stream: TcpStream, status: &str, body: &Value) {
+    let payload = serde_json::to_string(body).unwrap();
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        payload.len(),
+        payload
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end;
+    loop {
+        let n = stream.read(&mut tmp).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+        if buf.len() > 65536 {
+            return None;
+        }
+    }
+    let header_str = String::from_utf8_lossy(&buf[..header_end - 4]);
+    let mut lines = header_str.lines();
+    let first = lines.next()?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+    let mut content_length: usize = 0;
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    let mut body = buf[header_end..].to_vec();
+    while body.len() < content_length {
+        let n = stream.read(&mut tmp).ok()?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    body.truncate(content_length);
+    Some((method, path, body))
+}
+
+fn run_daemon_process(port: u16) -> i32 {
+    let home_dir = agy_lsp_home();
+    let _ = fs::create_dir_all(&home_dir);
+    let daemon_json = home_dir.join("daemon.json");
+    let sock_path = home_dir.join("hook.sock");
+    let _ = fs::remove_file(&sock_path);
+
+    let listener = match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("lsp-daemon bind 127.0.0.1:{port} failed: {e}");
+            return EXIT_FAIL;
+        }
+    };
+    let _ = listener.set_nonblocking(true);
+
+    let ts_now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = fs::write(
+        &daemon_json,
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&json!({
+                "pid": std::process::id(),
+                "port": port,
+                "startedAt": ts_now
+            }))
+            .unwrap()
+        ),
+    );
+
+    let ctx = Arc::new(DaemonCtx {
+        servers: Mutex::new(HashMap::new()),
+        requests: AtomicU64::new(0),
+        shutdown: AtomicBool::new(false),
+        port,
+    });
+
+    // Unix socket hook listener for backward compatibility
+    if let Ok(unix_listener) = UnixListener::bind(&sock_path) {
+        let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
+        let uctx = Arc::clone(&ctx);
+        thread::spawn(move || {
+            for stream in unix_listener.incoming().flatten() {
+                if uctx.shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
+                let mut s = stream;
+                let mut reader = BufReader::new(&mut s);
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_ok() && !line.trim().is_empty() {
+                    let resp = if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                        let kind = v
+                            .get("kind")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("agy-pre")
+                            .to_string();
+                        let payload = v.get("payload").cloned().unwrap_or(v);
+                        hook_runner::evaluate_hook_value(&kind, &payload)
+                    } else {
+                        json!({})
+                    };
+                    let _ = s.write_all(format!("{}\n", serde_json::to_string(&resp).unwrap()).as_bytes());
+                }
+            }
+        });
+    }
+
+    while !ctx.shutdown.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                ctx.requests.fetch_add(1, Ordering::SeqCst);
+                let c = Arc::clone(&ctx);
+                thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                    let Some((method, path, body)) = read_http_request(&mut stream) else {
+                        return;
+                    };
+                    match (method.as_str(), path.as_str()) {
+                        ("GET", "/health") => {
+                            send_http(stream, "200 OK", &json!({ "ok": true, "pid": std::process::id(), "port": c.port }));
+                        }
+                        ("GET", "/status") => {
+                            send_http(stream, "200 OK", &c.status_json());
+                        }
+                        ("POST", "/restart") => {
+                            c.restart_all();
+                            send_http(stream, "200 OK", &json!({ "ok": true, "restarted": true }));
+                        }
+                        ("POST", "/shutdown") => {
+                            c.restart_all();
+                            c.shutdown.store(true, Ordering::SeqCst);
+                            send_http(stream, "200 OK", &json!({ "ok": true }));
+                        }
+                        ("POST", "/check") => {
+                            let val: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+                            let root_s = val.get("root").and_then(|v| v.as_str()).unwrap_or(".");
+                            let files: Vec<String> = val
+                                .get("files")
+                                .and_then(|v| v.as_array())
+                                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                                .unwrap_or_default();
+                            send_http(stream, "200 OK", &c.handle_check(Path::new(root_s), &files));
+                        }
+                        ("POST", "/lsp") => {
+                            let val: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+                            let tool = val.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+                            let root_s = val.get("root").and_then(|v| v.as_str()).unwrap_or(".");
+                            let args = val.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                            match c.handle_lsp_tool(tool, Path::new(root_s), &args) {
+                                Ok(res) => send_http(stream, "200 OK", &json!({ "ok": true, "result": res })),
+                                Err(err) => send_http(stream, "200 OK", &json!({ "ok": false, "error": err })),
+                            }
+                        }
+                        _ => {
+                            send_http(stream, "404 Not Found", &json!({ "ok": false, "error": "not found" }));
+                        }
+                    }
+                });
+            }
+            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    let _ = fs::remove_file(&sock_path);
+    let _ = fs::remove_file(&daemon_json);
+    let _ = uri_to_path("file:///");
+    EXIT_OK
+}
+
+fn http_call(port: u16, method: &str, path: &str, body: Option<&Value>, timeout_ms: u64) -> Result<Value, String> {
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(400))
+        .map_err(|e| format!("connect failed: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
+    let payload = body.map(|b| serde_json::to_string(b).unwrap()).unwrap_or_default();
+    let req = if body.is_some() {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        )
+    } else {
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+    };
+    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&buf);
+    let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(&text);
+    serde_json::from_str::<Value>(body_str).map_err(|e| e.to_string())
+}
+
+pub fn ensure_daemon(port: u16) -> Result<(), String> {
+    if http_call(port, "GET", "/health", None, 500)
+        .ok()
+        .and_then(|v| v.get("ok").and_then(|x| x.as_bool()))
+        == Some(true)
+    {
+        return Ok(());
+    }
+    let home = agy_lsp_home();
+    let _ = fs::create_dir_all(&home);
+    let log_file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.join("daemon.log"))
+        .map_err(|e| e.to_string())?;
+    let log_err = log_file.try_clone().map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Command::new(exe)
+        .args(["lsp-daemon", "--daemon-child", "--port", &port.to_string()])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(log_err))
+        .spawn()
+        .map_err(|e| format!("Không thể spawn lsp-daemon: {e}"))?;
+
+    for _ in 0..30 {
+        thread::sleep(Duration::from_millis(80));
+        if http_call(port, "GET", "/health", None, 400)
+            .ok()
+            .and_then(|v| v.get("ok").and_then(|x| x.as_bool()))
+            == Some(true)
+        {
+            return Ok(());
+        }
+    }
+    Err("Warm LSP daemon không lên kịp".to_string())
+}
+
+pub fn run_daemon(args: &[String]) -> i32 {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("cogain-fast lsp-daemon [--daemon-child] [--port <N>]");
+        return EXIT_OK;
+    }
+    let is_child = args.iter().any(|a| a == "--daemon-child");
+    let mut port = lsp_port();
+    for i in 0..args.len() {
+        if args[i] == "--port" && i + 1 < args.len() {
+            if let Ok(p) = args[i + 1].parse() {
+                port = p;
+            }
+        }
+    }
+    if is_child {
+        run_daemon_process(port)
+    } else {
+        match ensure_daemon(port) {
+            Ok(()) => {
+                if let Ok(st) = http_call(port, "GET", "/status", None, 2000) {
+                    println!("{}", serde_json::to_string_pretty(&st).unwrap());
+                }
+                EXIT_OK
+            }
+            Err(e) => {
+                eprintln!("✖ {e}");
+                EXIT_FAIL
+            }
+        }
+    }
+}
+
+pub fn run_cli(args: &[String]) -> i32 {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    if sub == "-h" || sub == "--help" {
+        println!(
+            "cogain-fast lsp-cli <status|check|restart|stop|definition|references|hover|symbols> [args...]"
+        );
+        return EXIT_OK;
+    }
+    let port = lsp_port();
+    if sub == "stop" {
+        let _ = http_call(port, "POST", "/shutdown", Some(&json!({})), 2000);
+        println!("{}", json!({ "ok": true, "stopped": true }));
+        return EXIT_OK;
+    }
+    if let Err(e) = ensure_daemon(port) {
+        eprintln!("✖ {e}");
+        return EXIT_FAIL;
+    }
+    let root = resolve_target_root(None)
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let out = match sub {
+        "status" => http_call(port, "GET", "/status", None, 3000),
+        "restart" => http_call(port, "POST", "/restart", Some(&json!({})), 5000),
+        "check" => {
+            let files: Vec<String> = args[1..].to_vec();
+            http_call(
+                port,
+                "POST",
+                "/check",
+                Some(&json!({ "root": root.to_string_lossy(), "files": files })),
+                30000,
+            )
+        }
+        "definition" | "references" | "hover" | "symbols" | "diagnostics" => {
+            let tool = match sub {
+                "definition" => "find_definition",
+                "references" => "find_references",
+                "hover" => "get_hover",
+                "symbols" => "find_workspace_symbols",
+                _ => "get_diagnostics",
+            };
+            let mut m = serde_json::Map::new();
+            if sub == "symbols" {
+                m.insert(
+                    "query".to_string(),
+                    json!(args.get(1).map(|s| s.as_str()).unwrap_or("")),
+                );
+            } else if let Some(fp) = args.get(1) {
+                m.insert("filePath".to_string(), json!(fp));
+                if let Some(ln) = args.get(2).and_then(|s| s.parse::<u64>().ok()) {
+                    m.insert("line".to_string(), json!(ln));
+                }
+                if let Some(col) = args.get(3).and_then(|s| s.parse::<u64>().ok()) {
+                    m.insert("character".to_string(), json!(col));
+                }
+            }
+            http_call(
+                port,
+                "POST",
+                "/lsp",
+                Some(&json!({ "tool": tool, "root": root.to_string_lossy(), "arguments": Value::Object(m) })),
+                20000,
+            )
+        }
+        _ => Err(format!("LSP CLI subcommand không hợp lệ: {sub}")),
+    };
+    match out {
+        Ok(v) => {
+            println!("{}", serde_json::to_string_pretty(&v).unwrap());
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("✖ {e}");
+            EXIT_FAIL
+        }
+    }
+}
+
+fn lsp_tool_definitions() -> Value {
+    json!([
+        { "name": "find_definition", "description": "Find symbol definition", "inputSchema": { "type": "object", "required": ["filePath", "line", "character"], "properties": { "filePath": {"type":"string"}, "line": {"type":"number"}, "character": {"type":"number"} } } },
+        { "name": "find_references", "description": "Find all references", "inputSchema": { "type": "object", "required": ["filePath", "line", "character"], "properties": { "filePath": {"type":"string"}, "line": {"type":"number"}, "character": {"type":"number"} } } },
+        { "name": "rename_symbol", "description": "Rename symbol", "inputSchema": { "type": "object", "required": ["filePath", "line", "character", "newName"], "properties": { "filePath": {"type":"string"}, "line": {"type":"number"}, "character": {"type":"number"}, "newName": {"type":"string"} } } },
+        { "name": "rename_symbol_strict", "description": "Strict rename symbol", "inputSchema": { "type": "object", "required": ["filePath", "line", "character", "newName"], "properties": { "filePath": {"type":"string"}, "line": {"type":"number"}, "character": {"type":"number"}, "newName": {"type":"string"} } } },
+        { "name": "get_diagnostics", "description": "Get language server diagnostics", "inputSchema": { "type": "object", "required": ["filePath"], "properties": { "filePath": {"type":"string"} } } },
+        { "name": "restart_server", "description": "Restart warm LSP servers", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "get_hover", "description": "Get hover type/doc info", "inputSchema": { "type": "object", "required": ["filePath", "line", "character"], "properties": { "filePath": {"type":"string"}, "line": {"type":"number"}, "character": {"type":"number"} } } },
+        { "name": "find_workspace_symbols", "description": "Search workspace symbols", "inputSchema": { "type": "object", "required": ["query"], "properties": { "query": {"type":"string"}, "language": {"type":"string"} } } },
+        { "name": "find_implementation", "description": "Find implementations", "inputSchema": { "type": "object", "required": ["filePath", "line", "character"], "properties": { "filePath": {"type":"string"}, "line": {"type":"number"}, "character": {"type":"number"} } } },
+        { "name": "prepare_call_hierarchy", "description": "Prepare call hierarchy", "inputSchema": { "type": "object", "required": ["filePath", "line", "character"], "properties": { "filePath": {"type":"string"}, "line": {"type":"number"}, "character": {"type":"number"} } } },
+        { "name": "get_incoming_calls", "description": "Get incoming calls", "inputSchema": { "type": "object", "required": ["filePath", "line", "character"], "properties": { "filePath": {"type":"string"}, "line": {"type":"number"}, "character": {"type":"number"} } } },
+        { "name": "get_outgoing_calls", "description": "Get outgoing calls", "inputSchema": { "type": "object", "required": ["filePath", "line", "character"], "properties": { "filePath": {"type":"string"}, "line": {"type":"number"}, "character": {"type":"number"} } } }
+    ])
+}
+
+pub fn run_mcp(args: &[String]) -> i32 {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("cogain-fast lsp-mcp [--root <dir>]");
+        return EXIT_OK;
+    }
+    let root = resolve_target_root(None)
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let port = lsp_port();
+    let _ = ensure_daemon(port);
+    let _ = HashSet::<String>::new();
+
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for line_res in stdin.lock().lines() {
+        let Ok(line) = line_res else { break };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let Some(id) = req.get("id").cloned() else { continue };
+        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+        if method.starts_with("notifications/") {
+            continue;
+        }
+        let resp = match method {
+            "initialize" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": req.pointer("/params/protocolVersion").and_then(|v| v.as_str()).unwrap_or("2024-11-05"),
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "cogain-lsp", "version": "2.0.0" }
+                }
+            }),
+            "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            "tools/list" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "tools": lsp_tool_definitions() }
+            }),
+            "tools/call" => {
+                let tname = req.pointer("/params/name").and_then(|v| v.as_str()).unwrap_or("");
+                let targs = req.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
+                let _ = ensure_daemon(port);
+                match http_call(
+                    port,
+                    "POST",
+                    "/lsp",
+                    Some(&json!({ "tool": tname, "root": root.to_string_lossy(), "arguments": targs })),
+                    20000,
+                ) {
+                    Ok(res) if res.get("ok").and_then(|v| v.as_bool()) == Some(true) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&res["result"]).unwrap() }],
+                            "isError": false
+                        }
+                    }),
+                    Ok(res) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": res["error"].as_str().unwrap_or("LSP error") }],
+                            "isError": true
+                        }
+                    }),
+                    Err(e) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": e }],
+                            "isError": true
+                        }
+                    }),
+                }
+            }
+            _ => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("Method not found: {method}") }
+            }),
+        };
+        let _ = writeln!(out, "{}", serde_json::to_string(&resp).unwrap());
+        let _ = out.flush();
+    }
+    EXIT_OK
+}

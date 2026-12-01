@@ -29,9 +29,8 @@ const SHARED_PATHS: &[&str] = &[
     ".agent/contracts/cli-registry.json",
     ".agent/contracts/context-budget.json",
     ".agent/contracts/task-manifest.schema.json",
-    ".agent/scripts/agent-lifecycle-core.mjs",
-    ".agent/scripts/task-contract.mjs",
-    ".agent/scripts/dispatch-contract.mjs",
+    ".agent/tools/cogain-fast",
+    ".agent/scripts/ensure-rust-tools.sh",
     ".agent/scripts/cogain-fast.sh",
 ];
 

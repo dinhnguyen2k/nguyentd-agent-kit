@@ -64,8 +64,9 @@
     {
       "id": "gitlab-mr",
       "owner_skill": "cogain-gitlab-mr",
-      "entrypoint": ".agent/skills/cogain-gitlab-mr/scripts/gitlab-mr.mjs",
-      "runtime": "node",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["gitlab-mr"],
+      "runtime": "bash",
       "mode": "remote-mutation",
       "standalone_kit": false,
       "help_check": true
@@ -73,8 +74,9 @@
     {
       "id": "gitlab-tag",
       "owner_skill": "cogain-gitlab-mr",
-      "entrypoint": ".agent/skills/cogain-gitlab-mr/scripts/gitlab-tag.mjs",
-      "runtime": "node",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["gitlab-tag"],
+      "runtime": "bash",
       "mode": "remote-mutation",
       "standalone_kit": false,
       "help_check": true
@@ -110,19 +112,161 @@
     {
       "id": "cogain-ui",
       "owner_skill": "frontend-design",
-      "entrypoint": ".agent/harness/ui-ux/ui-cli.mjs",
-      "runtime": "node",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["ui"],
+      "runtime": "bash",
       "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "ui-audit",
+      "owner_skill": "frontend-design",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["ui-audit"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "ui-mcp",
+      "owner_skill": "mcp-builder",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["ui-mcp"],
+      "runtime": "bash",
+      "mode": "mcp-server",
       "standalone_kit": true,
       "help_check": true
     },
     {
       "id": "code-inventory",
       "owner_skill": "research",
-      "entrypoint": ".agent/scripts/code-inventory.mjs",
-      "runtime": "node",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["inventory"],
+      "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "validate-system",
+      "owner_skill": "update-docs",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["validate-system"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "sync-kit",
+      "owner_skill": "update-docs",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["sync-kit"],
+      "runtime": "bash",
+      "mode": "local-sync",
+      "standalone_kit": false,
+      "help_check": true
+    },
+    {
+      "id": "guard",
+      "owner_skill": "orchestrate",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["guard"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "task-contract",
+      "owner_skill": "plan",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["task-contract"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "dispatch-contract",
+      "owner_skill": "orchestrate",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["dispatch-contract"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "lifecycle",
+      "owner_skill": "orchestrate",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["lifecycle"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "lsp-cli",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["lsp-cli"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "lsp-daemon",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["lsp-daemon"],
+      "runtime": "bash",
+      "mode": "daemon",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "lsp-mcp",
+      "owner_skill": "mcp-builder",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["lsp-mcp"],
+      "runtime": "bash",
+      "mode": "mcp-server",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "validate-ui-evidence",
+      "owner_skill": "playwright-skill",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["validate-ui-evidence"],
+      "runtime": "bash",
+      "mode": "browser-gate",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "hook",
+      "owner_skill": "orchestrate",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["hook"],
+      "runtime": "bash",
+      "mode": "hook-evaluator",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "ci-evidence",
+      "owner_skill": "lint-and-validate",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["ci-evidence"],
+      "runtime": "bash",
+      "mode": "ci-evidence",
+      "standalone_kit": false,
       "help_check": true
     },
     {

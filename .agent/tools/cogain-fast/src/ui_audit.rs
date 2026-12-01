@@ -13,7 +13,7 @@ use oxc_syntax::scope::ScopeFlags;
 use rayon::prelude::*;
 use regex::Regex;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -1313,4 +1313,172 @@ pub fn run_ui(args: &[String]) -> i32 {
 
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
     EXIT_OK
+}
+
+pub fn inspect_app_palette_pub(app_filter: Option<&str>, root: &Path) -> Value {
+    inspect_app_palette(app_filter, root)
+}
+
+pub fn catalog_ui_primitives_pub(category: &str, root: &Path) -> Value {
+    catalog_ui_primitives(category, root)
+}
+
+pub fn calculate_viewport_budget_pub(input: &Value, root: &Path) -> Value {
+    calculate_viewport_budget(input, root)
+}
+
+pub fn validate_ux_blueprint_pub(bp_opt: Option<&Value>, root: &Path) -> Value {
+    validate_ux_blueprint(bp_opt, root)
+}
+
+pub fn audit_tsx_ux_with_options(
+    root: &Path,
+    raw_paths: &[String],
+    changed_lines_by_file: Option<&HashMap<String, HashSet<usize>>>,
+    confirmed_only: bool,
+    max_findings: usize,
+) -> Value {
+    if raw_paths.is_empty() {
+        return json!({
+            "status": "not_applicable",
+            "parser_mode": "none",
+            "skipped_rules": [],
+            "fileStatuses": [],
+            "totalFindings": 0,
+            "findings": []
+        });
+    }
+    let mut targets: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut non_tsx_statuses: Vec<Value> = Vec::new();
+    for raw in raw_paths {
+        let abs = if Path::new(raw).is_absolute() {
+            PathBuf::from(raw)
+        } else {
+            root.join(raw)
+        };
+        if !abs.exists() {
+            non_tsx_statuses
+                .push(json!({ "file": to_posix_rel(root, &abs), "status": "not_applicable" }));
+            continue;
+        }
+        if abs.is_dir() {
+            for f in collect_files(&abs, &[".tsx", ".jsx"], true) {
+                targets.insert(f);
+            }
+        } else {
+            let lower = abs.to_string_lossy().to_lowercase();
+            if lower.ends_with(".tsx") || lower.ends_with(".jsx") {
+                targets.insert(abs);
+            } else {
+                non_tsx_statuses
+                    .push(json!({ "file": to_posix_rel(root, &abs), "status": "not_applicable" }));
+            }
+        }
+    }
+
+    let target_list: Vec<PathBuf> = targets.into_iter().collect();
+    let scanned: Vec<(Value, Vec<UiFinding>)> = target_list
+        .par_iter()
+        .map(|abs| {
+            let rel = to_posix_rel(root, abs);
+            let abs_s = abs.to_string_lossy().to_string();
+            match fs::read_to_string(abs) {
+                Ok(code) => {
+                    let (st, mut findings) = audit_single_tsx(&rel, &code);
+                    if let Some(cl_map) = changed_lines_by_file {
+                        let line_set = cl_map.get(&abs_s).or_else(|| cl_map.get(&rel));
+                        if let Some(lines) = line_set {
+                            if !lines.is_empty() {
+                                findings.retain(|f| lines.contains(&f.line));
+                            }
+                        }
+                    }
+                    (json!({ "file": rel, "status": st }), findings)
+                }
+                Err(_) => (
+                    json!({ "file": rel, "status": "not_applicable" }),
+                    Vec::new(),
+                ),
+            }
+        })
+        .collect();
+
+    let mut file_statuses = non_tsx_statuses;
+    let mut all_findings: Vec<UiFinding> = Vec::new();
+    for (st, fnds) in scanned {
+        file_statuses.push(st);
+        all_findings.extend(fnds);
+    }
+
+    let has_incomplete = file_statuses
+        .iter()
+        .any(|s| s.get("status").and_then(|v| v.as_str()) == Some("incomplete"));
+    let all_not_applicable = !file_statuses.is_empty()
+        && file_statuses
+            .iter()
+            .all(|s| s.get("status").and_then(|v| v.as_str()) == Some("not_applicable"));
+
+    let mut filtered: Vec<UiFinding> = if confirmed_only {
+        all_findings
+            .into_iter()
+            .filter(|f| f.confidence == "confirmed")
+            .collect()
+    } else {
+        all_findings
+    };
+    filtered.sort_by(|a, b| {
+        a.confidence_rank()
+            .cmp(&b.confidence_rank())
+            .then_with(|| a.severity_rank().cmp(&b.severity_rank()))
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+
+    let total_findings = filtered.len();
+    let overall_status = if all_not_applicable {
+        "not_applicable"
+    } else if has_incomplete && total_findings == 0 {
+        "incomplete"
+    } else {
+        "ok"
+    };
+
+    let limited: Vec<Value> = filtered
+        .into_iter()
+        .take(max_findings.max(1))
+        .map(|f| f.to_json())
+        .collect();
+
+    json!({
+        "status": overall_status,
+        "parser_mode": "rust-oxc-ast",
+        "skipped_rules": [],
+        "fileStatuses": file_statuses,
+        "totalFindings": total_findings,
+        "findings": limited
+    })
+}
+
+pub fn format_findings_compact(audit_result: &Value, limit: usize) -> String {
+    let Some(arr) = audit_result.get("findings").and_then(|v| v.as_array()) else {
+        return String::new();
+    };
+    if arr.is_empty() {
+        return String::new();
+    }
+    let mut lines = Vec::new();
+    for f in arr.iter().take(limit) {
+        let conf = f.get("confidence").and_then(|v| v.as_str()).unwrap_or("");
+        let sev = f.get("severity").and_then(|v| v.as_str()).unwrap_or("");
+        let file = f.get("file").and_then(|v| v.as_str()).unwrap_or("");
+        let line = f.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
+        let rule = f.get("rule_id").and_then(|v| v.as_str()).unwrap_or("");
+        let msg = f.get("message").and_then(|v| v.as_str()).unwrap_or("");
+        lines.push(format!("- [{conf}:{sev}] {file}:{line} ({rule}): {msg}"));
+    }
+    let mut out = lines.join("\n");
+    if out.chars().count() > 580 {
+        out = format!("{}...", out.chars().take(577).collect::<String>());
+    }
+    out
 }

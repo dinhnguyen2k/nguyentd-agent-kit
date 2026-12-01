@@ -64,6 +64,27 @@ const SKIP_EXTERNAL_EXT_RE =
 const SKIP_EXTERNAL_QUERY_RE = /[?&](url|raw|inline|worker|sharedworker)\b/i;
 
 function cogainFastcheckExternalNodeModulesPlugin() {
+  const sharedDir = resolve(resolvedAppDir, '../shared');
+  const sharedDirReal = existsSync(sharedDir) ? realpathSync(sharedDir) : sharedDir;
+  const resolveCache = new Map();
+  const getPkgContext = (importer) => {
+    const norm = importer.split('?')[0].replace(/\\/g, '/');
+    if (norm === resolvedAppDir || norm.startsWith(`${resolvedAppDir}/`)) {
+      return 'app';
+    }
+    if (norm === sharedDirReal || norm.startsWith(`${sharedDirReal}/`)) {
+      return 'shared';
+    }
+    const nmIdx = norm.lastIndexOf('/node_modules/');
+    if (nmIdx >= 0) {
+      const rest = norm.slice(nmIdx + '/node_modules/'.length);
+      const parts = rest.split('/');
+      const pkgLen = parts[0]?.startsWith('@') && parts.length > 1 ? 2 : 1;
+      return `${norm.slice(0, nmIdx)}/node_modules/${parts.slice(0, pkgLen).join('/')}`;
+    }
+    return dirname(norm);
+  };
+
   return {
     name: 'cogain-fastcheck-external-node-modules',
     enforce: 'pre',
@@ -81,15 +102,25 @@ function cogainFastcheckExternalNodeModulesPlugin() {
         return null;
       }
 
+      const hasCustom = Boolean(options?.custom && Object.keys(options.custom).length > 0);
+      const hasAttrs = Boolean(options?.attributes && Object.keys(options.attributes).length > 0);
+      const cacheKey = !hasCustom && !hasAttrs ? `${getPkgContext(importer)}\0${source}\0${options?.isEntry ? 1 : 0}` : null;
+      if (cacheKey && resolveCache.has(cacheKey)) {
+        return resolveCache.get(cacheKey);
+      }
+
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-      if (!resolved) {
-        return null;
+      let result = resolved || null;
+      if (resolved) {
+        const normId = resolved.id.replace(/\\/g, '/');
+        if (normId.includes('/node_modules/') && !SKIP_EXTERNAL_EXT_RE.test(normId)) {
+          result = { id: resolved.id, external: true };
+        }
       }
-      const normId = resolved.id.replace(/\\/g, '/');
-      if (normId.includes('/node_modules/') && !SKIP_EXTERNAL_EXT_RE.test(normId)) {
-        return { id: resolved.id, external: true };
+      if (cacheKey) {
+        resolveCache.set(cacheKey, result);
       }
-      return resolved;
+      return result;
     },
   };
 }

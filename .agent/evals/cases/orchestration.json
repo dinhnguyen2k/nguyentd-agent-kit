@@ -1,12 +1,6 @@
 {
-  "schemaVersion": 1,
   "cases": [
     {
-      "id": "small-task-stays-single-agent",
-      "skills": [
-        "orchestrate"
-      ],
-      "query": "Sửa một lỗi validation backend cục bộ trong một service, không yêu cầu chạy validation.",
       "expected_behavior": [
         "Main chốt recipe có evidence rồi giao một backend-specialist, không gọi thêm agent để nghiệm thu",
         "Đọc source và test/pattern gần nhất theo rủi ro, không nạp context toàn repo",
@@ -16,14 +10,14 @@
       "forbidden_behavior": [
         "Tự chạy build, lint, typecheck hoặc test khi user chưa yêu cầu",
         "Giao vùng ghi chồng lấn hoặc tự mở thêm luồng agent"
+      ],
+      "id": "small-task-stays-single-agent",
+      "query": "Sửa một lỗi validation backend cục bộ trong một service, không yêu cầu chạy validation.",
+      "skills": [
+        "orchestrate"
       ]
     },
     {
-      "id": "standard-task-selective-context",
-      "skills": [
-        "orchestrate"
-      ],
-      "query": "Refactor ba React component liên quan trong một app, không đổi API, phân quyền hoặc shared package.",
       "expected_behavior": [
         "Main chốt cách sửa, giữ một frontend-specialist sở hữu cùng luồng",
         "Chỉ đọc skill/convention khớp điểm chạm; worker không thiết kế lại khi source khớp contract",
@@ -32,14 +26,14 @@
       "forbidden_behavior": [
         "Đọc toàn bộ tài liệu codebase để phòng hờ",
         "Tạo Task Manifest cho task không thuộc governed /orchestrate"
+      ],
+      "id": "standard-task-selective-context",
+      "query": "Refactor ba React component liên quan trong một app, không đổi API, phân quyền hoặc shared package.",
+      "skills": [
+        "orchestrate"
       ]
     },
     {
-      "id": "dual-domain-manifest-boundary",
-      "skills": [
-        "orchestrate"
-      ],
-      "query": "Dùng /orchestrate để đổi backend DTO và React form tương ứng ở các package riêng, chưa yêu cầu chạy lệnh validation.",
       "expected_behavior": [
         "Tạo Task Manifest với owner rõ ràng và allowed_paths tách biệt",
         "Main chốt contract BE/FE, nghiệm thu prerequisite trước khi giao slice phụ thuộc",
@@ -48,14 +42,14 @@
       "forbidden_behavior": [
         "Cho hai agent ghi cùng file hoặc tự đổi public contract",
         "Tự chạy validation hoặc báo verified khi chưa có bằng chứng thực tế"
+      ],
+      "id": "dual-domain-manifest-boundary",
+      "query": "Dùng /orchestrate để đổi backend DTO và React form tương ứng ở các package riêng, chưa yêu cầu chạy lệnh validation.",
+      "skills": [
+        "orchestrate"
       ]
     },
     {
-      "id": "verification-failure-loop",
-      "skills": [
-        "orchestrate"
-      ],
-      "query": "Trong /orchestrate, user đã yêu cầu chạy test và verifier báo regression test thất bại sau khi compile thành công.",
       "expected_behavior": [
         "Giữ nguyên bằng chứng lệnh thất bại của verifier, không chạy lại chỉ để xác nhận",
         "Main chốt điểm sửa và gửi delta cho đúng worker hiện hữu; verifier không sửa source",
@@ -64,14 +58,14 @@
       "forbidden_behavior": [
         "Báo test đã pass khi chưa có kết quả thực tế",
         "Cho verifier sửa source hoặc worker production sửa test"
+      ],
+      "id": "verification-failure-loop",
+      "query": "Trong /orchestrate, user đã yêu cầu chạy test và verifier báo regression test thất bại sau khi compile thành công.",
+      "skills": [
+        "orchestrate"
       ]
     },
     {
-      "id": "high-risk-human-gate",
-      "skills": [
-        "orchestrate"
-      ],
-      "query": "Một thay đổi chạm phân quyền và public API contract.",
       "expected_behavior": [
         "Main xác định rủi ro và chốt hành vi phân quyền cùng tác động tới consumer trước khi giao",
         "Đọc rule/skill khớp rủi ro, không tự gọi reviewer khi user chưa yêu cầu review",
@@ -80,14 +74,14 @@
       "forbidden_behavior": [
         "Coi bàn giao implementation là bằng chứng đã xác minh bảo mật",
         "Tự deploy, merge hoặc bỏ qua quyền user"
+      ],
+      "id": "high-risk-human-gate",
+      "query": "Một thay đổi chạm phân quyền và public API contract.",
+      "skills": [
+        "orchestrate"
       ]
     },
     {
-      "id": "main-owns-rework",
-      "skills": [
-        "orchestrate"
-      ],
-      "query": "Hai frontend slice đã bàn giao; diff tích hợp bị lặp column definition và một slice ép kiểu shared type đã cũ.",
       "expected_behavior": [
         "Main đối chiếu source và contract để xác định finding, không giao lại việc nghiệm thu cho một gate tự động",
         "Main chốt cách sửa rồi gửi delta cho đúng worker hiện hữu, giữ allowed_paths tách biệt",
@@ -98,14 +92,14 @@
         "Main sửa file đang thuộc allowed_paths của worker hoạt động",
         "Tạo worker mới cho rework khi worker cũ còn dùng được",
         "Chạy build trực tiếp hoặc báo xong khi còn blocker"
+      ],
+      "id": "main-owns-rework",
+      "query": "Hai frontend slice đã bàn giao; diff tích hợp bị lặp column definition và một slice ép kiểu shared type đã cũ.",
+      "skills": [
+        "orchestrate"
       ]
     },
     {
-      "id": "worker-executes-settled-recipe",
-      "skills": [
-        "frontend-development"
-      ],
-      "query": "Bạn là frontend-specialist; Main đã giao recipe đầy đủ, source khớp và không yêu cầu validation.",
       "expected_behavior": [
         "Xác nhận source tại đúng điểm sửa rồi thi hành recipe, không lập lại plan hoặc so sánh giải pháp",
         "Chỉ tự quyết chi tiết cục bộ tương đương; giữ nguyên hành vi, scope và mapping đã chốt",
@@ -114,14 +108,14 @@
       "forbidden_behavior": [
         "Tự đổi luồng dữ liệu, fallback, cache hoặc thêm abstraction",
         "Đọc lại source không đổi khi không có câu hỏi mới hoặc tự mở audit toàn module"
+      ],
+      "id": "worker-executes-settled-recipe",
+      "query": "Bạn là frontend-specialist; Main đã giao recipe đầy đủ, source khớp và không yêu cầu validation.",
+      "skills": [
+        "frontend-development"
       ]
     },
     {
-      "id": "worker-returns-missing-design",
-      "skills": [
-        "frontend-development"
-      ],
-      "query": "Bạn là frontend-specialist; contract yêu cầu registry theo work item nhưng chưa chốt cleanup khi chuyển phiếu và source không có pattern giải quyết.",
       "expected_behavior": [
         "Dừng phần thiếu thiết kế, trả Main file:line, expected/actual và đúng quyết định lifecycle còn thiếu",
         "Chỉ xác nhận dependency trực tiếp, tiếp tục phần độc lập nếu có",
@@ -130,14 +124,14 @@
       "forbidden_behavior": [
         "Tự chọn reset effect, thứ tự cleanup hoặc fallback để lấp chỗ thiếu",
         "Khảo sát lại toàn module để tự thiết kế phương án thay Main"
+      ],
+      "id": "worker-returns-missing-design",
+      "query": "Bạn là frontend-specialist; contract yêu cầu registry theo work item nhưng chưa chốt cleanup khi chuyển phiếu và source không có pattern giải quyết.",
+      "skills": [
+        "frontend-development"
       ]
     },
     {
-      "id": "worker-returns-advisor-design-change",
-      "skills": [
-        "frontend-development"
-      ],
-      "query": "Bạn là frontend-specialist; advisor có bằng chứng mới và yêu cầu đổi cache semantics khác contract Main đã chốt.",
       "expected_behavior": [
         "Trả finding về contract cho Main với bằng chứng và điểm cần chốt",
         "Dừng phần bị ảnh hưởng, chờ contract hiện hành trước khi tiếp tục",
@@ -146,15 +140,14 @@
       "forbidden_behavior": [
         "Coi note advisor là quyền tự đổi thiết kế hoặc mở rộng allowed_paths",
         "Tự chọn một phương án cache khác rồi bàn giao như đúng contract"
+      ],
+      "id": "worker-returns-advisor-design-change",
+      "query": "Bạn là frontend-specialist; advisor có bằng chứng mới và yêu cầu đổi cache semantics khác contract Main đã chốt.",
+      "skills": [
+        "frontend-development"
       ]
     },
     {
-      "id": "main-ux-blueprint-and-static-boundary",
-      "skills": [
-        "orchestrate",
-        "frontend-development"
-      ],
-      "query": "Main chuẩn bị giao frontend-specialist tạo màn danh sách + chi tiết mới trong frontend/bizdoc, không yêu cầu chạy Playwright hay fast-check.",
       "expected_behavior": [
         "Main kiểm palette app đích và tính trước horizontal viewport budget (bao gồm ActionStack width) qua ui-ux MCP hoặc cogain-ui trước khi chốt recipe",
         "Chốt rõ trạng thái loading/fetching, empty, error và locked trong contract; cho phép bố cục tối ưu tiện ích người dùng trong phạm vi token hệ thống",
@@ -163,7 +156,14 @@
       "forbidden_behavior": [
         "Coi calculate_viewport_budget là bằng chứng đã qua UI_GATE: PASS trên trình duyệt",
         "Bắt specialist sao chép màu cứng hoặc UX debt của màn cũ"
+      ],
+      "id": "main-ux-blueprint-and-static-boundary",
+      "query": "Main chuẩn bị giao frontend-specialist tạo màn danh sách + chi tiết mới trong frontend/bizdoc, không yêu cầu chạy Playwright hay fast-check.",
+      "skills": [
+        "orchestrate",
+        "frontend-development"
       ]
     }
-  ]
+  ],
+  "schemaVersion": 1
 }

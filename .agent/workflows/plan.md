@@ -21,7 +21,7 @@ Tài liệu này khóa giao thức lập kế hoạch, chia slice, giao việc (
 1. **Đọc đủ ngữ cảnh sống**:
    - Đọc mã nguồn trực tiếp tại điểm chạm, caller/consumer liên quan và test gần nhất thay vì đọc tràn cả repo.
    - Khi quy tắc nghiệp vụ có nhiều luồng song hành (tạo, cập nhật, tab con, import Excel, preview/submit, chuyển bước duyệt), bắt buộc đối chiếu hết tất cả các luồng cùng sở hữu quy tắc đó trước khi chốt recipe.
-   - Khi bài toán cần kiểm kê rộng (`DEEP`), dùng `node .agent/scripts/code-inventory.mjs` (`--mode hotspots|mechanisms|agent-system|frontend-ux-drift`) kết hợp `lsp` (`find_definition`, `find_references`) và `context7`.
+   - Khi bài toán cần kiểm kê rộng (`DEEP`), dùng `bash .agent/scripts/cogain-fast.sh inventory` (`--mode hotspots|mechanisms|agent-system|frontend-ux-drift`) kết hợp `lsp` (`find_definition`, `find_references`) và `context7`.
 2. **5 Bất biến Nghiệp vụ Bắt buộc (khi tạo/mở rộng màn hình, form, luồng duyệt hoặc báo cáo)**:
    Đối chiếu `[skill:cogain-screen-archetypes]` và `.agent/contracts/archetype-exemplars.json` để khóa trước:
    1. Trạng thái vòng đời hợp lệ được tính số liệu (`EWorkItemStatus.Closed` so với trạng thái nội bộ).
@@ -29,7 +29,7 @@ Tài liệu này khóa giao thức lập kế hoạch, chia slice, giao việc (
    3. Mốc thời gian hiệu lực (`HrConfirmedDate` vs `EffectiveDate` vs `CreatedDate`).
    4. Ràng buộc Import/Export Excel (`template` cột bắt buộc, `MaxExportRows`, bù trừ `CompensationScope`).
    5. Tách bạch quyền sửa trước và sau khóa (`IsApproved` / `IsLocked`), xử lý đủ nhánh `loading`/`fetching`/`empty`/`error`/`locked`.
-   - Khi chạm **UI Frontend** (màn mới, tab, form, dialog): nạp `[skill:cogain-screen-archetypes]` §0 (`ui-ux` MCP / `cogain-ui` kiểm palette app đích + tính ước lượng chiều ngang `calculate_viewport_budget`); **khóa hệ màu + primitive, tự do tối ưu bố cục cho tiện ích người dùng** thay vì sao chép UX debt của màn cũ.
+   - Khi chạm **UI Frontend** (màn mới, tab, form, dialog): nạp `[skill:cogain-screen-archetypes]` §0 (`ui-ux` MCP / `cogain-fast ui` kiểm palette app đích + tính ước lượng chiều ngang `calculate_viewport_budget`); **khóa hệ màu + primitive, tự do tối ưu bố cục cho tiện ích người dùng** thay vì sao chép UX debt của màn cũ.
 3. **Solution Critic & Hysteresis**:
    - Trước khi chọn giải pháp, phản biện ngắn gọn: (a) Đã dùng đúng helper/hook hệ thống chưa (`BaseService`, `AggregateShape`, `CustomTable`, `@shared/ui`)? (b) Có sinh nhầm lặp logic, tách file thừa, hoặc thiếu `min-w-0`/nullable guard/compensation không? (c) Dễ hiểu với dev mới không?
    - **Luật trễ (`Hysteresis`)**: Cấm đổi phương án hoặc dựng abstraction mới khi không có bằng chứng mới (`file:line`, chẩn đoán LSP, docs `context7`). Chỉ sửa recipe khi phát hiện sai/thiếu invariant hoặc phương án mới đơn giản hơn rõ rệt.
@@ -53,13 +53,13 @@ Tài liệu này khóa giao thức lập kế hoạch, chia slice, giao việc (
 ## 4. Cổng Trước & Sau Dispatch
 
 1. **Pre-dispatch**:
-   - Đọc `readTaskContract(repoRoot, contractPath)` khi dùng TASK canonical; lane governed `/orchestrate` dẫn xuất manifest v2 qua `deriveTaskManifest(contract)` hoặc `node .agent/scripts/task-contract.mjs manifest --contract <TASK> --output <manifest>`.
+   - Đọc `readTaskContract(repoRoot, contractPath)` khi dùng TASK canonical; lane governed `/orchestrate` dẫn xuất manifest v2 qua `deriveTaskManifest(contract)` hoặc `bash .agent/scripts/cogain-fast.sh task-contract manifest --contract <TASK> --output <manifest>`.
    - Đối chiếu `computeSourceIdentity` xem mã nguồn nền có đổi không.
    - Phân biệt `structural gate` (`dispatch-contract.ts` kiểm schema/field/độ tồn tại dòng evidence) với `semantic gate` (Main chịu trách nhiệm đọc đủ source, logic nghiệp vụ và `mapping`).
 2. **Nghiệm thu tại Main**:
    - Đối chiếu trực tiếp source sau sửa, caller bị ảnh hưởng, độ gọn kiến trúc (không dead code, không lặp quy tắc ở 2 nơi, không bọc thừa) và `acceptance`.
    - Đọc đủ thân hàm trước khi kết luận; thấy output cắt phải đọc nốt phần thiếu.
-   - LSP từ revision cuối của worker là nguồn chẩn đoán tĩnh; nếu `circuit-open` hoặc chạm `.proto`/contract dùng chung nhiều worker thì đọc mắt không thay thế cổng biên dịch (`gitlab-mr.mjs` khi user cho phép).
+   - LSP từ revision cuối của worker là nguồn chẩn đoán tĩnh; nếu `circuit-open` hoặc chạm `.proto`/contract dùng chung nhiều worker thì đọc mắt không thay thế cổng biên dịch (`cogain-fast gitlab-mr` khi user cho phép).
    - **3 Mức Bằng chứng Bắt buộc Tách bạch**:
      - `Source`: đối chiếu mã nguồn tĩnh đã đọc đủ.
      - `LSP / AST`: chẩn đoán cú pháp/type/token tĩnh trên tệp sửa (không suy ra runtime đúng).

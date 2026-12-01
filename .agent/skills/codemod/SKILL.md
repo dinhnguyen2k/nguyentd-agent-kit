@@ -32,5 +32,5 @@ bash .agent/scripts/cogain-fast.sh codemod apply \
 
 ## 3. Ranh giới an toàn
 - Dùng `TextChange` tối thiểu theo offset để giữ comment, CRLF, BOM và Unicode ngoài vùng sửa.
-- Tự kiểm syntax + idempotence `T(T(s)) === T(s)` + fail-closed qua `agent-boundary-guard.mjs` cho từng tệp; chặn `test_paths`, `Migrations`, `routeTree.gen.ts`, symlink thoát root.
+- Tự kiểm syntax + idempotence `T(T(s)) === T(s)` + fail-closed qua `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`) cho từng tệp; chặn `test_paths`, `Migrations`, `routeTree.gen.ts`, symlink thoát root.
 - Không tự chạy `tsc`/`vite build` sau `--apply` khi user chưa yêu cầu (`AI_RULES.md` §2).

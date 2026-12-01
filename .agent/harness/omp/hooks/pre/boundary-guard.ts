@@ -1,21 +1,21 @@
 /**
- * Nối OMP `tool_call` trực tiếp vào `evaluateBoundaryChecks` trong bộ nhớ (0 lần spawn tiến trình con).
- * Luật nằm ở `.agent/contracts/agent-registry.json`; file này chỉ dịch tool call của OMP
- * sang payload chuẩn (`Bash` / `Write`) rồi đọc quyết định từ engine dùng chung.
- * Fail-open như guard: lỗi của chính hook không được chặn tool.
+ * Nối OMP `tool_call` vào `cogain-fast hook omp-guard` (fail-open khi lỗi).
+ * Luật nằm ở `.agent/contracts/agent-registry.json`; file này dịch tool call của OMP
+ * sang payload chuẩn rồi đọc quyết định từ binary Rust dùng chung.
  */
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { evaluateBoundaryChecks } from "../../../../scripts/agent-boundary-guard.mjs";
-import { splitApplyPatchIntoFileChecks } from "../../../../scripts/agent-lifecycle-core.mjs";
 
 type GuardCheck = {
 	tool_name: "Bash" | "Write";
 	tool_input: { command?: string; file_path?: string; new_content?: string };
 };
 
-const GUARD_REL = join(".agent", "scripts", "agent-boundary-guard.mjs");
+const REGISTRY_REL = join(".agent", "contracts", "agent-registry.json");
+const COGAIN_FAST_BIN = process.env.COGAIN_FAST_BIN || join(homedir(), ".local", "share", "cogain-agent", "bin", "cogain-fast");
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const EDIT_PATH_PATTERNS = [
 	/^\[([^\]#\n]+)#[0-9A-Fa-f]{4}\]/gm,
@@ -37,8 +37,105 @@ const MCP_FS_WRITE = /^mcp_+filesystem_+(write_file|append_file|edit_file|move_f
 
 function findRepoRoot(start: string): string | null {
 	for (let dir = resolve(start); ; dir = dirname(dir)) {
-		if (existsSync(join(dir, GUARD_REL))) return dir;
+		if (existsSync(join(dir, REGISTRY_REL))) return dir;
 		if (dirname(dir) === dir) return null;
+	}
+}
+
+function cleanPathToken(raw: string): string {
+	return raw.trim().replace(/^["']|["']$/g, "");
+}
+
+function splitApplyPatchIntoFileChecks(patchText: string): GuardCheck[] {
+	if (typeof patchText !== "string" || !patchText.trim()) return [];
+	const lines = patchText.replace(/\r\n/g, "\n").split("\n");
+	const checks: GuardCheck[] = [];
+
+	const hasV4A = lines.some(l => /^\*\*\* (?:Add|Update|Delete) File:\s*\S/.test(l));
+	if (hasV4A) {
+		let current: { path: string; moveTo: string | null; added: string[] } | null = null;
+		const flushV4A = () => {
+			if (!current) return;
+			if (current.moveTo && current.moveTo !== current.path) {
+				checks.push({ tool_name: "Write", tool_input: { file_path: current.path, new_content: "" } });
+				checks.push({ tool_name: "Write", tool_input: { file_path: current.moveTo, new_content: current.added.join("\n") } });
+			} else {
+				checks.push({ tool_name: "Write", tool_input: { file_path: current.path, new_content: current.added.join("\n") } });
+			}
+			current = null;
+		};
+		for (const line of lines) {
+			const fileMatch = line.match(/^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$/);
+			if (fileMatch) {
+				flushV4A();
+				const filePath = cleanPathToken(fileMatch[1]);
+				if (filePath && !URL_SCHEME.test(filePath)) {
+					current = { path: filePath, moveTo: null, added: [] };
+				}
+				continue;
+			}
+			const moveMatch = line.match(/^\*\*\* Move to:\s*(.+)$/);
+			if (moveMatch && current) {
+				const dest = cleanPathToken(moveMatch[1]);
+				if (dest && !URL_SCHEME.test(dest)) current.moveTo = dest;
+				continue;
+			}
+			if (line === "*** End Patch") {
+				flushV4A();
+				continue;
+			}
+			if (line === "*** End of File" || line === "*** Begin Patch") continue;
+			if (current && line.startsWith("+") && !/^\+\+\+\s/.test(line)) {
+				current.added.push(line.slice(1));
+			}
+		}
+		flushV4A();
+		return checks;
+	}
+
+	let uniPath: string | null = null;
+	let uniAdded: string[] = [];
+	const flushUni = () => {
+		if (uniPath) {
+			checks.push({ tool_name: "Write", tool_input: { file_path: uniPath, new_content: uniAdded.join("\n") } });
+		}
+		uniPath = null;
+		uniAdded = [];
+	};
+	for (const line of lines) {
+		if (line.startsWith("+++ ")) {
+			flushUni();
+			const raw = cleanPathToken(line.slice(4)).replace(/^b\//, "");
+			if (raw && raw !== "/dev/null" && !URL_SCHEME.test(raw)) uniPath = raw;
+			continue;
+		}
+		if (uniPath && line.startsWith("+") && !/^\+\+\+\s/.test(line)) {
+			uniAdded.push(line.slice(1));
+		}
+	}
+	flushUni();
+	return checks;
+}
+
+function callOmpGuard(root: string, payload: Record<string, unknown>): { block?: boolean; reason?: string } | null {
+	try {
+		const useBin = existsSync(COGAIN_FAST_BIN);
+		const cmd = useBin ? COGAIN_FAST_BIN : "bash";
+		const args = useBin
+			? ["hook", "omp-guard"]
+			: [join(root, ".agent", "scripts", "cogain-fast.sh"), "hook", "omp-guard"];
+		const res = spawnSync(cmd, args, {
+			input: JSON.stringify(payload),
+			encoding: "utf8",
+			timeout: 10000,
+		});
+		if (res.error || res.status !== 0) return null;
+		const out = (res.stdout ?? "").trim();
+		if (!out) return null;
+		const parsed = JSON.parse(out);
+		return parsed && typeof parsed === "object" ? (parsed as { block?: boolean; reason?: string }) : null;
+	} catch {
+		return null;
 	}
 }
 
@@ -165,10 +262,20 @@ export default function boundaryGuard(pi: ExtensionAPI): void {
 					? { ...c, tool_input: { ...c.tool_input, file_path: resolve(ctx.cwd, c.tool_input.file_path) } }
 					: c,
 			);
-			if (checks.length === 0) return;
+			const isSubLsp = isSub && /^(?:lsp|mcp_+lsp|find_|rename_symbol|get_|prepare_call_hierarchy)/i.test(event.toolName);
+			if (checks.length === 0 && !isSubLsp) return;
 			const agentName = isSub ? ctx.agent?.name : undefined;
-			const reason = evaluateBoundaryChecks(checks, { root, agentName });
-			if (reason) return { block: true, reason: `[boundary-guard] ${reason}` };
+			const decision = callOmpGuard(root, {
+				cwd: ctx.cwd,
+				toolName: event.toolName,
+				input,
+				isSub,
+				...(agentName ? { agentName } : {}),
+				checks,
+			});
+			if (decision?.block === true && typeof decision.reason === "string" && decision.reason.length > 0) {
+				return { block: true, reason: decision.reason };
+			}
 		} catch {
 			// Fail-open có chủ đích, khớp `fail_mode: open-on-crash` trong agent-registry.json.
 		}

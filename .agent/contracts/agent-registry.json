@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "version": 3,
   "invariants": {
-    "test_authorship_separation": "An agent that writes production code must never create or modify test files, and must never weaken an existing assertion to make a build pass. Test authorship belongs to `test-author` only. Enforced at runtime by `.agent/scripts/agent-boundary-guard.mjs` (rule R2), not by prose.",
+    "test_authorship_separation": "An agent that writes production code must never create or modify test files, and must never weaken an existing assertion to make a build pass. Test authorship belongs to `test-author` only. Enforced at runtime by `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`, rule R2), not by prose.",
     "execution_role_separation": "DO NOT RUN build, lint, typecheck, format, restore, code generation, or tests automatically. ON-DEMAND ONLY: the user must explicitly request the action. Test suites remain restricted to verifier/test-author by rule R1. CI parity chỉ chạy qua verifier/maintainer khi user yêu cầu CI/build; build trực tiếp của main/worker vẫn bị rule R8 chặn."
   },
   "test_paths": [
@@ -11,8 +11,7 @@
     "frontend/**/*.test.ts",
     "frontend/**/*.test.tsx",
     "frontend/**/*.spec.ts",
-    "frontend/**/*.spec.tsx",
-    ".agent/evals/gate-identity-refresh.test.mjs"
+    "frontend/**/*.spec.tsx"
   ],
   "migration_paths": [
     "backend/src/**/Migrations/**",
@@ -22,28 +21,18 @@
     ".agent/contracts/agent-registry.json",
     ".agent/contracts/task-manifest.schema.json",
     ".agent/evals/guard-fixtures.json",
-    ".agent/scripts/agent-boundary-guard.mjs",
-    ".agent/scripts/agent-lifecycle-core.mjs",
-    ".agent/scripts/dispatch-contract.mjs",
-    ".agent/scripts/task-contract.mjs",
+    ".agent/tools/cogain-fast/",
+    ".agent/scripts/cogain-fast.sh",
+    ".agent/scripts/ensure-rust-tools.sh",
     ".agent/scripts/install-harness-wiring.sh",
     ".agent/scripts/agent-role.sh",
     ".agent/harness/agy/hooks.json",
-    ".agent/harness/agy/boundary-guard.mjs",
-    ".agent/harness/agy/lifecycle-hook.mjs",
-    ".agent/harness/agy/hook-evaluator.mjs",
     ".agent/harness/claude/settings.json",
-    ".agent/harness/claude/hook-entry.mjs",
     ".agent/harness/codex/config.toml",
     ".agent/harness/codex/hooks.json",
-    ".agent/harness/codex/hook-entry.mjs",
-    ".agent/harness/omp/hooks/pre/boundary-guard.ts",
-    ".agent/harness/omp/hooks/pre/dispatch-contract.ts",
-    ".agent/harness/omp/hooks/pre/worker-checkpoint.ts",
-    ".agent/harness/omp/hooks/pre/workflow-context.ts",
-    ".agent/harness/lsp/daemon.mjs",
-    ".agent/harness/lsp/lsp-cli.mjs",
-    ".agent/harness/lsp/cogain-hook.c",
+    ".agent/harness/omp/hooks/pre/*.ts",
+    ".agent/harness/lsp/*.sh",
+    ".agent/harness/ui-ux/*.sh",
     ".agent/scratch/.runtime/agent-role",
     ".agents/hooks.json",
     ".claude/settings.json",
@@ -58,11 +47,11 @@
     ".agent/task-manifests/**"
   ],
   "enforcement": {
-    "guard": ".agent/scripts/agent-boundary-guard.mjs",
+    "guard": ".agent/scripts/cogain-fast.sh",
     "guard_modes": {
-      "in_process": "import trực tiếp evaluateBoundaryChecks từ .agent/scripts/agent-boundary-guard.mjs (OMP tool_call qua boundary-guard.ts; AGY PreToolUse qua agy/boundary-guard.mjs; cache registry theo mtimeMs, 0 lần spawn tiến trình phụ)",
-      "hook": "stdin JSON -> JSON quyết định (Claude Code PreToolUse)",
-      "cli": "--check-command <cmd> | --check-write <path> [--content <text>] [--role <role>], exit 2 khi bị chặn"
+      "in_process": "đánh giá trực tiếp qua Rust cogain-fast (src/guard.rs & src/hook_runner.rs; OMP tool_call gọi cogain-fast hook omp-guard; AGY/Claude/Codex gọi cogain-fast hook)",
+      "hook": "stdin JSON -> JSON quyết định (AGY/Claude/Codex/OMP PreToolUse)",
+      "cli": "bash .agent/scripts/cogain-fast.sh guard --check-command <cmd> | --check-write <path> [--content <text>] [--role <role>], exit 2 khi bị chặn"
     },
     "harness": {
       "canonical_wiring_dir": ".agent/harness",
@@ -75,17 +64,17 @@
       "omp": {
         "wiring": ".agent/harness/omp/ (RULES.md, WATCHDOG.md, WATCHDOG.yml, config.yml, rules/, hooks/, agents/)",
         "symlink": ".omp/RULES.md -> ../AI_RULES.md; .omp/{WATCHDOG.md,WATCHDOG.yml,config.yml,lsp.json,rules,hooks} -> ../.agent/harness/omp/*; .omp/agents/*.md là file sinh (header OMP + thân .agent/agents/)",
-        "enforcement": "hook in-process (cứng R1-R10): tool_call gọi trực tiếp evaluateBoundaryChecks (kể cả nội dung + của apply_patch); role subagent lấy từ ctx.agent.name"
+        "enforcement": "hook (cứng R1-R10): tool_call gọi cogain-fast hook omp-guard (kể cả nội dung + của apply_patch); role subagent lấy từ ctx.agent.name"
       },
       "codex": {
-        "wiring": ".agent/harness/codex/ (config.toml, hooks.json, hook-entry.mjs)",
-        "enforcement": "hook (PreToolUse qua .codex/hooks.json) + CLI mode",
-        "note": "chưa có PostToolUse hook tự động; hậu kiểm UI dùng cogain-ui"
+        "wiring": ".agent/harness/codex/ (config.toml, hooks.json)",
+        "enforcement": "hook (PreToolUse qua .codex/hooks.json gọi cogain-fast hook codex) + CLI mode",
+        "note": "chưa có PostToolUse hook tự động; hậu kiểm UI dùng cogain-fast ui-audit"
       },
       "antigravity": {
-        "wiring": ".agent/harness/agy/ (hooks.json, boundary-guard.mjs, agents/)",
+        "wiring": ".agent/harness/agy/ (hooks.json, agents/)",
         "symlink": ".agents/hooks.json -> ../.agent/harness/agy/hooks.json; .agents/{skills,workflows} -> ../.agent/*; .agents/agents/*.md là file sinh (header AGY + thân .agent/agents/)",
-        "enforcement": "hook regex-filtered + in-process (cứng R1-R3, R5-R10): PreToolUse chỉ kích hoạt trên tool ghi/chạy lệnh và gọi trực tiếp evaluateBoundaryChecks; R4 theo worker dựa vào danh tính agent/env"
+        "enforcement": "hook regex-filtered (cứng R1-R3, R5-R10): PreToolUse chỉ kích hoạt trên tool ghi/chạy lệnh và gọi cogain-fast hook agy-pre; R4 theo worker dựa vào danh tính agent/env"
       }
     },
     "role_state": ".agent/scratch/.runtime/agent-role",
@@ -98,7 +87,7 @@
     "role_semantics": "State file và inline chỉ CẤP THÊM năng lực (R1/R2). Ràng buộc write_paths (R4) chỉ áp khi role đến từ danh tính subagent thật hoặc env, để không gông nhầm seat đang chạy song song.",
     "fail_mode": "open-on-crash",
     "task_contract": {
-      "contract_engine": ".agent/scripts/task-contract.mjs",
+      "contract_engine": "bash .agent/scripts/cogain-fast.sh task-contract",
       "contract_requirement": "Dùng canonical TASK khi công việc yêu cầu contract lưu trên đĩa; task nhỏ có thể ghi allowed_paths, Reuse, Acceptance ngay trong assignment.",
       "checkpoint_owners": [
         "orchestrator",
@@ -224,7 +213,7 @@
           "maintainer"
         ],
         "echo_command": true,
-        "deny_message": "Permission Denied: build/typecheck trực tiếp trong lúc code chỉ chạy khi user yêu cầu rõ (ON-DEMAND ONLY; CI parity qua verifier/maintainer, còn cổng biên dịch trước khi tạo/merge MR Ready tự chạy bên trong gitlab-mr.mjs). Worker và main không tự gọi build lẻ.",
+        "deny_message": "Permission Denied: build/typecheck trực tiếp trong lúc code chỉ chạy khi user yêu cầu rõ (ON-DEMAND ONLY; CI parity qua verifier/maintainer, còn cổng biên dịch trước khi tạo/merge MR Ready tự chạy bên trong cogain-fast gitlab-mr). Worker và main không tự gọi build lẻ.",
         "patterns": [
           "(?:^|[;&|(`])\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*dotnet\\s+(?:build|publish|msbuild)\\b(?!-)",
           "(?:^|[;&|(`])\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*msbuild\\b",
@@ -572,8 +561,7 @@
         "frontend/**/*.test.ts",
         "frontend/**/*.test.tsx",
         "frontend/**/*.spec.ts",
-        "frontend/**/*.spec.tsx",
-        ".agent/evals/gate-identity-refresh.test.mjs"
+        "frontend/**/*.spec.tsx"
       ],
       "deny_write_paths": [
         "backend/src/**",
@@ -595,8 +583,7 @@
         "allow": [
           "backend/fast-build.sh backend/tests/<Project>",
           "dotnet test --filter <new tests>",
-          "vitest run <file>",
-          "node --test .agent/evals/gate-identity-refresh.test.mjs"
+          "vitest run <file>"
         ],
         "deny": [
           "dotnet test (toàn bộ suite không filter)"
@@ -663,7 +650,7 @@
       ],
       "commands": {
         "allow": [
-          "rg, grep, find, git log/show/diff/blame, node .agent/scripts/code-inventory.mjs, chuyển hướng tạm chỉ đọc ra /tmp/* hoặc .agent/scratch/*"
+          "rg, grep, find, git log/show/diff/blame, bash .agent/scripts/cogain-fast.sh inventory, chuyển hướng tạm chỉ đọc ra /tmp/* hoặc .agent/scratch/*"
         ],
         "deny": [
           "mọi lệnh ghi/sửa tệp vào cây dự án, build, test, cài gói (R4-gate-readonly-shell)"
@@ -693,7 +680,7 @@
       ],
       "commands": {
         "allow": [
-          "git diff/log, rg, node .agent/scripts/code-inventory.mjs, chuyển hướng tạm chỉ đọc ra /tmp/* hoặc .agent/scratch/*"
+          "git diff/log, rg, bash .agent/scripts/cogain-fast.sh inventory, chuyển hướng tạm chỉ đọc ra /tmp/* hoặc .agent/scratch/*"
         ],
         "deny": [
           "build, test, format, ghi tệp vào cây dự án"

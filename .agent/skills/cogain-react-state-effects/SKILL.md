@@ -31,4 +31,4 @@ Mỗi giá trị chỉ có 1 chủ sở hữu duy nhất:
 - **Ref cleanup**: bọc `useCallback` hoặc hàm tĩnh cấp module (do Vite SWC không tự memoize).
 - **Cấm bypass**: không `setState`/`navigate` trong render, không `queueMicrotask`/`setTimeout(..., 0)`, không `eslint-disable react-hooks/exhaustive-deps` (`R10`).
 - **Tự động hóa bằng `[skill:codemod]`** (không sửa tay hàng loạt): dùng `route-search-optional` (đổi `.catch('')` -> `.optional().catch(undefined)`), `query-initial-loading` (`CustomTable` `isFetching`), `lucide-named-import`.
-- Kiểm tra tĩnh TSX qua `node .agent/harness/ui-ux/ui-cli.mjs audit <files...>`; chỉ chạy lint/build/test khi user yêu cầu (`AI_RULES.md` §2).
+- Kiểm tra tĩnh TSX qua `bash .agent/scripts/cogain-fast.sh ui-audit <files...>`; chỉ chạy lint/build/test khi user yêu cầu (`AI_RULES.md` §2).

@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "B=\"${AGY_LSP_HOME:-$HOME/.local/share/agy-lsp}/bin/cogain-hook\"; [ -x \"$B\" ] && exec \"$B\" claude; exec node \"${CLAUDE_PROJECT_DIR:-.}/.agent/harness/claude/hook-entry.mjs\"",
+            "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook claude; exec bash \"${CLAUDE_PROJECT_DIR:-.}/.agent/scripts/cogain-fast.sh\" hook claude",
             "timeout": 10,
             "statusMessage": "Kiểm tra ranh giới & contract..."
           }
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "B=\"${AGY_LSP_HOME:-$HOME/.local/share/agy-lsp}/bin/cogain-hook\"; [ -x \"$B\" ] && exec \"$B\" claude; exec node \"${CLAUDE_PROJECT_DIR:-.}/.agent/harness/claude/hook-entry.mjs\"",
+            "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook claude; exec bash \"${CLAUDE_PROJECT_DIR:-.}/.agent/scripts/cogain-fast.sh\" hook claude",
             "timeout": 5
           }
         ]
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "B=\"${AGY_LSP_HOME:-$HOME/.local/share/agy-lsp}/bin/cogain-hook\"; [ -x \"$B\" ] && exec \"$B\" claude; exec node \"${CLAUDE_PROJECT_DIR:-.}/.agent/harness/claude/hook-entry.mjs\"",
+            "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook claude; exec bash \"${CLAUDE_PROJECT_DIR:-.}/.agent/scripts/cogain-fast.sh\" hook claude",
             "timeout": 5
           }
         ]
@@ -42,7 +42,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "B=\"${AGY_LSP_HOME:-$HOME/.local/share/agy-lsp}/bin/cogain-hook\"; [ -x \"$B\" ] && exec \"$B\" claude; exec node \"${CLAUDE_PROJECT_DIR:-.}/.agent/harness/claude/hook-entry.mjs\"",
+            "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook claude; exec bash \"${CLAUDE_PROJECT_DIR:-.}/.agent/scripts/cogain-fast.sh\" hook claude",
             "timeout": 5
           }
         ]
@@ -53,7 +53,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "B=\"${AGY_LSP_HOME:-$HOME/.local/share/agy-lsp}/bin/cogain-hook\"; [ -x \"$B\" ] && exec \"$B\" claude; exec node \"${CLAUDE_PROJECT_DIR:-.}/.agent/harness/claude/hook-entry.mjs\"",
+            "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook claude; exec bash \"${CLAUDE_PROJECT_DIR:-.}/.agent/scripts/cogain-fast.sh\" hook claude",
             "timeout": 5
           }
         ]

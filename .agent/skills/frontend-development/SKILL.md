@@ -26,6 +26,6 @@ metadata:
 | Browser probe, CDP perf, UI evidence gate | `[skill:playwright-skill]` |
 
 ## UI & Verification Discipline
-- When creating/expanding a screen, form, or dialog: read [Cogain UI Guide](references/cogain-ui-guide.md) + [UI Review Taxonomy](../code-review/references/ui-review-taxonomy.md), and inspect palette + primitives + horizontal viewport budget via `ui-ux` MCP or `node .agent/harness/ui-ux/ui-cli.mjs`. Never copy UX debt (`loading={*.isFetching}`, hardcoded colors) from legacy screens.
+- When creating/expanding a screen, form, or dialog: read [Cogain UI Guide](references/cogain-ui-guide.md) + [UI Review Taxonomy](../code-review/references/ui-review-taxonomy.md), and inspect palette + primitives + horizontal viewport budget via `ui-ux` MCP or `bash .agent/scripts/cogain-fast.sh ui`. Never copy UX debt (`loading={*.isFetching}`, hardcoded colors) from legacy screens.
 - Enforce `route -> hook/query -> service` boundaries (no fetch/axios in routes, no server state in Zustand, no Next.js patterns, check shared consumers).
 - Local UI verification follows [UI Visual Gate](../playwright-skill/sub-skills/ui-visual-gate.md) ONLY when requested (`AI_RULES.md` §2).

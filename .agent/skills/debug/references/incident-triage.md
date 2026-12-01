@@ -11,5 +11,5 @@ Chỉ dùng để phân loại mức độ ảnh hưởng và thu thập timelin
 
 ## Khung thu thập chứng cứ sự cố
 1. Ghi nhận **Timeline**: thời điểm bắt đầu, thay đổi/deploy/migration gần nhất, phạm vi service/app bị ảnh hưởng.
-2. Thu thập bằng chứng: log lỗi, status HTTP, query DB chỉ đọc (`pg-readonly.mjs`), commit diff liên quan.
+2. Thu thập bằng chứng: log lỗi, status HTTP, query DB chỉ đọc (`cogain-fast pg-readonly`), commit diff liên quan.
 3. Đề xuất phương án khắc phục + phòng ngừa tái diễn; chỉ chạy kiểm tra/khôi phục khi user cấp quyền rõ ràng.

@@ -17,7 +17,7 @@
 - **CẤM tự ý chạy lệnh nặng**: build, lint, typecheck, test, codegen, format chỉ chạy khi user nêu đích danh hành động (`run build`, `typecheck`, `run tests`, `/verify`). Ngoại lệ: quy trình migration CI khi đổi schema DB theo `.agent/rules/backend.md` §4.6.
 - Không suy diễn quyền từ checklist, task tier hay thông lệ. User intent là quyết định.
 - Trước khi bàn giao thay đổi mã nguồn, xử lý sạch lỗi chẩn đoán tĩnh (syntax/type/compile) trên các tệp vừa sửa khi môi trường có công cụ chẩn đoán ngôn ngữ. Chẩn đoán tĩnh trong tiến trình trên tệp vừa sửa (LSP và kiểm tra AST/token UI-UX tĩnh chỉ-cảnh-báo trong hook) không phải lệnh validation (`build`/`lint`/`typecheck`/`test`) và không dùng làm bằng chứng `Status: verified`; không có yêu cầu validation thì ghi: `Validation: not run - not requested`.
-- Cấm build trực tiếp khi code (R8); `.agent/scripts/ci-parity.sh` chỉ chạy khi user yêu cầu rõ hoặc tự động trong cổng MR (`gitlab-mr.mjs`).
+- Cấm build trực tiếp khi code (R8); `.agent/scripts/ci-parity.sh` chỉ chạy khi user yêu cầu rõ hoặc tự động trong cổng MR (`cogain-fast gitlab-mr`).
 - Cấm tự chạy app/build/test để reproduce bug trừ khi được yêu cầu đích danh.
 
 ## 3. Nguồn Sự Thật & Phân Tầng Tự Quyết (Xanh - Vàng - Đỏ)

@@ -34,7 +34,7 @@ Mở trực tiếp từng ảnh tại `captures[].image`, đối chiếu digest 
 ```sh
 node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan .agent/reports/ui-evidence/orders/plan.json --out .agent/reports/ui-evidence/orders
 node .agent/skills/playwright-skill/run-ui-gate.cjs review --evidence .agent/reports/ui-evidence/orders/evidence.json --output .agent/reports/ui-evidence/orders/review.json --reviewer independent-reviewer --decision PASS --image <image-sha256>
-node .agent/scripts/validate-ui-evidence.mjs "$PWD" .agent/reports/ui-evidence/orders/plan.json .agent/reports/ui-evidence/orders/evidence.json .agent/reports/ui-evidence/orders/review.json
+bash .agent/scripts/cogain-fast.sh validate-ui-evidence "$PWD" .agent/reports/ui-evidence/orders/plan.json .agent/reports/ui-evidence/orders/evidence.json .agent/reports/ui-evidence/orders/review.json
 ```
 
 - Bàn giao bằng plaintext, không đặt protocol trong code fence: `UI_GATE: PASS`, `UI_PLAN: <path>`, `UI_EVIDENCE: <path>`, `UI_REVIEW: <path>`. Có thể bàn giao `NOT_RUN`, `BLOCKED` hoặc `FAIL` thay cho PASS.

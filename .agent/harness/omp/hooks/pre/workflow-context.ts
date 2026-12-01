@@ -1,20 +1,7 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import {
-	armSessionContinuation,
-	buildChangedLinesMapFromChecks,
-	evaluateMainStopGate,
-	extractPlanDirFromPath,
-	findRepoRoot,
-	inspectPlanDirRemaining,
-	normalizeToolChecks,
-	recordSessionDispatch,
-	recordSessionEdit,
-	recordSessionToolOutcome,
-	resetSessionTurnCounters,
-	runPostEditTsxUxCheck,
-	updateSessionTodoState,
-} from "../../../../scripts/agent-lifecycle-core.mjs";
+import { homedir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
 
 type AgentContext = {
 	kind: "main" | "sub";
@@ -473,6 +460,90 @@ function countContinuationsForTarget(state: MainState, target: string): number {
 	return maxCount;
 }
 
+const COGAIN_FAST_BIN = process.env.COGAIN_FAST_BIN || join(homedir(), ".local", "share", "cogain-agent", "bin", "cogain-fast");
+
+function findRepoRoot(start: string): string | null {
+	if (!start || typeof start !== "string") return null;
+	try {
+		for (let dir = resolve(start); ; dir = dirname(dir)) {
+			if (existsSync(join(dir, ".agent", "contracts", "agent-registry.json"))) return dir;
+			if (dirname(dir) === dir) return null;
+		}
+	} catch {
+		return null;
+	}
+}
+
+function extractPlanDirFromPath(root: string, rawPath: string): string | null {
+	if (!rawPath || typeof rawPath !== "string") return null;
+	try {
+		const abs = resolve(root, rawPath);
+		const rel = relative(root, abs).replace(/\\/g, "/");
+		const m = rel.match(/^(\.agent\/planning\/[^/]+)\/(?:00-OVERVIEW|TASK-[^/]+)\.md$/);
+		return m ? m[1] : null;
+	} catch {
+		return null;
+	}
+}
+
+function callOmpLifecycle<T extends Record<string, unknown>>(root: string, payload: Record<string, unknown>): T | null {
+	try {
+		const useBin = existsSync(COGAIN_FAST_BIN);
+		const cmd = useBin ? COGAIN_FAST_BIN : "bash";
+		const args = useBin
+			? ["hook", "omp-lifecycle"]
+			: [join(root, ".agent", "scripts", "cogain-fast.sh"), "hook", "omp-lifecycle"];
+		const res = spawnSync(cmd, args, {
+			input: JSON.stringify(payload),
+			encoding: "utf8",
+			timeout: 10000,
+		});
+		if (res.error || res.status !== 0) return null;
+		const out = (res.stdout ?? "").trim();
+		if (!out) return null;
+		const parsed = JSON.parse(out);
+		return parsed && typeof parsed === "object" ? (parsed as T) : null;
+	} catch {
+		return null;
+	}
+}
+
+function getPlanRemaining(
+	root: string,
+	cwd: string,
+	planDir: string,
+	completedRefs: string[],
+	dispatchedRefs: string[],
+): { remainingSlices: string[]; inFlightSlices: string[] } {
+	const res = callOmpLifecycle<{ remainingSlices?: unknown }>(root, {
+		op: "plan_remaining",
+		cwd,
+		planDir,
+		completedRefs,
+		dispatchedRefs,
+	});
+	const remainingSlices = Array.isArray(res?.remainingSlices)
+		? res.remainingSlices.filter((x): x is string => typeof x === "string")
+		: [];
+	const doneSet = new Set(completedRefs.map(r => r.replace(/\\/g, "/")));
+	const inFlightSlices = [...new Set(dispatchedRefs.map(r => r.replace(/\\/g, "/")).filter(r => !doneSet.has(r)))];
+	return { remainingSlices, inFlightSlices };
+}
+
+function shouldRunToolResultHook(toolName: string, input: unknown): boolean {
+	if (toolName === "edit" || toolName === "apply_patch" || toolName === "ast_edit" || /^mcp_+filesystem_+/i.test(toolName)) {
+		return true;
+	}
+	if (toolName === "write") {
+		const rec = input && typeof input === "object" ? (input as Record<string, unknown>) : null;
+		const p = typeof rec?.path === "string" ? rec.path : "";
+		if (!p || p.startsWith("agent://")) return false;
+		if (p.startsWith("xd://")) return /^xd:\/\/(?:ast_edit|mcp_+filesystem_+)/i.test(p);
+		return true;
+	}
+	return false;
+}
+
 function resolveSessionId(ctx: ExtensionContext, fallback?: string): string {
 	const fromMgr = typeof ctx.sessionManager.getSessionId === "function" ? ctx.sessionManager.getSessionId() : "";
 	return fromMgr || fallback || "omp-main";
@@ -487,7 +558,12 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 			askWarnedInCurrentTurn = false;
 			const root = findRepoRoot(ctx.cwd);
 			if (root) {
-				resetSessionTurnCounters(root, resolveSessionId(ctx), { userPrompt: event.prompt });
+				callOmpLifecycle(root, {
+					op: "reset_turn",
+					cwd: ctx.cwd,
+					sessionId: resolveSessionId(ctx),
+					userPrompt: event.prompt,
+				});
 			}
 		}
 		if (event.reason === "revive") return;
@@ -512,8 +588,8 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 					.map(t => t.activeContract?.contractRef)
 					.filter((x): x is string => Boolean(x));
 				const planStatus = state.planDir
-					? inspectPlanDirRemaining(root, state.planDir, { completedRefs, dispatchedRefs })
-					: { remainingSlices: [] };
+					? getPlanRemaining(root, ctx.cwd, state.planDir, completedRefs, dispatchedRefs)
+					: { remainingSlices: [], inFlightSlices: [] };
 
 				if (state.openTodoCount > 1 || planStatus.remainingSlices.length > 0) {
 					askWarnedInCurrentTurn = true;
@@ -573,24 +649,25 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 		return undefined;
 	});
 
-	pi.on("tool_result", async (event, ctx) => {
+	pi.on("tool_result", (event, ctx) => {
 		if (event.isError === true) return;
 		if (ctx.agent.id === "advisor" || ctx.agent.name === "advisor") return;
 		try {
-			const checks = normalizeToolChecks(event.toolName, event.input, ctx.cwd);
-			const tsxPaths = checks
-				.map((c) => c.tool_input?.file_path)
-				.filter((p): p is string => typeof p === "string" && /\.(?:tsx|jsx)$/i.test(p));
-			if (tsxPaths.length === 0) return;
+			if (!shouldRunToolResultHook(event.toolName, event.input)) return;
 			const root = findRepoRoot(ctx.cwd);
 			if (!root) return;
-			const changedLinesByFile = buildChangedLinesMapFromChecks(root, checks);
-			const uxRes = await runPostEditTsxUxCheck(root, tsxPaths, {
-				changedLinesByFile,
-				confirmedOnly: true,
+			const res = callOmpLifecycle<{ notices?: unknown }>(root, {
+				op: "tool_result",
+				cwd: ctx.cwd,
+				sessionId: resolveSessionId(ctx),
+				toolName: event.toolName,
+				input: event.input ?? {},
 			});
-			if (uxRes?.summaryText) {
-				return { additionalContext: `[ui-ux static audit]\n${uxRes.summaryText}` };
+			const notices = Array.isArray(res?.notices)
+				? res.notices.filter((n): n is string => typeof n === "string" && n.trim().length > 0)
+				: [];
+			if (notices.length > 0) {
+				return { additionalContext: `[ui-ux static audit]\n${notices.join("\n")}` };
 			}
 		} catch {
 			/* fail-open */
@@ -604,10 +681,6 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 
 		const root = findRepoRoot(ctx.cwd);
 		const sessionId = resolveSessionId(ctx);
-		if (root) {
-			const errText = event.isError ? extractMessageText(event.content) : "";
-			recordSessionToolOutcome(root, sessionId, { failed: Boolean(event.isError), errorText: errText });
-		}
 		if (event.isError === true) return;
 
 		if (event.toolName === "todo") {
@@ -621,7 +694,14 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 					sample: summary.sample,
 				};
 				pi.appendEntry(CUSTOM_TYPE, entry);
-				if (root) updateSessionTodoState(root, sessionId, summary);
+				if (root) {
+					callOmpLifecycle(root, {
+						op: "todo_snapshot",
+						cwd: ctx.cwd,
+						sessionId,
+						openCount: summary.openCount,
+					});
+				}
 			}
 			return;
 		}
@@ -652,14 +732,16 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 
 				const contract = parseContractInfo(taskBrief);
 				if (root) {
-					recordSessionDispatch(root, sessionId, {
-						agentType: actualAgent,
-						contractRef: contract?.contractRef ?? null,
-						summary: explicitName ?? taskBrief.slice(0, 120),
-					});
 					const pDir = contract?.contractRef ? extractPlanDirFromPath(root, contract.contractRef) : null;
+					callOmpLifecycle(root, {
+						op: "record_dispatch",
+						cwd: ctx.cwd,
+						sessionId,
+						agentType: actualAgent ?? "",
+						contractRef: contract?.contractRef ?? null,
+						...(pDir ? { planDir: pDir } : {}),
+					});
 					if (pDir) {
-						armSessionContinuation(root, sessionId, { planDir: pDir });
 						pi.appendEntry(CUSTOM_TYPE, { version: 1, type: "plan_armed", planDir: pDir } satisfies PlanArmedDecision);
 					}
 				}
@@ -714,14 +796,10 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 
 			if (root) {
 				const editedPaths = extractEditedPathsFromToolInput(event.toolName, event.input);
-				if (editedPaths.length > 0) {
-					recordSessionEdit(root, sessionId, editedPaths);
-					for (const p of editedPaths) {
-						const pDir = extractPlanDirFromPath(root, p);
-						if (pDir) {
-							armSessionContinuation(root, sessionId, { planDir: pDir });
-							pi.appendEntry(CUSTOM_TYPE, { version: 1, type: "plan_armed", planDir: pDir } satisfies PlanArmedDecision);
-						}
+				for (const p of editedPaths) {
+					const pDir = extractPlanDirFromPath(root, p);
+					if (pDir) {
+						pi.appendEntry(CUSTOM_TYPE, { version: 1, type: "plan_armed", planDir: pDir } satisfies PlanArmedDecision);
 					}
 				}
 			}
@@ -778,7 +856,7 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 						.filter(t => t.status === "completed")
 						.map(t => t.activeContract?.contractRef)
 						.filter((x): x is string => Boolean(x));
-					const planStatus = inspectPlanDirRemaining(root, state.planDir, { completedRefs, dispatchedRefs });
+					const planStatus = getPlanRemaining(root, ctx.cwd, state.planDir, completedRefs, dispatchedRefs);
 					if (planStatus.remainingSlices.length > 0) {
 						roadmapParts.push(`Các TASK chưa giao (${planStatus.remainingSlices.length}): ${planStatus.remainingSlices.join(", ")}`);
 					}
@@ -911,21 +989,15 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 			const lastAssistantText = extractMessageText(event.last_assistant_message);
 			const sessionId = resolveSessionId(ctx, event.session_id);
 
-			const gate = evaluateMainStopGate(root, sessionId, {
-				armed: Boolean(state.planDir) || state.openTodoCount > 0,
-				planDir: state.planDir,
-				openTodoCount: state.openTodoCount,
-				completedTodoCount: state.completedTodoCount,
-				todoSample: state.todoSample,
-				dispatchedRefs,
-				completedRefs,
-				progressMarker: state.progressMarker,
+			const gate = callOmpLifecycle<{ decision?: string; reason?: string }>(root, {
+				op: "stop_gate",
+				cwd: ctx.cwd,
+				sessionId,
 				lastAssistantText,
-				lastUserText: state.lastUserText,
 				signalAborted: Boolean(event.signal?.aborted),
 			});
 
-			if (gate.decision === "block" && gate.reason) {
+			if (gate?.decision === "block" && typeof gate.reason === "string" && gate.reason.length > 0) {
 				return { decision: "block", reason: gate.reason };
 			}
 		} catch {

@@ -14,7 +14,7 @@ $ARGUMENTS
 - Audit mặc định chỉ đọc: trả findings, citations và kết luận trong câu trả lời; không ghi file nếu user chưa cấp riêng quyền ghi.
 - Risk level không cấp quyền build/lint/test/scan hoặc sửa code; chỉ chạy hành động và scope user yêu cầu rõ, tuân thủ `AI_RULES.md` và `.agent/rules/test-enforcement.md`.
 - Khi có quyền lưu và cần handoff/resume, single-slice dùng compact contract/checkpoint; multi-slice dùng `.agent/planning/{task-slug}/00-OVERVIEW.md` và `TASK-*.md`.
-- Scope/acceptance chỉ chỉnh ở canonical TASK có metadata `task-contract`; reuse `.agent/scripts/task-contract.mjs`, governed manifest derive từ metadata, không sửa tay.
+- Scope/acceptance chỉ chỉnh ở canonical TASK có metadata `task-contract`; reuse `bash .agent/scripts/cogain-fast.sh task-contract` (`.agent/tools/cogain-fast/src/contracts.rs`), governed manifest derive từ metadata, không sửa tay.
 - Chỉ coordinator cập nhật overview lifecycle/state, không sao chép acceptance; packet mang contract snapshot identity và supersession.
 - Giữ findings, 4 câu trả lời, mức rủi ro, command/kết quả thật và unique audit evidence user yêu cầu; chỉ persist khi user cấp riêng quyền ghi. Không tạo `implementation_plan.md`, `walkthrough.md` hay report chỉ lặp scope/acceptance.
 - CI proof và lịch sử kiểm tra (nếu có) là bằng chứng bất biến; audit chỉ dẫn nguồn thực tế, không tự suy diễn kết quả build/CI.
@@ -59,7 +59,7 @@ $ARGUMENTS
 - **Execution role**: `backend-specialist` / `frontend-specialist`
 - **Nguyên tắc**:
   - Với *Low Risk*: giữ kiểm tra khoanh vùng gọn (không nạp tràn codebase).
-  - Với *Medium Risk* và *High Risk*: **bắt buộc đọc xuyên thân hàm thực tế, ranh giới giao dịch/bù trừ (`Saga`/`UnitOfWork`), phân quyền, dữ liệu lịch sử (`legacy`) và đối chiếu khớp nối BE - FE toàn phần** (không đợi thấy lỗi bề nổi mới mở thân hàm). Dùng `node .agent/scripts/code-inventory.mjs --mode callers` khi chạm hợp đồng dùng chung.
+  - Với *Medium Risk* và *High Risk*: **bắt buộc đọc xuyên thân hàm thực tế, ranh giới giao dịch/bù trừ (`Saga`/`UnitOfWork`), phân quyền, dữ liệu lịch sử (`legacy`) và đối chiếu khớp nối BE - FE toàn phần** (không đợi thấy lỗi bề nổi mới mở thân hàm). Dùng `bash .agent/scripts/cogain-fast.sh inventory --mode callers` khi chạm hợp đồng dùng chung.
 - **Skills Nạp Theo Loại Finding**:
   - 🐞 *Nghi vấn Logic / Code quality*: Nạp `debug`, `clean-code`.
   - 🔒 *Nghi vấn Bảo mật (Security)*: Nạp `security`, `code-reviewer`.

@@ -43,7 +43,7 @@ Research persists only when requested in `.agent/artifacts`, not reports/artifac
 ## 2. Governed Task Contract
 
 Reuse `.agent/workflows/plan.md` canonical TASK/overview pattern and `.agent/contracts/task-manifest.schema.json` `$defs.contract` / `$defs.lifecycle`.
-Follow its metadata/packet protocol; use `readTaskContract` and `deriveTaskManifest` from `.agent/scripts/task-contract.mjs`, not a second parser or editable manifest contract.
+Follow its metadata/packet protocol; use `readTaskContract` and `deriveTaskManifest` via `bash .agent/scripts/cogain-fast.sh task-contract` (`.agent/tools/cogain-fast/src/contracts.rs`), not a second parser or editable manifest contract.
 Do not repeat scope/acceptance/checks between canonical metadata and prose; generation still needs explicit user authorization.
 
 - Parallel workers may run only with disjoint `allowed_paths` and without coupling to an unsettled Red-Zone business invariant.
@@ -100,7 +100,7 @@ Reject a governed result when any of these occur:
 Đây là reference cho coordinator xử lý outstanding supersession, không phải nội dung phải sinh trong plan/TASK hoặc đưa cho worker.
 Không tự kích hoạt review, generation hoặc publish khi chưa có quyền tương ứng.
 
-Fresh process đọc toàn bộ outstanding set bằng `node .agent/scripts/task-contract.mjs inspect-supersession --contract <TASK> [--contract <TASK> ...]`.
+Fresh process đọc toàn bộ outstanding set bằng `bash .agent/scripts/cogain-fast.sh task-contract inspect-supersession --contract <TASK> [--contract <TASK> ...]`.
 Lệnh chỉ xuất inspection JSON, không tạo checkpoint, refresh state, pin nguồn hoặc cho phép redispatch.
 Module tương ứng là `inspectTaskSupersession(repoRoot, contractRefs)`.
 Inspection bind raw predecessor state digest, exact old/new subjects, metadata hiện tại, baseline dispatch có thật, source union cũ/mới và entries cần review.
@@ -114,7 +114,7 @@ Checkpoint gồm `approval_version: 1`, `owner: "orchestrator"` (hoặc `"mainta
 Khi `baseline_kind` là `dispatch-backed`, `authorized_mutations` bắt buộc bao phủ đầy đủ toàn bộ `mutation_paths` và `newly_reviewed_paths`; trường hợp `hash-only` duy trì mảng hợp lệ nhưng không bắt buộc liệt kê toàn bộ file lịch sử.
 Helper không biến inspection thành approval khi chưa có checkpoint hợp lệ.
 
-Sau checkpoint approval, fresh process chạy `node .agent/scripts/task-contract.mjs publish-supersession --approval <checkpoint> --contract <TASK> [--contract <TASK> ...]`.
+Sau checkpoint approval, fresh process chạy `bash .agent/scripts/cogain-fast.sh task-contract publish-supersession --approval <checkpoint> --contract <TASK> [--contract <TASK> ...]`.
 Module chính thức là `publishTaskSupersession(repoRoot, contractRefs, approvalRef)`; `verifyTaskSupersession(repoRoot, contractRefs)` chỉ kiểm integrity, không publish.
 Publish re-read full set, source và approval dưới shared bounded lock, ghi immutable `transition-<approval-sha256>.json` trước atomic state publication.
 Proof giữ exact predecessor state, original dispatch/freeze links, old/new metadata và subjects, source entries/delta và approval bytes hash/provenance.

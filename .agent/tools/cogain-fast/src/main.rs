@@ -2,13 +2,18 @@ mod api_probe;
 mod archetype;
 mod codemod;
 mod common;
+mod contracts;
 mod csharp_docs;
 mod dispatch_check;
 mod error_log;
 mod freshness;
 mod gitlab;
+mod guard;
+mod hook_runner;
 mod hooks;
 mod inventory;
+mod lifecycle;
+mod lsp_daemon;
 mod ops;
 mod parity;
 mod pg_readonly;
@@ -16,8 +21,13 @@ mod prune_state;
 mod query_key_graph;
 mod scan_linq;
 mod servers;
+mod shell_accel;
+mod sync_kit;
 mod sys_tools;
 mod ui_audit;
+mod ui_evidence;
+mod ui_mcp;
+mod validate_system;
 
 use common::{EXIT_INVALID_ARGS, EXIT_OK};
 use std::env;
@@ -54,6 +64,20 @@ Subcommands:
   treehouse           Nối symlink policy dùng chung vào linked worktrees ~/.treehouse
   gitlab-mr           Quản lý GitLab MR + cổng biên dịch cục bộ (inspect|draft-description|check-auth|submit|merge|watch-pipeline)
   gitlab-tag          Gắn release tag theo đợt tối đa 4 tag từ checklist MR đã merge
+  guard               Kiểm tra ranh giới R1-R10 cho Write/Bash/ApplyPatch
+  task-contract       Đọc & suy xuất manifest v2, identity, freeze & supersession
+  dispatch-contract   Kiểm tra assignment khớp task-contract trước khi dispatch
+  ci-evidence         Engine bằng chứng bất biến cho ci-parity.sh
+  validate-ui-evidence Xác thực JSON evidence & PNG từ UI Playwright gate
+  ui-mcp              MCP server stdio JSON-RPC 2.0 cho UI/UX tools
+  lifecycle           Kiểm tra staged diff, LSP circuit & session state
+  hook                Đầu vào hook hợp nhất cho AGY / Claude / Codex / OMP
+  lsp-daemon          Khởi động hoặc truy vấn Shared Warm LSP Daemon (127.0.0.1:48991)
+  lsp-cli             CLI cogain-lsp (status|check|restart|stop|definition|references|hover|symbols)
+  lsp-mcp             MCP server stdio cho 12 công cụ LSP qua Warm LSP Daemon
+  validate-system     Kiểm định toàn bộ skills, agents, workflows, fixtures, CLI gates
+  sync-kit            Đồng bộ bộ .agent/ sang ~/nguyentd-agent-kit an toàn & kiểm leak
+  sh-accel            Tăng tốc thuần Rust cho script cục bộ (quota|restore-stamp|slnf|lpt-sort|fe-fingerprints|health-watch|proc-tick|proc-report)
 
 Tùy chọn chung:
   -h, --help          Hiển thị trợ giúp và thoát 0
@@ -95,6 +119,20 @@ fn main() {
         "treehouse" => sys_tools::run_treehouse(&args[1..]),
         "gitlab-mr" => gitlab::run_mr(&args[1..]),
         "gitlab-tag" => gitlab::run_tag(&args[1..]),
+        "guard" => guard::run(&args[1..]),
+        "task-contract" => contracts::run_task_contract_cli(&args[1..]),
+        "dispatch-contract" => contracts::run_dispatch_contract_cli(&args[1..]),
+        "ci-evidence" => contracts::run_ci_evidence(&args[1..]),
+        "validate-ui-evidence" => ui_evidence::run(&args[1..]),
+        "ui-mcp" => ui_mcp::run(&args[1..]),
+        "lifecycle" => lifecycle::run(&args[1..]),
+        "hook" => hook_runner::run(&args[1..]),
+        "lsp-daemon" => lsp_daemon::run_daemon(&args[1..]),
+        "lsp-cli" => lsp_daemon::run_cli(&args[1..]),
+        "lsp-mcp" => lsp_daemon::run_mcp(&args[1..]),
+        "validate-system" => validate_system::run(&args[1..]),
+        "sync-kit" => sync_kit::run(&args[1..]),
+        "sh-accel" => shell_accel::run(&args[1..]),
         other => {
             eprintln!("✖ Subcommand không hợp lệ '{other}'. Dùng --help để xem danh sách.");
             EXIT_INVALID_ARGS

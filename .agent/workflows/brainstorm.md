@@ -20,7 +20,7 @@ $ARGUMENTS
 
 - Main giao một câu hỏi nghiên cứu có phạm vi rõ ràng cho `researcher` sẵn có khi cần so sánh nguồn, xử lý bằng chứng mâu thuẫn hoặc tìm phản ví dụ; không tự lặp lại nghiên cứu đó. Dữ kiện đơn giản Main tự tra; nếu không có Researcher phù hợp hoặc không thể đọc nguồn an toàn, nêu rõ giới hạn và không giả định đã nghiên cứu.
 - Load `.agent/skills/research/SKILL.md` và `.agent/skills/research/references/deep.md` before research.
-- Run **Deep 2-Phase Research (`DEEP`)** (`node .agent/scripts/code-inventory.mjs` + `1-6` deep lanes reading full implementations + `Gap-Auditor` pass), scaling the number of Pha 1 lanes (`1-2` for narrow single-domain, `3-6` for cross-service/architecture) without shrinking depth.
+- Run **Deep 2-Phase Research (`DEEP`)** (`bash .agent/scripts/cogain-fast.sh inventory` + `1-6` deep lanes reading full implementations + `Gap-Auditor` pass), scaling the number of Pha 1 lanes (`1-2` for narrow single-domain, `3-6` for cross-service/architecture) without shrinking depth.
 - Before starting research, prepare one in-memory research brief with one decision, relevant constraints, and explicit exclusions.
 - Analysis returns an answer with citations; do not persist the brief, evidence ledger, or options automatically, including when the research skill suggests an artifact.
 - Do not cap sources below what is needed when options still have unresolved contradictions.

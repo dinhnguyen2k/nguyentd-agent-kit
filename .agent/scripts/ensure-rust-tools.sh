@@ -32,17 +32,34 @@ log() { [ "$QUIET" -eq 0 ] && echo "$@" >&2 || true; }
 
 export PATH="$HOME/.cargo/bin:$PATH"
 
+TMP_BIN=""
+TMP_HASH=""
+cleanup_tmp() {
+  rm -f "${TMP_BIN:-}" "${TMP_HASH:-}" 2>/dev/null || true
+}
+trap cleanup_tmp EXIT
+
 compute_fingerprint() {
+  local digest=""
   (
     cd "$CRATE_DIR"
     {
-      cat Cargo.toml
-      find src -type f -name '*.rs' | LC_ALL=C sort | while IFS= read -r f; do
-        printf '%s\n' "$f"
-        cat "$f"
-      done
-    } | sha256sum | awk '{print $1}'
-  )
+      if [ -f Cargo.lock ]; then
+        sha256sum Cargo.toml Cargo.lock
+      else
+        sha256sum Cargo.toml
+      fi
+      find src -type f -name '*.rs' -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+    } | sha256sum
+  ) | { read -r digest _; printf '%s\n' "$digest"; }
+}
+
+read_cur_hash() {
+  local val=""
+  if [ -f "$HASH_FILE" ]; then
+    IFS= read -r val < "$HASH_FILE" 2>/dev/null || val=""
+  fi
+  printf '%s' "$val"
 }
 
 if [ ! -f "$CRATE_DIR/Cargo.toml" ]; then
@@ -51,8 +68,7 @@ if [ ! -f "$CRATE_DIR/Cargo.toml" ]; then
 fi
 
 WANT_HASH="$(compute_fingerprint)"
-CUR_HASH=""
-[ -f "$HASH_FILE" ] && CUR_HASH="$(cat "$HASH_FILE" 2>/dev/null || true)"
+CUR_HASH="$(read_cur_hash)"
 
 if [ "$FORCE" -eq 0 ] && [ -x "$BIN" ] && [ "$CUR_HASH" = "$WANT_HASH" ]; then
   if [ "$CHECK_ONLY" -eq 1 ]; then
@@ -66,6 +82,18 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   exit 1
 fi
 
+mkdir -p "$(dirname "$BIN")" "$(dirname "$TARGET_DIR")"
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"${TARGET_DIR}.lock"
+  flock 9
+fi
+
+# Double-checked locking sau khi chiếm khóa (tránh 9 tiến trình song song build/cài lặp)
+CUR_HASH="$(read_cur_hash)"
+if [ "$FORCE" -eq 0 ] && [ -x "$BIN" ] && [ "$CUR_HASH" = "$WANT_HASH" ]; then
+  exit 0
+fi
+
 if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
   log "→ Máy chưa có Rust toolchain, đang cài tự động via rustup (minimal, non-interactive)..."
   if ! command -v curl >/dev/null 2>&1; then
@@ -76,7 +104,7 @@ if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; the
   export PATH="$HOME/.cargo/bin:$PATH"
 fi
 
-mkdir -p "$(dirname "$BIN")" "$TARGET_DIR"
+mkdir -p "$TARGET_DIR"
 log "→ Đang biên dịch release binary cogain-fast (cache tại $TARGET_DIR)..."
 cargo build --release --manifest-path "$CRATE_DIR/Cargo.toml" --target-dir "$TARGET_DIR" >&2
 
@@ -90,5 +118,10 @@ TMP_BIN="${BIN}.tmp.$$"
 cp "$BUILT" "$TMP_BIN"
 chmod 755 "$TMP_BIN"
 mv -f "$TMP_BIN" "$BIN"
-printf '%s\n' "$WANT_HASH" > "$HASH_FILE"
+TMP_BIN=""
+
+TMP_HASH="${HASH_FILE}.tmp.$$"
+printf '%s\n' "$WANT_HASH" > "$TMP_HASH"
+mv -f "$TMP_HASH" "$HASH_FILE"
+TMP_HASH=""
 log "✓ Đã cài cogain-fast tại $BIN ($WANT_HASH)"

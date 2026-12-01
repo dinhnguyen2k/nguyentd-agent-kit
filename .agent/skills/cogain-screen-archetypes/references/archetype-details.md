@@ -1,6 +1,6 @@
 # Cogain Screen Archetypes — Chi Tiết 4 Mẫu Chuẩn
 
-Tra bảng file mẫu mới nhất qua `node .agent/skills/cogain-screen-archetypes/scripts/audit-archetype.mjs info --archetype <name> --json` hoặc `.agent/contracts/archetype-exemplars.json`.
+Tra bảng file mẫu mới nhất qua `bash .agent/scripts/cogain-fast.sh audit-archetype info --archetype <name> --json` hoặc `.agent/contracts/archetype-exemplars.json`.
 
 ## 1. Màn Danh Sách CRUD (`crud-list`)
 - Khung: `MasterDetailLayout` + `TableToolbar` + `CustomTable` với `rowActions` (`RowActionsConfig`), `<ColumnCode />`, `<DoubleLineCell />`, `useAuditColumns()`.

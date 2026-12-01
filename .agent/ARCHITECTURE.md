@@ -38,7 +38,7 @@ workflow is not an agent unless it is registered there and has a profile.
 | `frontend-specialist` | worker | `frontend/**` (excludes tests) |
 | `test-author` | worker | `backend/tests/**`, `frontend/**/__tests__/**`, `frontend/**/*.{test,spec}.{ts,tsx}` (tạm khóa tự động viết test theo `AI_RULES.md` §6) |
 | `verifier` | gate | none (read-only tools) |
-| `researcher` | gate | none (read-only + web tools + `code-inventory.mjs` + ephemeral `/tmp/` or `.agent/scratch/` read redirect) |
+| `researcher` | gate | none (read-only + web tools + `cogain-fast inventory` + ephemeral `/tmp/` or `.agent/scratch/` read redirect) |
 | `reviewer` | gate | none (read-only tools; opt-in on explicit user request) |
 
 Test authorship is strictly separated from production code: workers writing production
@@ -77,7 +77,7 @@ TRIAGED -> PLANNED -> IMPLEMENTING -> VALIDATING -> REVIEWING -> READY
 
 Single-slice work keeps a compact contract or checkpoint. Multi-slice work tracks
 structured lifecycle in `.agent/planning/{task-slug}/00-OVERVIEW.md` and slice contracts
-in `TASK-*.md` with `task-contract` blocks (validated by `.agent/scripts/task-contract.mjs`).
+in `TASK-*.md` with `task-contract` blocks (validated by `bash .agent/scripts/cogain-fast.sh task-contract`).
 Governed task manifests are derived from canonical TASK metadata rather than edited by hand.
 
 Task checkpoints and verification:
@@ -148,7 +148,7 @@ Quarantined skills are tracked in `.agent/knowledge/skill-governance.json` (with
 - `.claude/skills -> ../.agent/skills`
 - `.claude/agents/{verifier,test-author}.md` (subagents with runtime tool restrictions)
 - `.omp/agents/*.md` (generated from `.agent/harness/omp/agents/` headers and `.agent/agents/` bodies via `.agent/scripts/install-harness-wiring.sh`)
-- `.agent/harness/ui-ux/` (`ui-ux` MCP server + `cogain-ui` CLI + `engine.mjs` shared by `agy`, `claude`, and `omp` post-edit TSX static diagnostics)
+- `.agent/harness/ui-ux/` (`run-ui-ux-mcp.sh` / `install-ui-ux-mcp.sh` wrappers delegating UI-UX MCP, `cogain-fast ui` CLI, and post-edit TSX static diagnostics to `cogain-fast`)
 
 New harness profiles take effect only in a new session; live profiles in an active session are not dynamically modified.
 
@@ -157,10 +157,10 @@ New harness profiles take effect only in a new session; live profiles in an acti
 Run:
 
 ```bash
-node .agent/scripts/validate-agent-system.mjs
+bash .agent/scripts/cogain-fast.sh validate-system
 ```
 
-The validator checks skill frontmatter/names, local reference links, cross-skill references, specialist skill dependencies, eval coverage, prompt-size warnings, and harness links. Use `node .agent/scripts/validate-agent-system.mjs --write-catalog` after adding/removing a skill to regenerate `.agent/SKILLS.md` and validate. No catalog count claim is made before authorized generation proves actual metadata.
+The validator checks skill frontmatter/names, local reference links, cross-skill references, specialist skill dependencies, eval coverage, prompt-size warnings, and harness links. Use `bash .agent/scripts/cogain-fast.sh validate-system --write-catalog` after adding/removing a skill to regenerate `.agent/SKILLS.md` and validate. No catalog count claim is made before authorized generation proves actual metadata.
 
 Behavior cases live in `.agent/evals/cases/`. Static validation proves the package is connected; behavior evals prove instructions improve decisions. Model and routing evaluations run in isolated agent sessions using canonical cases before publishing changes to skills, models, or MCP configuration.
 ## Design Decisions

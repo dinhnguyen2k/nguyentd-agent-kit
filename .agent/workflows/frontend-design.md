@@ -15,7 +15,7 @@ $ARGUMENTS
 - Khi user yêu cầu UI spec, giữ `UI-SPEC-<slug>.md` hoặc cập nhật spec hiện có như tài liệu thiết kế sản phẩm độc nhất, không dùng nó để sao chép acceptance của TASK.
 - Single-slice chỉ cần compact contract/checkpoint khi cần handoff/resume.
 - Multi-slice dùng `.agent/planning/<slug>/00-OVERVIEW.md` và `TASK-*.md` theo `/plan`; scope/acceptance chỉ chỉnh trong TASK canonical.
-- Lane governed derive manifest từ metadata TASK bằng parser `.agent/scripts/task-contract.mjs`; không sửa tay manifest hoặc tạo PLAN/implementation_plan/walkthrough/handoff trùng lặp.
+- Lane governed derive manifest từ metadata TASK bằng parser `bash .agent/scripts/cogain-fast.sh task-contract` (`.agent/tools/cogain-fast/src/contracts.rs`); không sửa tay manifest hoặc tạo PLAN/implementation_plan/walkthrough/handoff trùng lặp.
 - Packet handoff trỏ TASK, contract_version, lifecycle_ref và source_snapshot hiện hành; tôn trọng superseded_by, chỉ coordinator cập nhật lifecycle/overview.
 - Evidence gate/CI đã ghi là bất biến; thay đổi contract cần snapshot/version mới, không viết lại evidence cũ.
 
@@ -32,7 +32,7 @@ $ARGUMENTS
 **Execution role**: `frontend-specialist` + `integration role`
 **Mission**: Tạo blueprint có thể triển khai.
 - Output: blueprint trong câu trả lời; chỉ ghi `UI-SPEC-<slug>.md` (hoặc cập nhật spec liên quan nếu đã tồn tại) khi user yêu cầu lưu.
-- Bắt buộc nêu (dùng `ui-ux` MCP hoặc `cogain-ui` kiểm palette và chiều ngang trước khi viết TSX):
+- Bắt buộc nêu (dùng `ui-ux` MCP hoặc `cogain-fast ui` kiểm palette và chiều ngang trước khi viết TSX):
   1. Mục tiêu người dùng, phân cấp thông tin và thiết kế tối ưu tiện ích (không copy mù quáng UX debt của màn cũ)
   2. Component map (`@shared/ui` / `@shared/components` vs app-local) + khóa semantic tokens của app đích
   3. Horizontal viewport budget (theo `zoomPercent`, sidebar 2 cấp, `ActionStack`) + State/data flow (`loading/fetching/empty/error/locked`)

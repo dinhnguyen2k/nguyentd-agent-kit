@@ -20,10 +20,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 #[derive(Clone, Debug)]
@@ -1188,51 +1186,25 @@ fn run_batch_boundary_guard(target_root: &Path, items: &[(&Path, &str)]) -> Resu
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    // Single source of truth: delegate R1-R10 evaluation to the repo's canonical agent-boundary-guard.mjs once per batch.
-    let guard_path = if target_root.join(".agent/scripts/agent-boundary-guard.mjs").exists() {
-        target_root.join(".agent/scripts/agent-boundary-guard.mjs")
-    } else if let Ok(exe) = std::env::current_exe() {
-        let _ = exe;
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/agent-boundary-guard.mjs"))
-    } else {
-        return Err("Không tìm thấy agent-boundary-guard.mjs".to_string());
+    let opts = crate::guard::GuardOptions {
+        root: Some(target_root.to_path_buf()),
+        sandbox: false,
+        ..Default::default()
     };
-    let req_items: Vec<Value> = items
+    let out = items
         .iter()
-        .map(|(abs, txt)| json!({ "file_path": abs.to_string_lossy(), "new_content": txt }))
+        .map(|(abs, txt)| {
+            let chk = json!({
+                "tool_name": "Write",
+                "tool_input": {
+                    "file_path": abs.to_string_lossy(),
+                    "new_content": txt
+                }
+            });
+            crate::guard::evaluate_boundary_checks(&[chk], &opts)
+        })
         .collect();
-    let payload = serde_json::to_string(&json!({
-        "root": target_root.to_string_lossy(),
-        "guardPath": guard_path.to_string_lossy(),
-        "items": req_items
-    }))
-    .unwrap();
-    let js = r#"
-import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-const inp = JSON.parse(readFileSync(0, 'utf8'));
-const mod = await import(pathToFileURL(inp.guardPath).href);
-const out = inp.items.map(it => mod.evaluateBoundaryChecks([{ tool_name: 'Write', tool_input: it }], { root: inp.root, sandbox: false }) || null);
-process.stdout.write(JSON.stringify(out));
-"#;
-    let mut child = Command::new("node")
-        .args(["--input-type=module", "-e", js])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Không chạy được boundary-guard qua node: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(payload.as_bytes());
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("Lỗi chờ boundary-guard: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("boundary-guard lỗi: {}", String::from_utf8_lossy(&out.stderr)));
-    }
-    serde_json::from_slice::<Vec<Option<String>>>(&out.stdout)
-        .map_err(|e| format!("Lỗi parse kết quả boundary-guard: {e}"))
+    Ok(out)
 }
 
 fn emit_out(want_json: bool, want_diff: bool, payload: &Value, diffs: &[String], exit_code: i32) -> i32 {

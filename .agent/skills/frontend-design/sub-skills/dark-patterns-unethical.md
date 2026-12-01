@@ -40,7 +40,7 @@ For EVERY design task:
 ## Reference Files
 
 - [decision-trees.md](../decision-trees.md) - Context-specific UI decision trees
-- [SKILL.md](../SKILL.md) - Frontend design entrypoint & `cogain-ui` CLI
+- [SKILL.md](../SKILL.md) - Frontend design entrypoint & `cogain-fast ui` CLI
 
 ## Related Skills
 

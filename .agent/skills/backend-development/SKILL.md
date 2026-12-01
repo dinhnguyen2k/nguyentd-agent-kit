@@ -25,6 +25,6 @@ metadata:
 | Recurring repo failure / cross-service architecture | `[skill:cogain-agent-gotchas]` / `[skill:dotnet-architect]` |
 
 ## Execution Discipline
-- Load the smallest skill set satisfying mandatory triggers; inspect affected source, nearest pattern/tests, and callers (`code-inventory.mjs --mode callers`) according to risk.
+- Load the smallest skill set satisfying mandatory triggers; inspect affected source, nearest pattern/tests, and callers (`bash .agent/scripts/cogain-fast.sh inventory --mode callers`) according to risk.
 - Workers implement settled recipes within `allowed_paths`; return `file:line`, expected/actual, and open decision to Main on missing design or source mismatch.
 - Never invent endpoints/hooks/contracts, never assume local rollback reverses remote writes, never auto-run build/format/restore/tests (`Validation: not run - not requested` when unrequested, `AI_RULES.md` §2, §6).

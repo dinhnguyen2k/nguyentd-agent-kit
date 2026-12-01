@@ -17,7 +17,7 @@ Chỉ kiểm tra: `bash .agent/scripts/install-harness-wiring.sh --check`
 | Rule miền | `.agent/rules/` | Symlink sang `.claude/rules`; tách rõ `glob`, `model_decision` và regex guard OMP |
 | Rule gốc, entry file | `AI_RULES.md`, `AGENTS.md` (`OPINION.md` chỉ đọc khi cần) | `CLAUDE.md`, `GEMINI.md`, `ANTIGRAVITY.md`, `.agent/GEMINI.md` -> `AGENTS.md`; `.omp/RULES.md` -> `../AI_RULES.md` |
 | Ranh giới agent | `.agent/contracts/agent-registry.json` | Cấu hình cho guard, không phải tài liệu suông |
-| Bộ luật thực thi | `.agent/scripts/agent-boundary-guard.mjs` | Một engine, hai chế độ chạy (R1-R10) |
+| Bộ luật thực thi | `.agent/tools/cogain-fast/src/guard.rs` (`cogain-fast guard`) | Một engine Rust, hai chế độ chạy (R1-R10) |
 | Wiring riêng từng harness | `.agent/harness/<harness>/` | Chỉ chứa header mỏng, hook adapter và cấu hình không thể dùng chung |
 
 ## Treehouse: một nguồn policy cho các worktree
@@ -39,7 +39,7 @@ Hook `~/.config/treehouse/hooks/sync_worktree.py` gọi công cụ này với `-
 Seed dùng `.worktreeinclude`, bỏ qua allowlist và runtime state ngay cả khi pattern chứa thư mục cha `.agent/**`, `.omp/**` hoặc `.agents/**`, không copy đè qua symlink.
 File riêng chỉ seed khi còn thiếu; `.env` và generated profiles là bản riêng, không cập nhật lại bản đã có.
 `.agent/planning`, `artifacts`, `reports`, `scratch`, `task-manifests` không chia sẻ và không seed từ repo gốc.
-`agent-boundary-guard.mjs` và `agent-role.sh` vẫn là bản riêng vì xác định nơi lưu quyền/log theo vị trí script; registry dùng chung nhưng trạng thái quyền không dùng chung.
+`agent-role.sh` vẫn là bản riêng vì xác định nơi lưu quyền/log theo vị trí script; registry dùng chung nhưng trạng thái quyền không dùng chung.
 
 Nguồn repo gốc phải giữ nguyên vị trí; không xóa nguồn khi các worktree còn dùng.
 Nội dung file được dùng chung ngay, nhưng phiên OMP đang mở không được bảo đảm tự nạp lại; dùng phiên mới để áp dụng policy/config mới.
@@ -52,8 +52,8 @@ Các harness còn lại dùng chung bộ luật qua CLI.
 | Harness | Wiring | Mức cưỡng chế |
 | --- | --- | --- |
 | Claude Code | `.claude/settings.json -> ../.agent/harness/claude/settings.json`, `.claude/skills -> ../.agent/skills`, `.claude/rules -> ../.agent/rules`, `.claude/commands -> ../.agent/workflows`, `.claude/agents/{backend-specialist,frontend-specialist,test-author,verifier,researcher,reviewer}.md -> ../../.agent/agents/*.md` | **Cứng** (R1-R10): hook `PreToolUse` chặn trước khi tool chạy |
-| OMP | `.omp/RULES.md -> ../AI_RULES.md`, `.omp/{WATCHDOG.md,WATCHDOG.yml,config.yml,lsp.json,rules,hooks}` symlink về `.agent/harness/omp/`, `.omp/agents/*.md` là file sinh | **Cứng** (R1-R10): hook `tool_call` gọi trực tiếp `evaluateBoundaryChecks` trong bộ nhớ (0 lần tạo tiến trình phụ, bắt cả nội dung `+` của `apply_patch`) |
-| Antigravity (AGY) | `.agents/hooks.json -> ../.agent/harness/agy/hooks.json`, `.agents/{skills,workflows}` symlink về `.agent/{skills,workflows}`, `.agents/agents/*.md` là file sinh | **Cứng** (R1-R10 + vòng đời): `PreToolUse` lọc matcher và gọi trực tiếp `evaluateBoundaryChecks` (kèm kiểm dispatch contract, tách cầu chì LSP và `R4` theo session); `PostToolUse`/`PreInvocation`/`PostInvocation`/`Stop` chạy `agy/lifecycle-hook.mjs` |
+| OMP | `.omp/RULES.md -> ../AI_RULES.md`, `.omp/{WATCHDOG.md,WATCHDOG.yml,config.yml,lsp.json,rules,hooks}` symlink về `.agent/harness/omp/`, `.omp/agents/*.md` là file sinh | **Cứng** (R1-R10): hook `tool_call` qua `omp/hooks/pre/boundary-guard.ts` gọi `cogain-fast hook omp-guard` (bắt cả nội dung `+` của `apply_patch`) |
+| Antigravity (AGY) | `.agents/hooks.json -> ../.agent/harness/agy/hooks.json`, `.agents/{skills,workflows}` symlink về `.agent/{skills,workflows}`, `.agents/agents/*.md` là file sinh | **Cứng** (R1-R10 + vòng đời): `PreToolUse` lọc matcher và gọi `cogain-fast hook agy-pre` (kèm kiểm dispatch contract, tách cầu chì LSP và `R4` theo session); `PostToolUse`/`PreInvocation`/`PostInvocation`/`Stop` chạy `cogain-fast hook agy-lifecycle` |
 | Codex | `.codex/{agents,skills,workflows}` symlink về `.agent/{agents,skills,workflows}` | Mềm: prose + CLI check khi được gọi |
 | CI, git hook, script | không cần wiring | CLI mode, exit code 2 |
 
@@ -62,10 +62,10 @@ Các harness còn lại dùng chung bộ luật qua CLI.
 Cùng registry, cùng luật, không phụ thuộc harness:
 
 ```bash
-node .agent/scripts/agent-boundary-guard.mjs --check-command "dotnet test --filter X"
-node .agent/scripts/agent-boundary-guard.mjs --check-write backend/tests/Foo.cs
-node .agent/scripts/agent-boundary-guard.mjs --check-command "dotnet test" --role verifier
-node .agent/scripts/agent-boundary-guard.mjs --sandbox --check-write frontend/erp/src/a.tsx --content "z.string().uuid()"
+bash .agent/scripts/cogain-fast.sh guard --check-command "dotnet test --filter X"
+bash .agent/scripts/cogain-fast.sh guard --check-write backend/tests/Foo.cs
+bash .agent/scripts/cogain-fast.sh guard --check-command "dotnet test" --role verifier
+bash .agent/scripts/cogain-fast.sh guard --sandbox --check-write frontend/erp/src/a.tsx --content "z.string().uuid()"
 ```
 
 exit 0 là cho phép, exit 2 là bị chặn kèm lý do ở stderr.
@@ -81,7 +81,7 @@ Nâng cấp luật/skill/harness thực hiện theo chu trình 6 bước `/upgra
 Toàn bộ 6 vai trò chuẩn (`backend-specialist`, `frontend-specialist`, `test-author`, `verifier`, `researcher`, `reviewer`) dùng chung một thân hồ sơ gốc duy nhất tại `.agent/agents/<name>.md`.
 
 Claude Code: nối đủ symlink `.claude/skills -> ../.agent/skills`, `.claude/rules -> ../.agent/rules`, `.claude/commands -> ../.agent/workflows`, và cả 6 subagent tại `.claude/agents/{backend-specialist,frontend-specialist,test-author,verifier,researcher,reviewer}.md -> ../../.agent/agents/*.md`.
-Các vai trò cổng kiểm định và điều tra (`verifier`, `reviewer`, `researcher`) không khai báo `Edit`/`Write` trong `tools` nên runtime chặn ghi ngay từ cấp công cụ; các vai trò viết code/test (`backend-specialist`, `frontend-specialist`, `test-author`) chịu sự kiểm soát cứng của `agent-boundary-guard.mjs` theo `agent-registry.json`.
+Các vai trò cổng kiểm định và điều tra (`verifier`, `reviewer`, `researcher`) không khai báo `Edit`/`Write` trong `tools` nên runtime chặn ghi ngay từ cấp công cụ; các vai trò viết code/test (`backend-specialist`, `frontend-specialist`, `test-author`) chịu sự kiểm soát cứng của `cogain-fast guard` theo `agent-registry.json`.
 
 OMP: cả 6 vai trò (`backend-specialist`, `frontend-specialist`, `test-author`, `verifier`, `researcher`, `reviewer`) được sinh vào `.omp/agents/*.md` bằng cách ghép header mỏng tại `.agent/harness/omp/agents/<name>.md` với thân chung `.agent/agents/<name>.md` qua `install-harness-wiring.sh`.
 - Nạp quy trình theo mode (mode-specific loading):
@@ -102,9 +102,9 @@ Các profile AGY bật `subagent: true`, giữ `model: inherit` và không khai 
 | --- | --- |
 | `.omp/RULES.md` (`omp/RULES.md`) | Symlink trỏ thẳng về `AI_RULES.md` (`.omp/RULES.md -> ../AI_RULES.md`, `.agent/harness/omp/RULES.md -> ../../../AI_RULES.md`), đi kèm mọi request kể cả subagent để dùng chung một nguồn luật duy nhất |
 | `omp/rules/omp-routing.md` | Rule `alwaysApply: true`, `agents: main` giữ gọn các cơ chế đặc thù runtime OMP (`xd://lsp`, `contract_ref` + `contract_version`, xử lý `advisor` blocker và `/compact`); định tuyến và luật gốc tuân theo `AI_RULES.md` và `AGENTS.md` |
-| `omp/hooks/pre/boundary-guard.ts` | Dịch `bash`/`edit`/`apply_patch`/`write`/`ast_edit`/`eval`/MCP filesystem sang payload `Bash`/`Write` (trích cả dòng `+` của `apply_patch` cho R10) rồi gọi trực tiếp `evaluateBoundaryChecks` trong bộ nhớ (cache registry theo `mtimeMs`, 0 lần `spawnSync`). Role subagent lấy từ `ctx.agent.name` |
+| `omp/hooks/pre/boundary-guard.ts` | Dịch `bash`/`edit`/`apply_patch`/`write`/`ast_edit`/`eval`/MCP filesystem sang payload `Bash`/`Write` (trích cả dòng `+` của `apply_patch` cho R10) rồi gọi `cogain-fast hook omp-guard` (lõi `guard.rs`). Role subagent lấy từ `ctx.agent.name` |
 | `omp/hooks/pre/dispatch-contract.ts` | Chặn `task` tới ba lane viết code khi thiếu recipe/evidence hoặc lệch TASK canonical; `write agent://<handle>` tới handle bất kỳ chỉ validate khi mang explicit contract (canonical hai dòng hoặc fence dispatch-contract), không chặn tin nhắn delta/hỏi đáp tự do |
-| `omp/hooks/pre/workflow-context.ts` | Lưu decision events (`task`, `write`, `todo`, `plan_armed`, `audit_wave`) thành custom entry (`cogain.workflow`), chặn gọi `ask` đồng bộ khi còn nhánh độc lập, khóa trần tối đa 2 đợt `reviewer`/`security-reviewer` mỗi lượt user (`[audit-loop-cap]`), giới hạn tối đa 3 vòng `write agent://<id>` trên một handle (`[handle-retirement-cap]`), ghim quy tắc Tiếng Việt + roadmap `TASK-*.md` chưa làm khi `session.compacting`, và nối `session_stop` vào `evaluateMainStopGate` |
+| `omp/hooks/pre/workflow-context.ts` | Lưu decision events (`task`, `write`, `todo`, `plan_armed`, `audit_wave`) thành custom entry (`cogain.workflow`), chặn gọi `ask` đồng bộ khi còn nhánh độc lập, khóa trần tối đa 2 đợt `reviewer`/`security-reviewer` mỗi lượt user (`[audit-loop-cap]`), giới hạn tối đa 3 vòng `write agent://<id>` trên một handle (`[handle-retirement-cap]`), ghim quy tắc Tiếng Việt + roadmap `TASK-*.md` chưa làm khi `session.compacting`, và nối `session_stop` vào `cogain-fast hook omp-lifecycle` |
 | `omp/agents/*.md` | Header mỏng OMP (`model`, `advisor`, `autoloadSkills`, `tools`, `spawns`, `blocking`, `output`) và phần "OMP runtime" cho cả 6 agent, được `install-harness-wiring.sh` ghép với thân chung `.agent/agents/<name>.md` thành `.omp/agents/<name>.md` |
 | `omp/WATCHDOG.md` | Hướng dẫn advisor ở chế độ **Blocker-Only**: chỉ chặn lỗi làm sai dữ liệu, hổng phân quyền, phá contract hoặc code đoán giả tạo (cấm gửi `nit`/`concern` thẩm mỹ); Pre-handoff tối đa 1 vòng yêu cầu sửa; điểm không xác định được trả về main bằng note `CẦN MAIN QUYẾT:` |
 | `omp/WATCHDOG.yml` | Roster advisor cho lane viết code production: `Turn guard` và `Pre-handoff` dùng `@advisor` -> Luna high; Turn guard review mỗi 16 turn theo bề mặt vừa đổi (`syncBacklog: off`, miễn hoàn toàn cho slice chuẩn `<= 15` turn); Pre-handoff kiểm chế độ Blocker-Only trước khi worker bàn giao (`reviewMode: agent-end`, `syncBacklog: strict`). Có roster thì OMP không tạo advisor mặc định |
@@ -213,18 +213,15 @@ Rollout bảo thủ dùng agent/phiên OMP mới sau generation; không hứa ho
 
 | File nguồn | Vai trò trên AGY |
 | --- | --- |
-| `agy/hooks.json` | Đăng ký 5 điểm hook: `PreToolUse` (Grouped matcher cho tool ghi/chạy lệnh + `invoke_subagent`/`swarm`), `PostToolUse` (Grouped), `PreInvocation` (Flat), `PostInvocation` (Flat) và `Stop` (Flat). Ưu tiên gọi vỏ mã máy `cogain-hook` qua Unix Socket `hook.sock` (~1,5 ms), tự rơi về `node` nếu chưa cài binary. Chỉ nối symlink tại `.agents/hooks.json`, không đặt trùng ở `.agent/hooks.json` |
-| `agy/hook-evaluator.mjs` | Não xử lý giữ ấm dùng chung cho cả 5 điểm hook (`evaluateAgyPreToolUse`, `evaluateAgyLifecycle`): lưu đệm phiên theo `mtimeMs`, ghi file nguyên tử, nạp lười `dispatch-contract.mjs`, thoát nhanh ở lượt rỗng |
-| `agy/boundary-guard.mjs` | Đầu vào CLI mỏng nối vào `evaluateAgyPreToolUse` (cho nhánh dự phòng `.mjs`): dịch payload AGY sang `agent-boundary-guard.mjs`, tách đôi cầu chì kiểm lỗi/điều hướng và kiểm hợp đồng giao việc |
-| `agy/lifecycle-hook.mjs` | Đầu vào CLI mỏng nối vào `evaluateAgyLifecycle` (cho nhánh dự phòng `.mjs`): theo dõi `dirtyFiles`, `PostInvocation` tự kiểm lỗi qua Warm Daemon (`127.0.0.1:48991`, tối đa 2 lần tự sửa/tệp), phát nhịp mỗi 30 lượt và gác cổng `Stop` |
-| `agy/agents/*.md` | Header mỏng AGY (`model: inherit`, `subagent: true`, không khóa cứng mảng `tools:` lệch tên giữa CLI/App để kế thừa ổn định MCP `lsp`/`context7`/`filesystem`; ranh giới chỉ đọc của `verifier`/`reviewer`/`researcher` cưỡng chế qua `boundary-guard`) và phần "AGY runtime" cho cả 6 agent, được `install-harness-wiring.sh` ghép với thân chung `.agent/agents/<name>.md` thành `.agents/agents/<name>.md` |
-| `lsp/` | Bộ nguồn Shared Warm LSP & Hook Daemon di động (cài qua `bash .agent/harness/lsp/install-warm-lsp.sh` ra `$HOME/.local/share/agy-lsp`, tuân thủ `.agent/rules/tooling-runtime-choice.md`): giữ ấm `tsgo --lsp` + `csharp-ls` (`Cogain.Lsp.slnf`) trên `127.0.0.1:48991`, mở Unix Socket `hook.sock` (`0600`) cùng vỏ mã máy C POSIX `cogain-hook.c` (~1,5 ms), cầu MCP HTTP C `cogain-mcp-bridge.c` với dự phòng `stdio-proxy.mjs`, và CLI `cogain-lsp` cho worker `swarm` |
-| `ui-ux/` | Một lõi `engine.mjs` phục vụ cả MCP `ui-ux` (`mcp-server.mjs`), CLI `cogain-ui` (`ui-cli.mjs`) và hậu kiểm TSX tĩnh trong tiến trình cho `agy`/`claude`/`omp` (`inspect_app_palette`, `catalog_ui_primitives`, `calculate_viewport_budget`, `audit_tsx_ux`, `validate_ux_blueprint`). Codex CLI hiện chỉ có `PreToolUse` nên hậu kiểm TSX dùng `cogain-ui audit` / `--check-staged`. |
+| `agy/hooks.json` | Đăng ký 5 điểm hook: `PreToolUse` (Grouped matcher cho tool ghi/chạy lệnh + `invoke_subagent`/`swarm`), `PostToolUse` (Grouped), `PreInvocation` (Flat), `PostInvocation` (Flat) và `Stop` (Flat). Gọi `cogain-fast hook agy-pre` / `cogain-fast hook agy-lifecycle` (lõi Rust `src/hook_runner.rs`). Chỉ nối symlink tại `.agents/hooks.json`, không đặt trùng ở `.agent/hooks.json` |
+| `cogain-fast hook` (`src/hook_runner.rs`) | Não xử lý chung cho cả 5 điểm hook trên AGY/Claude/Codex/OMP: đọc `agent-registry.json`, kiểm ranh giới `guard.rs`, kiểm hợp đồng `contracts.rs`, theo dõi `dirtyFiles`, `PostInvocation` tự kiểm lỗi qua Warm LSP Daemon (`127.0.0.1:48991`, tối đa 2 lần tự sửa/tệp), phát nhịp mỗi 30 lượt và gác cổng `Stop` |
+| `agy/agents/*.md` | Header mỏng AGY (`model: inherit`, `subagent: true`, không khóa cứng mảng `tools:` lệch tên giữa CLI/App để kế thừa ổn định MCP `lsp`/`context7`/`filesystem`; ranh giới chỉ đọc của `verifier`/`reviewer`/`researcher` cưỡng chế qua `cogain-fast guard` (`R4-gate-readonly`)) và phần "AGY runtime" cho cả 6 agent, được `install-harness-wiring.sh` ghép với thân chung `.agent/agents/<name>.md` thành `.agents/agents/<name>.md` |
+| `lsp/` | Wrapper `.agent/harness/lsp/*.sh` gọi lõi Rust `.agent/tools/cogain-fast/src/lsp_daemon.rs` (`cogain-fast lsp-daemon`, `cogain-fast lsp-mcp`, `cogain-fast lsp-cli`): giữ ấm `tsgo --lsp` + `csharp-ls` (`Cogain.Lsp.slnf`) trên `127.0.0.1:48991` qua `install-warm-lsp.sh`, phục vụ MCP stdio và CLI `cogain-fast lsp-cli` (`cogain-lsp`) cho worker `swarm` |
+| `ui-ux/` | Wrapper `.agent/harness/ui-ux/*.sh` gọi lõi Rust `.agent/tools/cogain-fast/src/ui_audit.rs` + `src/ui_mcp.rs` phục vụ cả MCP `ui-ux` (`cogain-fast ui-mcp`), CLI (`cogain-fast ui`, `cogain-fast ui-audit`) và hậu kiểm TSX tĩnh cho `agy`/`claude`/`omp` (`inspect_app_palette`, `catalog_ui_primitives`, `calculate_viewport_budget`, `audit_tsx_ux`, `validate_ux_blueprint`). Codex CLI hiện chỉ có `PreToolUse` nên hậu kiểm TSX dùng `bash .agent/scripts/cogain-fast.sh ui-audit` hoặc `cogain-fast lifecycle --check-staged`. |
 
 **Ma trận nạp lại (Reload Matrix) khi sửa `.agent/`:**
-- `agent-registry.json`: tự nạp lại theo `mtimeMs` ở lượt hook kế tiếp (`agent-boundary-guard.mjs`).
-- `hook-evaluator.mjs` / `hook-entry.mjs`: `daemon.mjs` tự nạp lại theo `mtimeMs`.
-- Dependency được evaluator import (`agent-lifecycle-core.mjs`, `agent-boundary-guard.mjs`, `ui-ux/engine.mjs`): **cần chạy `bash .agent/harness/lsp/install-warm-lsp.sh --restart-daemon`** để làm mới module đang giữ trong RAM daemon.
+- `agent-registry.json`: tự nạp lại ở lượt hook kế tiếp (`cogain-fast guard` / `cogain-fast hook`).
+- Mã nguồn Rust `.agent/tools/cogain-fast/src/*.rs`: chạy `bash .agent/scripts/ensure-rust-tools.sh --force` (hoặc `bash .agent/harness/lsp/install-warm-lsp.sh --restart-daemon` để làm mới Warm LSP Daemon đang chạy).
 
 Để dùng AGY ở chế độ full-accept tương tự OMP nhưng vẫn giữ guard chặn cứng, user bật Preset `Turbo` (hoặc `Auto`) qua `/permissions`, hoặc khởi chạy bằng `agy --dangerously-skip-permissions --mode auto`.
 Từ AGY 1.5.16, Auto mode tự cho ghi tệp ngoài workspace nằm trong repo Git (ví dụ Treehouse worktree) mà không hỏi; ranh giới vẫn do `PreToolUse` guard chặn cứng nên không thay đổi luật.

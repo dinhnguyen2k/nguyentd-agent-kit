@@ -2,6 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 AGY_LSP_HOME="${AGY_LSP_HOME:-$HOME/.local/share/agy-lsp}"
 RESTART_DAEMON=0
 for arg in "$@"; do
@@ -12,17 +13,37 @@ done
 
 mkdir -p "$AGY_LSP_HOME" "$AGY_LSP_HOME/bin" "$HOME/.local/bin"
 
-chmod +x "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR/lsp-cli.mjs"
+bash "$REPO_ROOT/.agent/scripts/ensure-rust-tools.sh"
 
-cp -f "$SCRIPT_DIR"/*.mjs "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR/package.json" "$AGY_LSP_HOME/"
-if ls "$SCRIPT_DIR"/*.c >/dev/null 2>&1; then
-  cp -f "$SCRIPT_DIR"/*.c "$AGY_LSP_HOME/"
-fi
-chmod +x "$AGY_LSP_HOME"/*.sh "$AGY_LSP_HOME/lsp-cli.mjs"
+# Remove obsolete JS/C/node runtime files from previous daemon versions
+rm -rf "$AGY_LSP_HOME"/*.mjs "$AGY_LSP_HOME"/*.c \
+  "$AGY_LSP_HOME/package.json" "$AGY_LSP_HOME/package-lock.json" \
+  "$AGY_LSP_HOME/node_modules"
 
-if [ ! -d "$AGY_LSP_HOME/node_modules/@modelcontextprotocol/sdk" ]; then
-  npm install --no-audit --no-fund --prefix "$AGY_LSP_HOME"
-fi
+chmod +x "$SCRIPT_DIR"/*.sh
+cp -f "$SCRIPT_DIR"/*.sh "$AGY_LSP_HOME/"
+chmod +x "$AGY_LSP_HOME"/*.sh
+
+rm -f "$AGY_LSP_HOME/bin/cogain-hook" "$AGY_LSP_HOME/bin/cogain-mcp-bridge"
+cat > "$AGY_LSP_HOME/bin/cogain-hook.tmp" <<'EOF'
+#!/usr/bin/env bash
+B="${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}"
+case "${1:-}" in
+  pre) exec "$B" hook agy-pre ;;
+  lifecycle) exec "$B" hook agy-lifecycle ;;
+  claude) exec "$B" hook claude ;;
+  *) exec "$B" hook "${1:-agy-pre}" ;;
+esac
+EOF
+chmod +x "$AGY_LSP_HOME/bin/cogain-hook.tmp"
+mv -f "$AGY_LSP_HOME/bin/cogain-hook.tmp" "$AGY_LSP_HOME/bin/cogain-hook"
+
+cat > "$AGY_LSP_HOME/bin/cogain-mcp-bridge.tmp" <<'EOF'
+#!/usr/bin/env bash
+exec "${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}" lsp-mcp "$@"
+EOF
+chmod +x "$AGY_LSP_HOME/bin/cogain-mcp-bridge.tmp"
+mv -f "$AGY_LSP_HOME/bin/cogain-mcp-bridge.tmp" "$AGY_LSP_HOME/bin/cogain-mcp-bridge"
 
 if [ ! -x "$AGY_LSP_HOME/tsgo-lib/tsgo" ] && [ -d "$HOME/.cache/pnpm/dlx" ]; then
   CACHED_LIB_DIR="$(find "$HOME/.cache/pnpm/dlx" -path '*@typescript+native-preview-*/lib/tsgo' -type f 2>/dev/null | head -n 1 | xargs -r dirname || true)"
@@ -32,29 +53,18 @@ if [ ! -x "$AGY_LSP_HOME/tsgo-lib/tsgo" ] && [ -d "$HOME/.cache/pnpm/dlx" ]; the
   fi
 fi
 
-CC_BIN=""
-if command -v gcc >/dev/null 2>&1; then
-  CC_BIN="gcc"
-elif command -v cc >/dev/null 2>&1; then
-  CC_BIN="cc"
-fi
-
-if [ -n "$CC_BIN" ] && [ -f "$AGY_LSP_HOME/cogain-hook.c" ]; then
-  "$CC_BIN" -O2 -Wall -Wextra -Werror -s "$AGY_LSP_HOME/cogain-hook.c" -o "$AGY_LSP_HOME/bin/cogain-hook"
-  chmod +x "$AGY_LSP_HOME/bin/cogain-hook"
-  ln -sfn "$AGY_LSP_HOME/bin/cogain-hook" "$HOME/.local/bin/cogain-hook"
-fi
-
-if [ -n "$CC_BIN" ] && [ -f "$AGY_LSP_HOME/cogain-mcp-bridge.c" ]; then
-  "$CC_BIN" -O2 -Wall -Wextra -Werror -pthread -s "$AGY_LSP_HOME/cogain-mcp-bridge.c" -o "$AGY_LSP_HOME/bin/cogain-mcp-bridge"
-  chmod +x "$AGY_LSP_HOME/bin/cogain-mcp-bridge"
-fi
-
-ln -sfn "$AGY_LSP_HOME/lsp-cli.mjs" "$HOME/.local/bin/cogain-lsp"
+rm -f "$HOME/.local/bin/cogain-lsp"
+cat > "$HOME/.local/bin/cogain-lsp" <<'EOF'
+#!/usr/bin/env bash
+exec "${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}" lsp-cli "$@"
+EOF
+chmod +x "$HOME/.local/bin/cogain-lsp"
 
 if (( RESTART_DAEMON )); then
+  pkill -f "$AGY_LSP_HOME/daemon.mjs" 2>/dev/null || true
+  "$HOME/.local/bin/cogain-lsp" stop >/dev/null 2>&1 || true
   if [ -f "$AGY_LSP_HOME/daemon.json" ]; then
-    OLD_PID="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(d?.pid) console.log(d.pid)}catch{}' "$AGY_LSP_HOME/daemon.json" || true)"
+    OLD_PID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$AGY_LSP_HOME/daemon.json" | head -n1 || true)"
     if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
       kill "$OLD_PID" 2>/dev/null || true
       for _ in $(seq 1 20); do
@@ -63,7 +73,7 @@ if (( RESTART_DAEMON )); then
       done
     fi
   fi
-  node "$AGY_LSP_HOME/lsp-cli.mjs" status >/dev/null
+  "$HOME/.local/bin/cogain-lsp" status >/dev/null
 fi
 
-echo "Installed Warm LSP & Hook daemon assets to $AGY_LSP_HOME and linked $HOME/.local/bin/{cogain-lsp,cogain-hook}"
+echo "Installed Warm LSP assets to $AGY_LSP_HOME and created $HOME/.local/bin/cogain-lsp"

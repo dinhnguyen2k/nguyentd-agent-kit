@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "B=\"${AGY_LSP_HOME:-$HOME/.local/share/agy-lsp}/bin/cogain-hook\"; [ -x \"$B\" ] && exec \"$B\" pre; for p in ../.agent/harness/agy/boundary-guard.mjs ./boundary-guard.mjs ./.agent/harness/agy/boundary-guard.mjs ; do [ -f \"$p\" ] && exec node \"$p\"; done; printf '{\"decision\":\"allow\"}\\n'",
+            "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook agy-pre; for s in ./.agent/scripts/cogain-fast.sh ../.agent/scripts/cogain-fast.sh; do [ -f \"$s\" ] && exec bash \"$s\" hook agy-pre; done; printf '{\"decision\":\"allow\"}\\n'",
             "timeout": 10
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "B=\"${AGY_LSP_HOME:-$HOME/.local/share/agy-lsp}/bin/cogain-hook\"; [ -x \"$B\" ] && exec \"$B\" lifecycle; for p in ../.agent/harness/agy/lifecycle-hook.mjs ./lifecycle-hook.mjs ./.agent/harness/agy/lifecycle-hook.mjs ; do [ -f \"$p\" ] && exec node \"$p\"; done; printf '{}\\n'",
+            "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook agy-lifecycle; for s in ./.agent/scripts/cogain-fast.sh ../.agent/scripts/cogain-fast.sh; do [ -f \"$s\" ] && exec bash \"$s\" hook agy-lifecycle; done; printf '{}\\n'",
             "timeout": 10
           }
         ]
@@ -27,23 +27,23 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "B=\"${AGY_LSP_HOME:-$HOME/.local/share/agy-lsp}/bin/cogain-hook\"; [ -x \"$B\" ] && exec \"$B\" lifecycle; for p in ../.agent/harness/agy/lifecycle-hook.mjs ./lifecycle-hook.mjs ./.agent/harness/agy/lifecycle-hook.mjs ; do [ -f \"$p\" ] && exec node \"$p\"; done; printf '{}\\n'",
+        "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook agy-lifecycle; for s in ./.agent/scripts/cogain-fast.sh ../.agent/scripts/cogain-fast.sh; do [ -f \"$s\" ] && exec bash \"$s\" hook agy-lifecycle; done; printf '{}\\n'",
         "timeout": 10
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "B=\"${AGY_LSP_HOME:-$HOME/.local/share/agy-lsp}/bin/cogain-hook\"; [ -x \"$B\" ] && exec \"$B\" lifecycle; for p in ../.agent/harness/agy/lifecycle-hook.mjs ./lifecycle-hook.mjs ./.agent/harness/agy/lifecycle-hook.mjs ; do [ -f \"$p\" ] && exec node \"$p\"; done; printf '{\"decision\":\"allow\"}\\n'",
+        "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook agy-lifecycle; for s in ./.agent/scripts/cogain-fast.sh ../.agent/scripts/cogain-fast.sh; do [ -f \"$s\" ] && exec bash \"$s\" hook agy-lifecycle; done; printf '{\"decision\":\"allow\"}\\n'",
         "timeout": 10
       }
     ],
     "PostInvocation": [
       {
         "type": "command",
-        "command": "B=\"${AGY_LSP_HOME:-$HOME/.local/share/agy-lsp}/bin/cogain-hook\"; [ -x \"$B\" ] && exec \"$B\" lifecycle; for p in ../.agent/harness/agy/lifecycle-hook.mjs ./lifecycle-hook.mjs ./.agent/harness/agy/lifecycle-hook.mjs ; do [ -f \"$p\" ] && exec node \"$p\"; done; printf '{}\\n'",
-        "timeout": 10
-      }
+        "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook agy-lifecycle; for s in ./.agent/scripts/cogain-fast.sh ../.agent/scripts/cogain-fast.sh; do [ -f \"$s\" ] && exec bash \"$s\" hook agy-lifecycle; done; printf '{}\\n'",
+            "timeout": 10
+          }
     ]
   }
 }

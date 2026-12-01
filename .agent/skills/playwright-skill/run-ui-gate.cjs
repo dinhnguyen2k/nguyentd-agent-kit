@@ -13,16 +13,55 @@ function redactFallback(text) {
 }
 const EVIDENCE_ROOT = '.agent/reports/ui-evidence';
 const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]']);
-let evidenceApi;
 
-const api = () => evidenceApi ||= import('../../scripts/validate-ui-evidence.mjs');
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function digestUiEvidence(payload) {
+  if (Buffer.isBuffer(payload)) return sha(payload);
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const copy = { ...payload };
+    delete copy.digest;
+    delete copy.signature;
+    return sha(canonicalJson(copy));
+  }
+  return sha(canonicalJson(payload));
+}
+
+function computeUiSourceIdentity(root, sourcePaths) {
+  const unique = [...new Set((sourcePaths || []).map((p) => String(p || '').replace(/\\/g, '/').trim().replace(/^\.\//, '')).filter(Boolean))].sort();
+  const entries = unique.map((rel) => {
+    const abs = path.resolve(root, rel);
+    return { path: rel, sha256: fs.existsSync(abs) && fs.statSync(abs).isFile() ? sha(fs.readFileSync(abs)) : null };
+  });
+  return sha(canonicalJson(entries));
+}
+
+function validateUiEvidencePlan(plan, root) {
+  const errors = [];
+  if (!plan || typeof plan !== 'object') errors.push('ui-evidence plan phải là JSON object');
+  else {
+    if (!Array.isArray(plan.routes) || plan.routes.length === 0) errors.push('ui-evidence plan thiếu routes');
+    if (Array.isArray(plan.source_paths)) {
+      for (const rel of plan.source_paths) {
+        if (!fs.existsSync(path.resolve(root, String(rel || '')))) errors.push(`Plan source_path không tồn tại: ${rel}`);
+      }
+    }
+    if (Array.isArray(plan.viewports) && plan.viewports.length === 0) errors.push('ui-evidence plan viewports rỗng');
+  }
+  return { status: errors.length === 0 ? 'PASS' : 'FAIL', errors };
+}
+
+const api = () => Promise.resolve({ computeUiSourceIdentity, digestUiEvidence, validateUiEvidencePlan });
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const inside = (root, candidate) => candidate === root || candidate.startsWith(`${root}${path.sep}`);
 const sha = (value) => require('node:crypto').createHash('sha256').update(value).digest('hex');
-const localSourceIdentity = async (root, sourcePaths) => {
-  try { return (await api()).computeUiSourceIdentity(root, sourcePaths); }
-  catch { throw fail('BLOCKED', 'Local UI source identity is unavailable'); }
-};
+const localSourceIdentity = async (root, sourcePaths) => computeUiSourceIdentity(root, sourcePaths);
 
 function safeLocal(root, value, label) {
   if (typeof value !== 'string' || path.isAbsolute(value) || value.includes('\\') || value.split(/[\\/]/).includes('..')) throw fail('BLOCKED', `Unsafe ${label} path`);

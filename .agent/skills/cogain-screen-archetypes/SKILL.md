@@ -21,8 +21,8 @@ bash .agent/scripts/cogain-fast.sh audit-archetype audit --paths frontend/bizdoc
 
 # Quét AST UI-UX & khóa token / chiều ngang UI
 bash .agent/scripts/cogain-fast.sh ui-audit frontend/bizdoc/src/routes/_app/foo/
-node .agent/harness/ui-ux/ui-cli.mjs palette <app>
-node .agent/harness/ui-ux/ui-cli.mjs budget --help
+bash .agent/scripts/cogain-fast.sh ui palette <app>
+bash .agent/scripts/cogain-fast.sh ui budget --help
 ```
 
 - Khi sửa hàng loạt `loading={*.isFetching}` trên `CustomTable`/`ReportDetailTable` hoặc `meta.sortKey` chết, gọi `[skill:codemod]` thay vì sửa tay.

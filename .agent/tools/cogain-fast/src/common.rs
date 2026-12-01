@@ -1,5 +1,8 @@
 use ignore::WalkBuilder;
+use regex::{Regex, RegexBuilder};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -137,4 +140,192 @@ pub fn collect_files(target: &Path, extensions: &[&str], skip_dts: bool) -> Vec<
     }
     out.sort();
     out
+}
+
+pub fn canonical_json(val: &Value) -> String {
+    match val {
+        Value::Object(map) => {
+            let mut sorted: BTreeMap<&str, &Value> = BTreeMap::new();
+            for (k, v) in map {
+                sorted.insert(k.as_str(), v);
+            }
+            let mut s = String::from("{");
+            for (idx, (k, v)) in sorted.iter().enumerate() {
+                if idx > 0 {
+                    s.push(',');
+                }
+                s.push_str(&serde_json::to_string(k).unwrap_or_default());
+                s.push(':');
+                s.push_str(&canonical_json(v));
+            }
+            s.push('}');
+            s
+        }
+        Value::Array(arr) => {
+            let mut s = String::from("[");
+            for (idx, v) in arr.iter().enumerate() {
+                if idx > 0 {
+                    s.push(',');
+                }
+                s.push_str(&canonical_json(v));
+            }
+            s.push(']');
+            s
+        }
+        _ => serde_json::to_string(val).unwrap_or_else(|_| "null".to_string()),
+    }
+}
+
+pub fn sha1_hex(bytes: &[u8]) -> String {
+    let mut h0: u32 = 0x67452301;
+    let mut h1: u32 = 0xEFCDAB89;
+    let mut h2: u32 = 0x98BADCFE;
+    let mut h3: u32 = 0x10325476;
+    let mut h4: u32 = 0xC3D2E1F0;
+
+    let bit_len = (bytes.len() as u64) * 8;
+    let mut msg = bytes.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+    format!("{h0:08x}{h1:08x}{h2:08x}{h3:08x}{h4:08x}")
+}
+
+fn compile_smart_regex(pattern: &str, case_insensitive: bool) -> Result<(Regex, Option<Regex>), regex::Error> {
+    let rewritten = pattern
+        .replace(r#"(?!\.)[^/'"]+"#, r#"(?:[^./'"][^/'"]*)"#)
+        .replace(
+            r#"(['"]?)[^\s'"$\[{(;&|]+\2"#,
+            r#"(?:'[^'$\[{(;&|]+?'|"[^"$\[{(;&|]+?"|[^\s'"$\[{(;&|]+)"#,
+        );
+    let mut base_pat = rewritten.as_str();
+    let mut neg_lookahead: Option<String> = None;
+    if base_pat.ends_with(')') {
+        if let Some(pos) = base_pat.rfind("(?!") {
+            // Check balanced parens from `pos` to end
+            let tail = &base_pat[pos..];
+            let mut depth = 0i32;
+            let mut balanced = true;
+            let mut escaped = false;
+            for (idx, ch) in tail.char_indices() {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if ch == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if ch == '(' {
+                    depth += 1;
+                } else if ch == ')' {
+                    depth -= 1;
+                    if depth == 0 && idx + 1 < tail.len() {
+                        balanced = false;
+                        break;
+                    }
+                }
+            }
+            if balanced && depth == 0 && tail.len() > 4 {
+                neg_lookahead = Some(format!("^(?:{})", &tail[3..tail.len() - 1]));
+                base_pat = &base_pat[..pos];
+            }
+        }
+    }
+    let main_re = RegexBuilder::new(base_pat)
+        .case_insensitive(case_insensitive)
+        .build()?;
+    let neg_re = match neg_lookahead {
+        Some(np) => Some(RegexBuilder::new(&np).case_insensitive(case_insensitive).build()?),
+        None => None,
+    };
+    Ok((main_re, neg_re))
+}
+
+pub fn smart_regex_is_match(pattern: &str, text: &str, case_insensitive: bool) -> bool {
+    let Ok((main_re, neg_re)) = compile_smart_regex(pattern, case_insensitive) else {
+        return false;
+    };
+    match neg_re {
+        None => main_re.is_match(text),
+        Some(neg) => main_re
+            .find_iter(text)
+            .any(|m| !neg.is_match(&text[m.end()..])),
+    }
+}
+
+#[cfg(test)]
+mod common_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn canonical_json_sorts_keys_recursively() {
+        let v = json!({"b": 1, "a": {"z": true, "c": [3, 2, {"y": 1, "x": 2}]}});
+        assert_eq!(
+            canonical_json(&v),
+            r#"{"a":{"c":[3,2,{"x":2,"y":1}],"z":true},"b":1}"#
+        );
+    }
+
+    #[test]
+    fn sha1_hex_matches_rfc3174() {
+        assert_eq!(
+            sha1_hex(b"abc"),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+    }
+
+    #[test]
+    fn smart_regex_handles_negative_lookahead() {
+        let dotnet_pat = r"(?:^|[;&|(`])\s*(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]+\s+)*dotnet\s+(?:build|publish|msbuild)\b(?!-)";
+        assert!(smart_regex_is_match(dotnet_pat, "dotnet build foo.csproj", true));
+        assert!(!smart_regex_is_match(dotnet_pat, "dotnet build-server shutdown", true));
+
+        let route_pat = r#"(?:\.\./)+(?!\.)[^/'"]+/(?:_components|-components)/"#;
+        assert!(smart_regex_is_match(route_pat, "../other/_components/Foo", false));
+        assert!(!smart_regex_is_match(route_pat, "../../_components/Foo", false));
+    }
 }

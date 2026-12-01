@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \".agent/harness/codex/hook-entry.mjs\"",
+            "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook codex; exec bash .agent/scripts/cogain-fast.sh hook codex",
             "timeout": 10,
             "statusMessage": "Kiểm tra ranh giới Codex..."
           }

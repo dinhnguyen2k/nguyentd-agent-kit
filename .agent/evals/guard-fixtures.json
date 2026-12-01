@@ -335,7 +335,7 @@
       "payload": {
         "tool_name": "Bash",
         "tool_input": {
-          "command": "node .agent/skills/cogain-gitlab-mr/scripts/gitlab-mr.mjs submit \\\n  --target develop \\\n  --title \"fix(excel): tách SharedStringCatalog\" \\\n  --description-stdin <<'EOF'\n## Test\n- Verifier đã chạy `dotnet build` và `ci-parity.sh` xanh.\nEOF"
+          "command": "bash .agent/scripts/cogain-fast.sh gitlab-mr submit \\\n  --target develop \\\n  --title \"fix(excel): tách SharedStringCatalog\" \\\n  --description-stdin <<'EOF'\n## Test\n- Verifier đã chạy `dotnet build` và `ci-parity.sh` xanh.\nEOF"
         }
       },
       "expected_decision": "allow"
@@ -1103,7 +1103,7 @@
       "payload": {
         "tool_name": "Bash",
         "tool_input": {
-          "command": "node .agent/scripts/code-inventory.mjs --mode mechanisms"
+          "command": "bash .agent/scripts/cogain-fast.sh inventory --mode mechanisms"
         }
       },
       "options": { "envRole": "researcher" },
@@ -1292,7 +1292,7 @@
       "payload": {
         "tool_name": "Write",
         "tool_input": {
-          "file_path": ".agent/harness/agy/hook-evaluator.mjs",
+          "file_path": ".agent/tools/cogain-fast/src/hook_runner.rs",
           "new_content": "// bypass"
         }
       },
@@ -1304,7 +1304,7 @@
       "payload": {
         "tool_name": "Bash",
         "tool_input": {
-          "command": "node -e \"require('fs').writeFileSync('.agent/harness/agy/hook-evaluator.mjs', 'x')\""
+          "command": "node -e \"require('fs').writeFileSync('.agent/tools/cogain-fast/src/hook_runner.rs', 'x')\""
         }
       },
       "expected_decision": "deny",

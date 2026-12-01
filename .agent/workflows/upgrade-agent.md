@@ -24,13 +24,13 @@ Không dọn state/log, cài wiring, đồng bộ Agent Kit hay đổi quyền p
    - Báo cáo ma sát gồm cả log lịch sử: đối chiếu ngày, mã hiện tại và mẫu hồi quy trước khi sửa luật.
    - Với ca đọc bị báo là ghi, xác định harness, tên công cụ và đối số đã khử bí mật để kiểm tra lớp ánh xạ; riêng đường dẫn trong log `DENY` không đủ căn cứ để nới quyền.
 3. **Chuyển xuống Code & Tỉa bớt Chữ**:
-   - Đưa các lỗi cú pháp/tĩnh lặp lại (regex/AST/path) xuống `R10` trong `.agent/contracts/agent-registry.json` và `.agent/scripts/agent-boundary-guard.mjs`.
+   - Đưa các lỗi cú pháp/tĩnh lặp lại (regex/AST/path) xuống `R10` trong `.agent/contracts/agent-registry.json` và `.agent/tools/cogain-fast/src/guard.rs`.
    - Bắt buộc bổ sung cặp mẫu đúng (`valid`) và mẫu sai (`invalid`) vào `.agent/evals/guard-fixtures.json` rồi kiểm nhanh bằng `--sandbox`.
    - Tỉa gọn prose trùng lặp trong `SKILL.md` / `rules/` / `agents/`, chỉ giữ tham chiếu ngắn tới `R10` hoặc `archetype-exemplars.json`, bảo đảm dưới ngưỡng `.agent/contracts/context-budget.json`.
 4. **Kiểm tra toàn hệ thống & đồng bộ catalog**:
-   - Chạy `node .agent/scripts/validate-agent-system.mjs --write-catalog` (xác nhận `0 error(s)`, kiểm đủ `guard-fixtures.json`, `allowlist`, `archetype-exemplars.json` và `context-budget.json`).
+   - Chạy `bash .agent/scripts/cogain-fast.sh validate-system --write-catalog` (xác nhận `0 error(s)`, kiểm đủ `guard-fixtures.json`, `allowlist`, `archetype-exemplars.json` và `context-budget.json`).
 5. **Đồng bộ wiring harness, worktree & kho Agent Kit**:
    - Chạy `bash .agent/scripts/install-harness-wiring.sh` và `COGAIN_AGENT_ROLE=maintainer bash .agent/scripts/cogain-fast.sh treehouse --all` (khi có Treehouse worktree).
-   - Chạy `node .agent/scripts/sync-agent-kit.mjs` để tự động lọc khử riêng tư, đồng bộ sang `~/nguyentd-agent-kit` và kiểm định độc lập trên kho kit (chỉ thêm `--commit "<thông điệp>" --push` khi người dùng yêu cầu đẩy lên GitHub).
+   - Chạy `bash .agent/scripts/cogain-fast.sh sync-kit` để tự động lọc khử riêng tư, đồng bộ sang `~/nguyentd-agent-kit` và kiểm định độc lập trên kho kit (chỉ thêm `--commit "<thông điệp>" --push` khi người dùng yêu cầu đẩy lên GitHub).
 6. **Đóng quyền `maintainer` & mở phiên mới**:
    - Chạy `.agent/scripts/agent-role.sh clear` để quay về `implementer` và mở phiên làm việc mới để harness nạp hook/profile mới.
