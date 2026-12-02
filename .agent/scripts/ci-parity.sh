@@ -744,7 +744,7 @@ available_mem_mb_ci() {
   printf '16384\n'
 }
 
-if (( ${#BE_IDXS[@]} > 0 && ( ${#FE_IDXS[@]} > 0 || -n "$LOCKFILE_IDX" ) )); then
+if (( ${#BE_IDXS[@]} > 0 )) && { (( ${#FE_IDXS[@]} > 0 )) || [[ -n "$LOCKFILE_IDX" ]]; }; then
   cpus=$(nproc 2>/dev/null || echo 8)
   be_m=$(( cpus - 4 ))
   (( be_m < 4 )) && be_m=4
@@ -778,8 +778,9 @@ recompute_fe_concurrency() {
     fi
   fi
   FE_CONCURRENCY=$(( mem_mb / per_slot ))
-  (( FE_CONCURRENCY < 1 )) && FE_CONCURRENCY=1
-  (( FE_CONCURRENCY > fe_cap )) && FE_CONCURRENCY=$fe_cap
+  if (( FE_CONCURRENCY < 1 )); then FE_CONCURRENCY=1; fi
+  if (( FE_CONCURRENCY > fe_cap )); then FE_CONCURRENCY=$fe_cap; fi
+  return 0
 }
 
 # Sắp xếp FE_IDXS theo LPT (Longest Processing Time First) từ lịch sử run trước (thuần Rust)
