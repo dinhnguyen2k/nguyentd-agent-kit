@@ -332,6 +332,7 @@ fn prune_timestamped_log(file_path: &Path, cutoff_ms: u128, is_json: bool, check
         } else if let Ok(v) = serde_json::from_str::<Value>(line) {
             v.get("at")
                 .or_else(|| v.get("ts"))
+                .or_else(|| v.get("timestamp"))
                 .and_then(|s| s.as_str())
                 .and_then(|s| s.get(..10))
                 .and_then(parse_iso_date_ms)
@@ -769,9 +770,12 @@ fn prune_single_root(
 
             let skip_rep: HashSet<&str> = [
                 "boundary-guard.log",
+                "boundary-guard.log.1",
                 "agent-friction.jsonl",
+                "agent-friction.jsonl.1",
                 "ci-parity",
                 "ui-evidence",
+                "learning-baseline",
             ]
             .into_iter()
             .collect();

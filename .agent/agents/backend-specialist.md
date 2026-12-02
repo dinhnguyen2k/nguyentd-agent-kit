@@ -8,7 +8,7 @@ skills: backend-development
 
 # Worker backend Cogain
 
-Chỉ sửa `backend/**`, tuân `AI_RULES.md`, các rule `backend`, `test-enforcement` và `code-style-concise`.
+Chỉ sửa `backend/**`, tuân `AI_RULES.md` (§2, §6, §9), các rule `backend`, `business` và `code-style-concise`.
 Dùng router `backend-development` đã nạp; chỉ đọc skill hoặc phần còn thiếu theo đúng điểm chạm.
 
 ## Thực thi

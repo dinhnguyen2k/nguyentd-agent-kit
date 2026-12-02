@@ -1,5 +1,6 @@
 mod api_probe;
 mod archetype;
+mod bench;
 mod codemod;
 mod common;
 mod contracts;
@@ -52,6 +53,9 @@ Subcommands:
   ui-audit            Quét tĩnh AST UI-UX trên .tsx/.jsx bằng oxc_parser
   ui                  Đầy đủ CLI cogain-ui (palette | primitives | budget | audit | blueprint)
   append-error        Tra cứu & ghi nhật ký .planning/errors/ERRORS.md (search | append)
+  feedback            Vòng phản hồi có cấu trúc .planning/errors/FEEDBACK.jsonl (add | triage | list | stats)
+  friction            Ghi ma sát có cấu trúc v2 vào .agent/reports/agent-friction.jsonl (add)
+  rule-propose        Đo mức độ phổ biến + abstraction L1 & sinh template screen cho R10 mới
   runtime-freshness   Kiểm độ mới DLL/Vite & thống kê benchmark (check | bench-stats)
   summarize-friction  Tổng hợp agent-friction.jsonl, boundary-guard.log & allowlist
   report-context      Đo ngân sách ngữ cảnh từ context-budget.json
@@ -76,6 +80,8 @@ Subcommands:
   lsp-cli             CLI cogain-lsp (status|check|restart|stop|definition|references|hover|symbols)
   lsp-mcp             MCP server stdio cho 12 công cụ LSP qua Warm LSP Daemon
   validate-system     Kiểm định toàn bộ skills, agents, workflows, fixtures, CLI gates
+  bench-static        Benchmark Tầng 1 (guard matrix, live worktree/role, latency, context budget)
+  session-bench       Benchmark Tầng 2 (telemetry hồi cứu transcript AGY/OMP và 8 KPI vận hành)
   sync-kit            Đồng bộ bộ .agent/ sang ~/nguyentd-agent-kit an toàn & kiểm leak
   sh-accel            Tăng tốc thuần Rust cho script cục bộ (quota|restore-stamp|slnf|lpt-sort|fe-fingerprints|health-watch|proc-tick|proc-report)
 
@@ -138,6 +144,9 @@ fn main() {
         "ui-audit" => ui_audit::run(&args[1..]),
         "ui" => ui_audit::run_ui(&args[1..]),
         "append-error" => error_log::run(&args[1..]),
+        "feedback" => error_log::run_feedback(&args[1..]),
+        "friction" => ops::run_friction(&args[1..]),
+        "rule-propose" => inventory::run_rule_propose(&args[1..]),
         "runtime-freshness" => freshness::run(&args[1..]),
         "summarize-friction" => ops::run_summarize_friction(&args[1..]),
         "report-context" => ops::run_report_context(&args[1..]),
@@ -162,6 +171,8 @@ fn main() {
         "lsp-cli" => lsp_daemon::run_cli(&args[1..]),
         "lsp-mcp" => lsp_daemon::run_mcp(&args[1..]),
         "validate-system" => validate_system::run(&args[1..]),
+        "bench-static" => bench::run_bench_static(&args[1..]),
+        "session-bench" => bench::run_session_bench(&args[1..]),
         "sync-kit" => sync_kit::run(&args[1..]),
         "sh-accel" => shell_accel::run(&args[1..]),
         other => {

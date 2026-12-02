@@ -17,6 +17,10 @@
         "backend/src/Services/ServiceDesk/ServiceDesk.API/Controllers/Production/TeamLoansController.cs",
         "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/Production/TeamLoanService.cs"
       ],
+      "caution": [
+        "TeamLoanService.cs đang có nợ cũ chờ Đường ray 2 dọn: KHÔNG copy `public override GetById/GetAll/GetPaged`, KHÔNG tự sinh mã bằng `_redisAutoIncrement` trong `BeforeCreateAsync`, KHÔNG gọi gRPC snapshot thủ công hay `catch` nuốt lỗi (phải dùng hook `BaseService` + `AggregateSnapshotService` + bật `EnableWorkItemEditGuard`).",
+        "FE team-loan/index.tsx: chỉ tham khảo khung `MasterDetailLayout` + `TableToolbar` + `CustomTable`; KHÔNG sao chép màu Tailwind cứng hoặc bỏ qua `fetching={query.isFetching}` / `ux-design-brief.md`."
+      ],
       "frontend_exemplars": [
         "frontend/bizdoc/src/routes/_app/team-loan/index.tsx",
         "frontend/shared/components/master-detail-layout.tsx",
@@ -74,6 +78,10 @@
         "frontend/bizdoc/src/routes/_app/attendance/leave-ticket/_components/leave-calendar.tsx",
         "frontend/shared/components/resizable-wrap-table.tsx",
         "frontend/shared/hooks/use-field-row-actions.ts"
+      ],
+      "caution": [
+        "SalesOrderService.cs: chỉ lấy khung AggregateShape/AggregateSnapshotService; KHÔNG copy `public override Create`, field `_currentRefSource`/`_currentRefHeader` trên Scoped service, hay `GetUpdateIncludeString()` viết tay khi đã có AggregateShape.",
+        "labor-order-form.tsx & leave-ticket-form.tsx: chỉ tham khảo luồng nghiệp vụ; KHÔNG copy `useWatch({ name: 'details' })` ở gốc form, không import chéo `_hooks` của route khác, không dùng `z.string()` thay `z.guid()`."
       ],
       "anti_exemplars_notes": [
         "Cấm dùng ReconcileCollections reflection đã deprecated; aggregate root phải khai báo AggregateShape và service override BuildIncomingGraph.",
@@ -166,6 +174,10 @@
         "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/Production/HrConfirmSnapshotPolicies.cs",
         "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/Production/LaborOrderService.cs"
       ],
+      "caution": [
+        "LaborOrderService.cs: chỉ học phần `ISnapshotPolicy<HrConfirmSnapshotCommand, TEntity>` + khóa `HrConfirmedDate` khi `EWorkItemStatus.Closed`; KHÔNG copy `ImportListAsync` gọi gRPC trong DB transaction, KHÔNG copy `public override GetById/Create/Update`, và KHÔNG copy hàm báo cáo cũ lọc theo `CreatedDate`.",
+        "FE hr-confirm/labor-order: kiểm tra token `--primary` của app `hrm` qua `inspect_app_palette` và giữ `loading={q.isLoading} fetching={q.isFetching}`; không sao chép màu cứng."
+      ],
       "frontend_exemplars": [
         "frontend/hrm/src/routes/_app/hr-confirm/labor-order/index.tsx",
         "frontend/hrm/src/routes/_app/hr-confirm/labor-order/$id/detail.tsx",
@@ -238,6 +250,9 @@
         "frontend/shared/components/resizable-wrap-table.tsx",
         "frontend/hrm/src/routes/_app/employee-attendance-v2/employee-attendance-board.tsx"
       ],
+      "caution": [
+        "employee-attendance-board.tsx: đang chứa nợ kỹ thuật chờ Đường ray 2; chỉ học cách tra ô và ảo hóa lưới lớn, KHÔNG copy 20+ useState, import private chéo route hay debounce bằng useEffect."
+      ],
       "anti_exemplars_notes": [
         "Cấm render trực tiếp hàng nghìn nút cây hoặc ô ma trận không qua ảo hóa (TreeTableVirtual / virtualization) gây treo luồng giao diện.",
         "Cấm gọi hook truy vấn lẻ (useQuery theo ID) bên trong từng dòng/ô của bảng cây hoặc lưới chấm công."
@@ -255,6 +270,115 @@
         "negative": [
           "Dữ liệu lớn hoặc cây nhiều tầng không gây vòng lặp render vô hạn hay N+1 request mạng.",
           "Tham chiếu cha không hợp lệ hoặc chu trình dữ liệu được chặn an toàn, không làm treo trình duyệt."
+        ]
+      }
+    },
+    "flat-tabbed-crud-list": {
+      "title": "Màn danh sách CRUD phẳng & có tab trạng thái (Flat Tabbed List)",
+      "exemplar_route": {
+        "app": "bizdoc",
+        "route": "/admin/kpi-template/",
+        "source": [
+          "frontend/bizdoc/src/routes/_app/admin/kpi-template/index.tsx",
+          "frontend/bizdoc/src/routes/_app/admin/production-operation/index.tsx"
+        ],
+        "auth_context": "Route danh mục/nghiệp vụ tiêu chuẩn nằm trong shell `_app`, kiểm quyền thao tác qua `rowActions` và toolbar."
+      },
+      "frontend_exemplars": [
+        "frontend/bizdoc/src/routes/_app/admin/kpi-template/index.tsx",
+        "frontend/bizdoc/src/routes/_app/admin/production-operation/index.tsx",
+        "frontend/shared/components/container.tsx",
+        "frontend/shared/components/custom/table-toolbar.tsx",
+        "frontend/shared/components/custom-table.tsx",
+        "frontend/shared/components/custom/table-row-actions.tsx"
+      ],
+      "anti_exemplars_notes": [
+        "Không nhồi `MasterDetailLayout` khi danh sách chỉ cần xem/sửa nhanh qua Dialog hoặc Sheet; không tạo `<Tabs>` chỉ có 1 tab duy nhất.",
+        "Bọc `<TableToolbar>` bên trong Radix `<Tabs>` khi dùng `subRow`, phân tách `loading={q.isLoading}` và `fetching={q.isFetching}`."
+      ],
+      "invariants": [
+        "Dùng `Container` + `TableToolbar` + `CustomTable` (`rowActions`), cột mã dùng `ColumnCode` hoặc `DoubleLineCell`, số dùng `tabular-nums`.",
+        "Đạt 0 finding trên `cogain-fast ui-audit --strict`."
+      ],
+      "acceptance_template": {
+        "positive": [
+          "Chuyển tab, tìm kiếm, lọc và chuyển trang giữ URL search sạch và không xóa trắng bảng khi refetch.",
+          "Các thao tác dòng qua `RowActionsConfig` tự co giãn đúng ngân sách chiều ngang ở 1440px và 1280px."
+        ],
+        "negative": [
+          "Không xuất hiện cuộn ngang ngoài khung bảng hay vỏ tab 1 tab dư thừa."
+        ]
+      }
+    },
+    "workitem-detail-page": {
+      "title": "Trang chi tiết chứng từ WorkItem kèm luồng duyệt",
+      "exemplar_route": {
+        "app": "bizdoc",
+        "route": "/recruitment-request/$id/",
+        "source": [
+          "frontend/bizdoc/src/routes/_app/recruitment-request/$id/index.tsx"
+        ],
+        "auth_context": "Chi tiết phiếu WorkItem trong shell `_app`, quyền sửa/duyệt đồng bộ từ WorkItemPermission."
+      },
+      "frontend_exemplars": [
+        "frontend/bizdoc/src/routes/_app/recruitment-request/$id/index.tsx",
+        "frontend/shared/components/work-item-detail-layout.tsx",
+        "frontend/shared/components/custom/action-stack.tsx",
+        "frontend/shared/components/custom/collapsible-info-grid.tsx",
+        "frontend/shared/components/form-tabs-section.tsx"
+      ],
+      "anti_exemplars_notes": [
+        "Cấm giữ quá 2 CTA chính cùng cấp trên thanh đầu; nhóm nút phụ hoặc xử lý bước duyệt vào `ActionStack`.",
+        "Không tách rời state loading bằng spinner cục bộ đè lên toàn màn hình; giữ ổn định tọa độ Y khi chuyển tab."
+      ],
+      "invariants": [
+        "Dùng `WorkItemDetailLayout` (80/20 ngang có thể thu/tắt sidebarExtra) và giữ tổng dòng mỗi tệp route <= 450-500 dòng bằng cách tách sub-section/dialog con."
+      ],
+      "acceptance_template": {
+        "positive": [
+          "Hiển thị đủ thông tin chung, bảng chi tiết, luồng duyệt `stepTimeline` và chuyển tab không làm mất trạng thái hoặc vỡ ngang."
+        ],
+        "negative": [
+          "Không tràn ngang trên laptop 1280x800 khi thanh kéo sidebar 20% đang mở."
+        ]
+      }
+    },
+    "config-dialog-and-sheet-form": {
+      "title": "Dialog / Sheet cấu hình gọn tách module theo Surface-Fit",
+      "exemplar_route": {
+        "app": "interactive",
+        "route": "/admin/business-configuration/",
+        "source": [
+          "frontend/interactive/src/routes/_app/admin/business-configuration/_components/custom-setting-editor-dialog.tsx",
+          "frontend/interactive/src/routes/_app/admin/business-configuration/_components/setting-definition-guide-dialog.tsx"
+        ],
+        "auth_context": "Hộp thoại cấu hình thuộc cụm quản trị `_app/admin`."
+      },
+      "caution": [
+        "Chỉ học pattern tách dialog nhỏ gọn từ `custom-setting-editor-dialog.tsx` (59L) và `setting-definition-guide-dialog.tsx` (156L); KHÔNG sao chép 2 file legacy quá cỡ `setting-definition-dialog.tsx` (1665L) và `dynamic-setting-editor-dialog.tsx` (1505L) chứa `font-mono` cũ."
+      ],
+      "frontend_exemplars": [
+        "frontend/interactive/src/routes/_app/admin/business-configuration/_components/custom-setting-editor-dialog.tsx",
+        "frontend/interactive/src/routes/_app/admin/business-configuration/_components/setting-definition-guide-dialog.tsx",
+        "frontend/shared/ui/dialog.tsx",
+        "frontend/shared/ui/sheet.tsx",
+        "frontend/shared/ui/form-title.tsx",
+        "frontend/shared/components/custom/form-footer-action.tsx"
+      ],
+      "anti_exemplars_notes": [
+        "Không nhồi form > 12 trường hoặc bảng con phức tạp vào `Dialog`; chuyển sang `Sheet` hoặc Route Detail Page.",
+        "Không vẽ nút đóng `X` thứ hai trong `DialogHeader`/`SheetHeader` khi primitive đã render nút đóng gốc.",
+        "Không dùng `font-mono` trong nhãn hoặc lớp lồng card-in-card `>= 3` tầng."
+      ],
+      "invariants": [
+        "Bọc vùng cuộn sạch bằng `DialogBody` (`@shared/ui/dialog`), dùng `FormTitle` và `FormFooterAction` chuẩn, mỗi dialog/sub-section giữ dưới 450-500 dòng."
+      ],
+      "acceptance_template": {
+        "positive": [
+          "Mở/cuộn/lưu/hủy form trong Dialog/Sheet mượt, focus trap và phím Esc hoạt động chuẩn, nút đóng duy nhất không trùng lặp."
+        ],
+        "negative": [
+          "Bấm nhầm ra ngoài form đang nhập liệu không đóng mất dữ liệu (`onPointerDownOutside` giữ mặc định bảo vệ)."
         ]
       }
     }

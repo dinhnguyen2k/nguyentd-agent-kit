@@ -9,9 +9,9 @@ description: "When comparing multiple design options, introducing new abstractio
 
 **Understand deeply, reuse aggressively, change minimally, and add complexity only when current requirements justify it.**
 
-Trước khi viết code, đọc flow bị chạm, nearest test và pattern hiện có. Chọn phương án đầu tiên đáp ứng đầy đủ yêu cầu hiện tại:
+Trước khi viết code, đọc flow bị chạm để nắm `Runtime Fact`. Chọn phương án đầu tiên đáp ứng đầy đủ yêu cầu hiện tại:
 1. Không làm nếu ngoài scope hiện tại (YAGNI).
-2. Reuse code, component, API, helper hoặc pattern trong repo khi contract và invariant tương thích.
+2. Reuse helper/component đã kiểm định (`.agent/contracts/archetype-exemplars.json`, `BuildingBlocks`, `@shared/ui`) khi contract và invariant tương thích; **không sao chép pattern từ code cũ chưa kiểm định xung quanh**.
 3. Dùng capability có sẵn của framework/standard library.
 4. Dùng platform native (HTML/CSS/browser API khi phù hợp).
 5. Dùng dependency đã được cài đặt.

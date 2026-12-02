@@ -1,6 +1,6 @@
 use crate::common::{
-    collect_files, resolve_target_root, to_posix_rel, EXIT_DEGRADED, EXIT_INVALID_ARGS, EXIT_OK,
-    SCHEMA_VERSION,
+    collect_files, resolve_target_root, to_posix_rel, EXIT_DEGRADED, EXIT_FAIL,
+    EXIT_INVALID_ARGS, EXIT_OK, SCHEMA_VERSION,
 };
 use rayon::prelude::*;
 use regex::Regex;
@@ -218,7 +218,11 @@ pub fn run(args: &[String]) -> i32 {
             return EXIT_DEGRADED;
         };
         let archetypes_obj = data.get("archetypes").and_then(|v| v.as_object());
-        let global_inv = data.get("global_invariants").cloned().unwrap_or_else(|| json!([]));
+        let global_inv = data
+            .get("global_state_invariants")
+            .or_else(|| data.get("global_invariants"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
 
         if cmd == "list" {
             let names: Vec<String> = archetypes_obj
@@ -289,11 +293,14 @@ pub fn run(args: &[String]) -> i32 {
         .collect();
     let findings: Vec<Value> = per_file.into_iter().flatten().collect();
 
+    let has_blocker = findings
+        .iter()
+        .any(|f| f.get("severity").and_then(|v| v.as_str()) == Some("blocker"));
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
             "schema_version": SCHEMA_VERSION,
-            "status": "ok",
+            "status": if has_blocker { "fail" } else { "ok" },
             "scope": { "mode": "audit", "paths": paths_arg, "files_scanned": files.len() },
             "findings": findings,
             "changes": [],
@@ -302,5 +309,5 @@ pub fn run(args: &[String]) -> i32 {
         }))
         .unwrap()
     );
-    EXIT_OK
+    if has_blocker { EXIT_FAIL } else { EXIT_OK }
 }

@@ -257,6 +257,35 @@ pub fn validate_ui_evidence_with_base(
         if rev_vid.len() != 64 || !rev_vid.chars().all(|c| c.is_ascii_hexdigit()) {
             errors.push("ui-evidence review thiếu `reviewed_video` SHA-256 hợp lệ".to_string());
         }
+        if dec == "PASS" {
+            if let Some(fnds) = obj.get("findings").and_then(|v| v.as_array()) {
+                for f in fnds {
+                    let sev = f.get("severity").and_then(|v| v.as_str()).unwrap_or("");
+                    let cat = f.get("category").and_then(|v| v.as_str()).unwrap_or("");
+                    if matches!(sev, "critical" | "major") && cat != "taste" {
+                        errors.push(format!(
+                            "ui-evidence review PASS nhưng còn finding `{sev}/{cat}` chưa xử lý."
+                        ));
+                    }
+                }
+            }
+            if let Some(unres) = obj.get("unresolved_signals").and_then(|v| v.as_array()) {
+                if !unres.is_empty() {
+                    errors.push(format!(
+                        "ui-evidence review PASS nhưng còn {} `unresolved_signals`.",
+                        unres.len()
+                    ));
+                }
+            }
+        }
+        if let Some(expected_digest) = obj.get("digest").and_then(|v| v.as_str()) {
+            let actual = digest_ui_evidence(evidence);
+            if actual != expected_digest {
+                errors.push(format!(
+                    "ui-evidence review digest mismatch (expected {expected_digest}, got {actual})"
+                ));
+            }
+        }
         return errors;
     }
 
@@ -269,9 +298,91 @@ pub fn validate_ui_evidence_with_base(
         if !matches!(status, "pass" | "PASS" | "ok" | "OK") {
             errors.push(format!("ui-evidence status không đạt (`{status}`)"));
         }
-    } else if let Some(unmet) = obj.get("unmet_preconditions").and_then(|v| v.as_array()) {
-        if !unmet.is_empty() {
-            errors.push("ui-evidence capture còn `unmet_preconditions`".to_string());
+    } else {
+        if let Some(unmet) = obj.get("unmet_preconditions").and_then(|v| v.as_array()) {
+            if !unmet.is_empty() {
+                errors.push("ui-evidence capture còn `unmet_preconditions`".to_string());
+            }
+        }
+        if let (Some(sb), Some(sa)) = (obj.get("source_before"), obj.get("source_after")) {
+            if sb != sa {
+                errors.push("ui-evidence source thay đổi trong lúc capture".to_string());
+            }
+        }
+        if let Some(sa_obj) = obj.get("source_after").and_then(|v| v.as_object()) {
+            if let (Some(paths_arr), Some(fp)) = (
+                sa_obj.get("source_paths").and_then(|v| v.as_array()),
+                sa_obj.get("source_fingerprint").and_then(|v| v.as_str()),
+            ) {
+                let paths: Vec<String> = paths_arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect();
+                if !paths.is_empty() {
+                    let current = crate::contracts::compute_source_identity(root, &paths, None);
+                    if current.get("source_fingerprint").and_then(|v| v.as_str()) != Some(fp) {
+                        errors.push("ui-evidence source_after bị stale so với mã nguồn hiện tại".to_string());
+                    }
+                }
+            }
+        }
+        if let Some(srv_errs) = obj
+            .get("runtime_errors")
+            .and_then(|v| v.get("serverErrors"))
+            .and_then(|v| v.as_array())
+        {
+            if !srv_errs.is_empty() {
+                errors.push(format!("ui-evidence capture còn {} serverErrors", srv_errs.len()));
+            }
+        }
+        if let Some(cc) = obj
+            .get("runtime_errors")
+            .and_then(|v| v.get("consoleCounts"))
+            .and_then(|v| v.as_object())
+        {
+            let cerr = cc.get("error").and_then(|v| v.as_u64()).unwrap_or(0);
+            let perr = cc.get("pageerror").and_then(|v| v.as_u64()).unwrap_or(0);
+            if cerr > 0 || perr > 0 {
+                errors.push(format!(
+                    "ui-evidence capture còn lỗi runtime consoleCounts (error={cerr}, pageerror={perr})"
+                ));
+            }
+        }
+        let captures_arr = obj.get("captures").and_then(|v| v.as_array());
+        if captures_arr.map(|c| c.is_empty()).unwrap_or(true) {
+            errors.push("ui-evidence capture thiếu `captures` không rỗng".to_string());
+        }
+        if let Some(captures) = captures_arr {
+            for cap in captures {
+                if let Some(img) = cap.get("image").and_then(|v| v.as_str()) {
+                    let rel = normalize_slash(img);
+                    if rel.is_empty() || rel.starts_with('/') || rel.contains("..") {
+                        errors.push(format!("Đường dẫn capture image phải relative: {img}"));
+                    } else {
+                        let abs_img = match artifact_base {
+                            Some(base) if base.join(&rel).exists() => base.join(&rel),
+                            _ => root.join(&rel),
+                        };
+                        if let Err(e) = check_valid_png(&abs_img, root) {
+                            errors.push(e);
+                        } else if let Some(exp_img_dig) = cap.get("image_digest").and_then(|v| v.as_str()) {
+                            if let Ok(bytes) = fs::read(&abs_img) {
+                                let actual_img_dig = sha256_hex(&bytes);
+                                if actual_img_dig != exp_img_dig {
+                                    errors.push(format!(
+                                        "ui-evidence image_digest mismatch cho {rel} (expected {exp_img_dig}, got {actual_img_dig})"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(conf_errs) = cap.get("confirmed_errors").and_then(|v| v.as_array()) {
+                    if !conf_errs.is_empty() {
+                        errors.push("ui-evidence capture còn `confirmed_errors`".to_string());
+                    }
+                }
+            }
         }
     }
 
@@ -407,6 +518,10 @@ pub fn validate_ui_evidence_with_base(
 
 pub fn validate_ui_evidence_files(root: &Path, paths: &[String]) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
+    let mut plan_doc: Option<Value> = None;
+    let mut capture_doc: Option<Value> = None;
+    let mut review_doc: Option<Value> = None;
+
     for p in paths {
         let abs = if Path::new(p).is_absolute() {
             PathBuf::from(p)
@@ -433,7 +548,81 @@ pub fn validate_ui_evidence_files(root: &Path, paths: &[String]) -> Result<(), V
             continue;
         };
         errors.extend(validate_ui_evidence_with_base(root, &val, abs.parent()));
+        match val.get("kind").and_then(|v| v.as_str()) {
+            Some("plan") => plan_doc = Some(val),
+            Some("capture") => capture_doc = Some(val),
+            Some("review") => review_doc = Some(val),
+            _ => {}
+        }
     }
+
+    if let (Some(plan), Some(capture)) = (&plan_doc, &capture_doc) {
+        let pd_plan = plan.get("digest").and_then(|v| v.as_str()).unwrap_or("");
+        let pd_cap = capture.get("plan_digest").and_then(|v| v.as_str()).unwrap_or("");
+        if !pd_plan.is_empty() && !pd_cap.is_empty() && pd_plan != pd_cap {
+            errors.push(format!(
+                "ui-evidence bundle mismatch: capture.plan_digest ({pd_cap}) != plan.digest ({pd_plan})"
+            ));
+        }
+    }
+    if let (Some(plan), Some(review)) = (&plan_doc, &review_doc) {
+        let pd_plan = plan.get("digest").and_then(|v| v.as_str()).unwrap_or("");
+        let pd_rev = review.get("plan_digest").and_then(|v| v.as_str()).unwrap_or("");
+        if !pd_plan.is_empty() && !pd_rev.is_empty() && pd_plan != pd_rev {
+            errors.push(format!(
+                "ui-evidence bundle mismatch: review.plan_digest ({pd_rev}) != plan.digest ({pd_plan})"
+            ));
+        }
+        let impl_id = plan.get("implementer").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let rev_id = review.get("reviewer").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if !impl_id.is_empty() && !rev_id.is_empty() && impl_id == rev_id {
+            errors.push(format!(
+                "ui-evidence review vi phạm reviewer độc lập: reviewer ('{rev_id}') trùng implementer"
+            ));
+        }
+    }
+    if let (Some(capture), Some(review)) = (&capture_doc, &review_doc) {
+        let cd_cap = capture.get("digest").and_then(|v| v.as_str()).unwrap_or("");
+        let cd_rev = review.get("evidence_digest").and_then(|v| v.as_str()).unwrap_or("");
+        if !cd_cap.is_empty() && !cd_rev.is_empty() && cd_cap != cd_rev {
+            errors.push(format!(
+                "ui-evidence bundle mismatch: review.evidence_digest ({cd_rev}) != capture.digest ({cd_cap})"
+            ));
+        }
+        let cap_vid = capture
+            .get("video")
+            .and_then(|v| v.get("sha256"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let rev_vid = review
+            .get("reviewed_video")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !cap_vid.is_empty() && !rev_vid.is_empty() && cap_vid != rev_vid {
+            errors.push(format!(
+                "ui-evidence bundle mismatch: review.reviewed_video ({rev_vid}) != capture.video.sha256 ({cap_vid})"
+            ));
+        }
+        let reviewed_imgs: BTreeSet<&str> = review
+            .get("reviewed_images")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        if !reviewed_imgs.is_empty() {
+            if let Some(caps) = capture.get("captures").and_then(|v| v.as_array()) {
+                for cap in caps {
+                    if let Some(dig) = cap.get("image_digest").and_then(|v| v.as_str()) {
+                        if !reviewed_imgs.contains(dig) {
+                            errors.push(format!(
+                                "ui-evidence bundle mismatch: capture image_digest ({dig}) chưa có trong review.reviewed_images"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if errors.is_empty() {
         Ok(())
     } else {

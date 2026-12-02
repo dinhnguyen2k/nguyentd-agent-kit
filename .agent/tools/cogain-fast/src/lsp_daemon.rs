@@ -264,13 +264,24 @@ fn spawn_lsp_server(lang: &str, root: &Path) -> Result<Arc<LspServerState>, Stri
 
     let mut cmd = Command::new("bash");
     cmd.arg(&wrapper);
-    if lang == "ts" {
-        cmd.args(["--lsp", "--stdio"]);
-    }
+    let stderr_cfg = std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".cache/cogain-lsp"))
+        .and_then(|dir| {
+            let _ = fs::create_dir_all(&dir);
+            fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(dir.join(format!("{lang}-stderr.log")))
+                .ok()
+        })
+        .map(Stdio::from)
+        .unwrap_or_else(Stdio::null);
     cmd.current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(stderr_cfg);
 
     let mut child = cmd.spawn().map_err(|e| format!("Spawn {lang} LSP failed: {e}"))?;
     let stdin = child.stdin.take().ok_or("missing child stdin")?;

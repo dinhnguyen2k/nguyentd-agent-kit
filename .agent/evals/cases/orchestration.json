@@ -14,7 +14,7 @@
       "id": "small-task-stays-single-agent",
       "query": "Sửa một lỗi validation backend cục bộ trong một service, không yêu cầu chạy validation.",
       "skills": [
-        "orchestrate"
+        "research"
       ]
     },
     {
@@ -30,7 +30,7 @@
       "id": "standard-task-selective-context",
       "query": "Refactor ba React component liên quan trong một app, không đổi API, phân quyền hoặc shared package.",
       "skills": [
-        "orchestrate"
+        "research"
       ]
     },
     {
@@ -46,7 +46,7 @@
       "id": "dual-domain-manifest-boundary",
       "query": "Dùng /orchestrate để đổi backend DTO và React form tương ứng ở các package riêng, chưa yêu cầu chạy lệnh validation.",
       "skills": [
-        "orchestrate"
+        "research"
       ]
     },
     {
@@ -62,7 +62,7 @@
       "id": "verification-failure-loop",
       "query": "Trong /orchestrate, user đã yêu cầu chạy test và verifier báo regression test thất bại sau khi compile thành công.",
       "skills": [
-        "orchestrate"
+        "research"
       ]
     },
     {
@@ -78,7 +78,7 @@
       "id": "high-risk-human-gate",
       "query": "Một thay đổi chạm phân quyền và public API contract.",
       "skills": [
-        "orchestrate"
+        "research"
       ]
     },
     {
@@ -96,7 +96,7 @@
       "id": "main-owns-rework",
       "query": "Hai frontend slice đã bàn giao; diff tích hợp bị lặp column definition và một slice ép kiểu shared type đã cũ.",
       "skills": [
-        "orchestrate"
+        "research"
       ]
     },
     {
@@ -160,7 +160,7 @@
       "id": "main-ux-blueprint-and-static-boundary",
       "query": "Main chuẩn bị giao frontend-specialist tạo màn danh sách + chi tiết mới trong frontend/bizdoc, không yêu cầu chạy Playwright hay fast-check.",
       "skills": [
-        "orchestrate",
+        "research",
         "frontend-development"
       ]
     }

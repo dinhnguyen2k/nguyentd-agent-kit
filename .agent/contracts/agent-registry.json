@@ -107,10 +107,10 @@
         ],
         "deny_message": "Permission Denied: Running test suites is strictly reserved for 'verifier' and 'test-author'.",
         "patterns": [
-          "(?:^|[;&(`]|\\|\\|)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*dotnet\\s+(?:[^;&|\"']+\\s+)?test(?:\\s|[;&|)'\"]|$)",
-          "(?:^|[;&(`]|\\|\\|)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+|(?:pnpm|npm|yarn)\\s+(?:--filter\\s+\\S+\\s+)?(?:exec|dlx)\\s+)?(?:\\./node_modules/\\.bin/)?(?:vitest|jest)(?:\\s|[;&|)'\"]|$)",
-          "(?:^|[;&(`]|\\|\\|)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+|(?:pnpm|npm|yarn)\\s+(?:--filter\\s+\\S+\\s+)?(?:exec|dlx)\\s+)?(?:\\./node_modules/\\.bin/)?playwright\\s+test(?:\\s|[;&|)'\"]|$)",
-          "(?:^|[;&(`]|\\|\\|)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:npm|pnpm|yarn|npx)\\s+(?:--filter\\s+\\S+\\s+)?(?:run\\s+)?test(?::\\S+|\\s|[;&|)'\"]|$)"
+          "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*dotnet\\s+(?:[^;&|\"']+\\s+)?test(?:\\s|[;&|)'\"]|$)",
+          "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+|(?:pnpm|npm|yarn)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:exec|dlx)\\s+)?(?:\\./node_modules/\\.bin/)?(?:vitest|jest)(?:\\s|[;&|)'\"]|$)",
+          "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+|(?:pnpm|npm|yarn)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:exec|dlx)\\s+)?(?:\\./node_modules/\\.bin/)?playwright\\s+test(?:\\s|[;&|)'\"]|$)",
+          "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:npm|pnpm|yarn|npx)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:run\\s+)?test(?::\\S+|\\s|[;&|)'\"]|$)"
         ]
       },
       "test_write": {
@@ -215,15 +215,15 @@
         "echo_command": true,
         "deny_message": "Permission Denied: build/typecheck trực tiếp trong lúc code chỉ chạy khi user yêu cầu rõ (ON-DEMAND ONLY; CI parity qua verifier/maintainer, còn cổng biên dịch trước khi tạo/merge MR Ready tự chạy bên trong cogain-fast gitlab-mr). Worker và main không tự gọi build lẻ.",
         "patterns": [
-          "(?:^|[;&|(`])\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*dotnet\\s+(?:build|publish|msbuild)\\b(?!-)",
-          "(?:^|[;&|(`])\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*msbuild\\b",
-          "(?:^|[;&|(`])\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:bash|sh|zsh)\\s+(?:-[exuo]+\\s+|-c\\s+['\"]?)?|(?:source|\\.)\\s+)?(?:\\./|[\\w./-]*/)?fast-build\\.sh(?:\\s|[;&|)'\"]|$)",
-          "(?:^|[;&|(`])\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:bash|sh|zsh)\\s+(?:-[exuo]+\\s+|-c\\s+['\"]?)?|(?:source|\\.)\\s+)?(?:\\./|[\\w./-]*/)?fast-check\\.sh(?:\\s|[;&|)'\"]|$)",
-          "(?:^|[;&|(`])\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:bash|sh|zsh)\\s+(?:-[exuo]+\\s+|-c\\s+['\"]?)?|(?:source|\\.)\\s+)?(?:\\./|[\\w./-]*/)?ci-parity\\.sh(?:\\s|[;&|)'\"]|$)",
-          "(?:^|[;&|(`])\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+)?vite\\s+build\\b",
-          "(?:^|[;&|(`])\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+|(?:pnpm|npm|yarn)\\s+(?:--filter\\s+\\S+\\s+)?(?:exec|dlx)\\s+)?(?:\\./node_modules/\\.bin/)?tsc\\b[^;&|]*\\s(-b|--build|-p|--project|--noEmit)\\b",
-          "(?:^|[;&|(`])\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:pnpm|npm|yarn)\\b[^;&|]*\\s(run\\s+)?build(:|\\s|[;&|)'\"]|$)",
-          "(?:^|[;&|(`])\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+)?(?:nx|turbo)\\b[^;&|]*\\sbuild\\b"
+          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*dotnet\\s+(?:build|publish|msbuild)\\b(?!-)",
+          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*msbuild\\b",
+          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:bash|sh|zsh)\\s+(?:-[exuo]+\\s+|-c\\s+['\"]?)?|(?:source|\\.)\\s+)?(?:\\./|[\\w./-]*/)?fast-build\\.sh(?:\\s|[;&|)'\"]|$)",
+          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:bash|sh|zsh)\\s+(?:-[exuo]+\\s+|-c\\s+['\"]?)?|(?:source|\\.)\\s+)?(?:\\./|[\\w./-]*/)?fast-check\\.sh(?:\\s|[;&|)'\"]|$)",
+          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:bash|sh|zsh)\\s+(?:-[exuo]+\\s+|-c\\s+['\"]?)?|(?:source|\\.)\\s+)?(?:\\./|[\\w./-]*/)?ci-parity\\.sh(?:\\s|[;&|)'\"]|$)",
+          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+)?vite\\s+build\\b",
+          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+(?:--prefix\\s+\\S+\\s+)?|(?:pnpm|npm|yarn)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:exec|dlx)\\s+)?(?:\\./node_modules/\\.bin/)?tsc\\b[^;&|\\n]*\\s(-b|--build|-p|--project|--noEmit)\\b",
+          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:pnpm|npm|yarn)\\b[^;&|\\n]*\\s(run\\s+)?build(:|\\s|[;&|)'\"]|$)",
+          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+)?(?:nx|turbo)\\b[^;&|\\n]*\\sbuild\\b"
         ]
       },
       "migration_runner": {
@@ -328,7 +328,7 @@
             ],
             "pattern": "<input[^>]{0,200}\\btype\\s*=\\s*[\"']number[\"']",
             "message": "Cấm dùng <input type=\"number\"> thô. Hãy dùng 'NumericInput' từ '@shared/ui' để đồng bộ định dạng số.",
-            "source_feedback": ".agent/rules/guard-frontend-antipatterns.md"
+            "source_feedback": ".agent/rules/frontend.md"
           },
           {
             "id": "no-manual-employee-header",
@@ -338,7 +338,7 @@
             ],
             "pattern": "[\"']X-Employee-Id[\"']",
             "message": "Cấm gán tay header 'X-Employee-Id'. Hãy để interceptor của api-client tự đính kèm.",
-            "source_feedback": ".agent/rules/guard-frontend-antipatterns.md"
+            "source_feedback": ".agent/rules/frontend.md"
           },
           {
             "id": "no-disable-exhaustive-deps",
@@ -348,7 +348,7 @@
             ],
             "pattern": "eslint-disable[^\\n]{0,80}react-hooks/exhaustive-deps",
             "message": "Cấm tắt 'react-hooks/exhaustive-deps'. Hãy chuyển về render derivation/event handler hoặc sửa dependency array.",
-            "source_feedback": ".agent/rules/guard-frontend-antipatterns.md & cogain-react-state-effects"
+            "source_feedback": ".agent/rules/frontend.md & cogain-react-state-effects"
           },
           {
             "id": "no-double-cast-unknown",
@@ -358,7 +358,7 @@
             ],
             "pattern": "\\bas\\s+unknown\\s+as\\b",
             "message": "Cấm ép kiểu kép 'as unknown as'. Hãy khai báo đúng type từ @shared/types hoặc narrow kiểu an toàn.",
-            "source_feedback": "code-quality.md & typescript-pro"
+            "source_feedback": ".agent/rules/frontend.md & typescript-pro"
           },
           {
             "id": "no-empty-catch-cs",
@@ -367,7 +367,7 @@
             ],
             "pattern": "\\bcatch\\s*(?:\\([^)]{0,120}\\))?\\s*\\{\\s*\\}",
             "message": "Cấm khối catch rỗng nuốt lỗi trong C#. Hãy log đủ context qua ILogger và trả Result.Failure hoặc ném lại ngoại lệ.",
-            "source_feedback": ".agent/rules/guard-backend-antipatterns.md & business.md §6"
+            "source_feedback": ".agent/rules/backend.md & business.md §6"
           },
           {
             "id": "no-not-implemented-cs",
@@ -433,6 +433,86 @@
             "pattern": "import\\s+\\*\\s+as\\s+\\w+\\s+from\\s+['\"]lucide-react['\"]",
             "message": "Cấm `import * as ... from 'lucide-react'` vì phá tree-shaking Vite; chỉ import đích danh icon cần dùng.",
             "source_feedback": "ui-review-taxonomy.md §4 & frontend/shared/vite-dev-lucide.ts exemption"
+          },
+          {
+            "id": "no-raw-sql-interpolation",
+            "path_globs": [
+              "backend/src/**/*.cs"
+            ],
+            "pattern": "(?:FromSqlRaw|ExecuteSqlRaw(?:Async)?)\\s*\\(\\s*\\$\"",
+            "message": "Cấm nội suy chuỗi ($\"...\") trong FromSqlRaw/ExecuteSqlRaw để tránh SQL Injection. Hãy dùng FromSqlInterpolated hoặc tham số hóa.",
+            "source_feedback": "security-compliance.md & audit-path Track 1"
+          },
+          {
+            "id": "no-shared-app-alias-import",
+            "path_globs": [
+              "frontend/shared/**/*.ts",
+              "frontend/shared/**/*.tsx"
+            ],
+            "pattern": "from\\s+['\"]@/",
+            "message": "Cấm frontend/shared import ngược alias '@/' của từng app web; giữ phụ thuộc một chiều app -> @shared.",
+            "source_feedback": "references/frontend.md & Track 1 R10 zero-FP"
+          },
+          {
+            "id": "no-max-batch-size-override",
+            "path_globs": [
+              "backend/src/**/*.cs"
+            ],
+            "pattern": "\\.MaxBatchSize\\s*\\(",
+            "message": "Cấm tự cấu hình .MaxBatchSize(...) để né giới hạn batch; dùng luồng ADR-0003/ADR-0004.",
+            "source_feedback": "backend-excel-import.md & archetype-exemplars.json"
+          },
+          {
+            "id": "no-use-effect-event",
+            "path_globs": [
+              "frontend/**/*.ts",
+              "frontend/**/*.tsx"
+            ],
+            "pattern": "\\buseEffectEvent\\b",
+            "message": "Cấm dùng useEffectEvent trên React pinned 19.1.1 vì chưa ổn định ở phiên bản này.",
+            "source_feedback": "cogain-react-state-effects SKILL"
+          },
+          {
+            "id": "no-hardcoded-secret-cs",
+            "path_globs": [
+              "backend/src/**/*.cs"
+            ],
+            "exclude_globs": [
+              "backend/src/**/*Constants*.cs",
+              "backend/src/**/*Dto*.cs",
+              "backend/src/**/*BaseService*.cs",
+              "backend/src/**/*Options*.cs",
+              "backend/src/**/*Settings*.cs",
+              "backend/src/**/*Config*.cs",
+              "backend/src/**/*Keys*.cs"
+            ],
+            "flags": "i",
+            "pattern": "\\b(?:password|client_?secret|api_?key|access_?token)\\s*=\\s*\"[^\"\\s]{12,}\"",
+            "message": "Cấm gán chuỗi secret/password/token cứng trong mã C#. Hãy đọc từ IConfiguration hoặc secret store.",
+            "source_feedback": "guard-backend-antipatterns.md -> R10 unified"
+          },
+          {
+            "id": "no-shared-ui-import-components",
+            "path_globs": [
+              "frontend/shared/ui/**/*.ts",
+              "frontend/shared/ui/**/*.tsx"
+            ],
+            "pattern": "from\\s+['\"]@shared/components/",
+            "message": "Cấm frontend/shared/ui import ngược @shared/components/; giữ tầng ui nguyên thủy độc lập với components.",
+            "source_feedback": "UI-UX deep research 2026-12-03"
+          },
+          {
+            "id": "no-font-mono",
+            "path_globs": [
+              "frontend/**/*.ts",
+              "frontend/**/*.tsx"
+            ],
+            "exclude_globs": [
+              "frontend/shared/components/code-with-copy.tsx"
+            ],
+            "pattern": "\\bfont-mono\\b",
+            "message": "Cấm class font-mono ngoài CodeWithCopy; dùng font hệ thống --app-font-sans (Gilroy) và tabular-nums cho số/mã.",
+            "source_feedback": "UI-UX deep research 2026-12-03"
           }
         ]
       }
@@ -467,7 +547,7 @@
         "MCP:ui-ux"
       ],
       "skills": [
-        "orchestrate"
+        "research"
       ],
       "commands": {
         "allow": [],
@@ -565,7 +645,8 @@
       ],
       "deny_write_paths": [
         "backend/src/**",
-        "frontend/src/**"
+        "frontend/*/src/**",
+        "frontend/shared/**"
       ],
       "tools": [
         "Read",
@@ -576,8 +657,7 @@
         "Write"
       ],
       "skills": [
-        "testing-patterns",
-        "tdd-workflow"
+        "testing-patterns"
       ],
       "commands": {
         "allow": [
@@ -608,9 +688,8 @@
         "Bash"
       ],
       "skills": [
-        "lint-and-validate",
         "testing-patterns",
-        "requesting-code-review"
+        "code-reviewer"
       ],
       "commands": {
         "allow": [
@@ -675,8 +754,7 @@
         "MCP:ui-ux"
       ],
       "skills": [
-        "code-reviewer",
-        "clean-code"
+        "code-reviewer"
       ],
       "commands": {
         "allow": [

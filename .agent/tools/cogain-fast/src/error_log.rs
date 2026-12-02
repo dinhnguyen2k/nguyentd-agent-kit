@@ -1,4 +1,7 @@
-use crate::common::{resolve_target_root, EXIT_DEGRADED, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK, SCHEMA_VERSION};
+use crate::common::{
+    redact_secrets, resolve_target_root, EXIT_DEGRADED, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK,
+    SCHEMA_VERSION,
+};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::fs;
@@ -14,12 +17,13 @@ fn print_help() {
 
 Cách dùng:
   cogain-fast append-error search --query <kw> [--limit 10] [--root <dir>] [--json]
-  cogain-fast append-error append --title <t> --file <file> --root-cause <rc> --fix <fix> --prevention <prev> [--type <type>] [--severity <sev>] [--agent <agent>] [--error-message <msg>] [--status Investigating|Fixed|Deferred] [--dry-run|--apply] [--root <dir>] [--json]
+  cogain-fast append-error append --title <t> --file <file> --root-cause <rc> --fix <fix> --prevention <prev> [--type <type>] [--severity <sev>] [--agent <agent>] [--error-message <msg>] [--feedback <FB-ID>] [--status Investigating|Fixed|Deferred] [--dry-run|--apply] [--root <dir>] [--json]
 
 Options:
   --query <kw>        Từ khóa tìm trong ERRORS.md
   --limit <n>         Số kết quả tối đa (mặc định 10)
   --error-message <m> Thông điệp lỗi / stack snippet tùy chọn
+  --feedback <id>     Liên kết ID bản ghi .planning/errors/FEEDBACK.jsonl (FB-YYYYMMDD-NN)
   --status <s>        Investigating (mặc định) | Fixed | Deferred
   --dry-run           Mặc định cho append: xem trước entry và kiểm trùng lặp, không ghi đĩa
   --apply             Ghi thật vào .planning/errors/ERRORS.md
@@ -27,64 +31,6 @@ Options:
   --json              Xuất đúng 1 JSON document ra stdout
   -h, --help          Hiển thị trợ giúp và thoát 0"
     );
-}
-
-fn redact_secrets(text: &str) -> String {
-    static RE_PWD_EQ: OnceLock<Regex> = OnceLock::new();
-    static RE_JSON_KEY: OnceLock<Regex> = OnceLock::new();
-    static RE_KV: OnceLock<Regex> = OnceLock::new();
-    static RE_PG: OnceLock<Regex> = OnceLock::new();
-    static RE_TOKENS: OnceLock<Regex> = OnceLock::new();
-    static RE_JWT: OnceLock<Regex> = OnceLock::new();
-    static RE_AUTH: OnceLock<Regex> = OnceLock::new();
-
-    let mut out = text.to_string();
-
-    let re_pwd_eq = RE_PWD_EQ.get_or_init(|| Regex::new(r#"(?i)\b(Password=)([^\s;"']+)"#).unwrap());
-    out = re_pwd_eq
-        .replace_all(&out, |c: &regex::Captures| {
-            let val = &c[2];
-            if val.starts_with("[REDACTED") {
-                c[0].to_string()
-            } else {
-                format!("{}[REDACTED]", &c[1])
-            }
-        })
-        .to_string();
-
-    let re_json = RE_JSON_KEY.get_or_init(|| {
-        Regex::new(r#"(?i)("[A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[-_]?key|private[-_]?key|credential)[A-Za-z0-9_.-]*"\s*:\s*)"(?:\\.|[^"\\])*"?"#).unwrap()
-    });
-    out = re_json.replace_all(&out, r#"$1"[REDACTED]""#).to_string();
-
-    let re_kv = RE_KV.get_or_init(|| {
-        Regex::new(r#"(?i)\b((?:password|passwd|pwd|api[-_]?key|client[-_]?secret|secret|token|access[-_]?token|refresh[-_]?token)\s*[:=]\s*)([^\s"'&,;}\]]+)"#).unwrap()
-    });
-    out = re_kv
-        .replace_all(&out, |c: &regex::Captures| {
-            let val = &c[2];
-            if val.starts_with("[REDACTED") || val.starts_with("\"[REDACTED") {
-                c[0].to_string()
-            } else {
-                format!("{}[REDACTED]", &c[1])
-            }
-        })
-        .to_string();
-
-    let re_pg = RE_PG.get_or_init(|| Regex::new(r#"(?i)\bpostgres(?:ql)?://[^\s"'<>]+"#).unwrap());
-    out = re_pg.replace_all(&out, "postgresql://[REDACTED]").to_string();
-
-    let re_tokens = RE_TOKENS.get_or_init(|| {
-        Regex::new(r"\b(?:glpat-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{16})\b").unwrap()
-    });
-    out = re_tokens.replace_all(&out, "[REDACTED]").to_string();
-
-    let re_jwt = RE_JWT.get_or_init(|| Regex::new(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\b").unwrap());
-    out = re_jwt.replace_all(&out, "[REDACTED_JWT]").to_string();
-
-    let re_auth = RE_AUTH.get_or_init(|| Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+").unwrap());
-    out = re_auth.replace_all(&out, "$1 [REDACTED]").to_string();
-    out
 }
 
 fn sanitize_inline_field(text: &str) -> String {
@@ -179,6 +125,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut agent = "implementer".to_string();
     let mut root_cause: Option<String> = None;
     let mut error_message: Option<String> = None;
+    let mut feedback_id: Option<String> = None;
     let mut fix: Option<String> = None;
     let mut prevention: Option<String> = None;
     let mut status = "Investigating".to_string();
@@ -226,6 +173,10 @@ pub fn run(args: &[String]) -> i32 {
             "--error-message" if i + 1 < args.len() => {
                 i += 1;
                 error_message = Some(args[i].clone());
+            }
+            "--feedback" if i + 1 < args.len() => {
+                i += 1;
+                feedback_id = Some(args[i].clone());
             }
             "--fix" if i + 1 < args.len() => {
                 i += 1;
@@ -352,6 +303,9 @@ pub fn run(args: &[String]) -> i32 {
     if let Some(em) = error_message {
         entry_lines.push(format!("- **Error Message**: `{}`", sanitize_inline_field(&em)));
     }
+    if let Some(ref fb) = feedback_id {
+        entry_lines.push(format!("- **Feedback**: `{}`", sanitize_inline_field(fb)));
+    }
     entry_lines.push(format!("- **Fix Applied**: {}", sanitize_inline_field(&fix.unwrap())));
     entry_lines.push(format!("- **Prevention**: {}", sanitize_inline_field(&prevention.unwrap())));
     entry_lines.push(format!("- **Status**: {}", sanitize_inline_field(&status)));
@@ -360,7 +314,7 @@ pub fn run(args: &[String]) -> i32 {
 
     let promote = if !related.is_empty() {
         Some(format!(
-            "Phát hiện {} entry trùng file/tiêu đề trước đó -> cân nhắc đề xuất nâng lên R10 hoặc skill trong phiên /upgrade-agent.",
+            "Phát hiện {} entry trùng file/tiêu đề trước đó -> cân nhắc đẩy theo thang L1 (abstraction/exemplar/cleanup) -> L2 (R10 warn/shadow) -> L3 (test/ui-gate) -> L4 (skill/rule) trong phiên /upgrade-agent.",
             related.len()
         ))
     } else {
@@ -387,7 +341,7 @@ pub fn run(args: &[String]) -> i32 {
         serde_json::to_string_pretty(&json!({
             "schema_version": SCHEMA_VERSION,
             "status": if apply { "applied" } else { "planned" },
-            "scope": { "mode": "append", "apply": apply, "target": ".planning/errors/ERRORS.md" },
+            "scope": { "mode": "append", "apply": apply, "target": ".planning/errors/ERRORS.md", "feedback_id": feedback_id },
             "findings": [{
                 "duplicate_candidates": related,
                 "promote_to_r10_suggestion": promote,
@@ -400,4 +354,772 @@ pub fn run(args: &[String]) -> i32 {
         .unwrap()
     );
     EXIT_OK
+}
+
+fn print_feedback_help() {
+    println!(
+        "Cogain Feedback CLI (Rust, .planning/errors/FEEDBACK.jsonl)
+
+Cách dùng:
+  cogain-fast feedback add --source <manual-test|review|merge-gate|guard-fp|prod> --symptom <text> [--path <p>]... [--archetype <a>] [--expected <text>] [--recurrence-key <k>] [--escaped|--no-escaped] [--errors-ref <r>] [--event-ref <r>] [--root <dir>] [--json]
+  cogain-fast feedback triage --id <FB-ID> --status <triaged|approved|done|wontfix> [--layer <L1|L2|L3|L4|task-local>] [--layer-reason <text>] [--control-type <abstraction|exemplar|cleanup|r10|test-case|ui-gate|skill|none>] [--control-ref <ref>] [--acceptance <check>]... [--recurrence-key <k>] [--root <dir>] [--json]
+  cogain-fast feedback list [--status <open|triaged|approved|done|wontfix|all>] [--layer <L1|L2|L3|L4|task-local>] [--root <dir>] [--json]
+  cogain-fast feedback stats [--root <dir>] [--json]"
+    );
+}
+
+fn utc_now_iso_and_ymd() -> (String, String) {
+    if let Ok(out) = Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%SZ|%Y%m%d"]).output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if let Some((iso, ymd)) = s.split_once('|') {
+                if !iso.is_empty() && ymd.len() == 8 {
+                    return (iso.to_string(), ymd.to_string());
+                }
+            }
+        }
+    }
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    (format!("1970-01-01T00:00:{}Z", secs % 60), "19700101".to_string())
+}
+
+fn atomic_write_lines(path: &Path, lines: &[String]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(format!(".{}.{}.tmp", path.file_name().and_then(|s| s.to_str()).unwrap_or("feedback"), std::process::id()));
+    let mode = fs::metadata(path).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644);
+    let mut content = lines.join("\n");
+    if !content.is_empty() {
+        content.push('\n');
+    }
+    fs::write(&tmp, content.as_bytes())?;
+    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn read_feedback_records(path: &Path) -> Result<(Vec<Value>, usize), String> {
+    if !path.exists() {
+        return Ok((Vec::new(), 0));
+    }
+    let raw = fs::read_to_string(path).map_err(|e| format!("Lỗi đọc {}: {e}", path.display()))?;
+    let mut items = Vec::new();
+    let mut malformed = 0usize;
+    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+        match serde_json::from_str::<Value>(line) {
+            Ok(v) => items.push(v),
+            Err(_) => malformed += 1,
+        }
+    }
+    Ok((items, malformed))
+}
+
+fn verify_control_ref_exists(root: &Path, control_type: &str, control_ref: &str) -> Result<(), String> {
+    let trimmed = control_ref.trim();
+    if trimmed.is_empty() {
+        return Err("--control-ref không được rỗng khi control.type != 'none'".to_string());
+    }
+    if control_type == "r10" {
+        if matches!(trimmed, "R10-no-cross-service-data-using" | "R10-missing-static-asset") {
+            return Ok(());
+        }
+        let reg_path = root.join(".agent/contracts/agent-registry.json");
+        if let Ok(raw) = fs::read_to_string(&reg_path) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                let in_r10 = v
+                    .pointer("/enforcement/rules/code_conventions/checks")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| {
+                        arr.iter().any(|r| {
+                            r.get("id")
+                                .and_then(|s| s.as_str())
+                                .map(|id| id == trimmed || format!("R10-{id}") == trimmed)
+                                .unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false);
+                if in_r10 {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let rel_no_frag = trimmed.split('#').next().unwrap_or(trimmed).trim_start_matches('/');
+    if !rel_no_frag.is_empty() && root.join(rel_no_frag).exists() {
+        return Ok(());
+    }
+    if control_type == "exemplar" {
+        let ex_path = root.join(".agent/contracts/archetype-exemplars.json");
+        if let Ok(raw) = fs::read_to_string(&ex_path) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if v.get("archetypes").and_then(|a| a.get(trimmed)).is_some() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    if control_type == "test-case" {
+        let fix_path = root.join(".agent/evals/guard-fixtures.json");
+        if let Ok(raw) = fs::read_to_string(&fix_path) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                let in_fix = v
+                    .get("cases")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| arr.iter().any(|f| f.get("id").and_then(|s| s.as_str()) == Some(trimmed)))
+                    .unwrap_or(false);
+                if in_fix {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Err(format!(
+        "Không tìm thấy bằng chứng control.ref '{trimmed}' (type={control_type}) trên đĩa hoặc contract registry."
+    ))
+}
+
+fn feedback_error(want_json: bool, status: &str, msg: &str, code: i32) -> i32 {
+    if want_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "schema_version": SCHEMA_VERSION,
+                "status": status,
+                "error": msg
+            }))
+            .unwrap()
+        );
+    } else {
+        eprintln!("✖ {msg}");
+    }
+    code
+}
+
+pub fn run_feedback(args: &[String]) -> i32 {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print_feedback_help();
+        return EXIT_OK;
+    }
+    let want_json = args.iter().any(|a| a == "--json");
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("");
+    if !matches!(sub, "add" | "triage" | "list" | "stats") {
+        return feedback_error(
+            want_json,
+            "invalid_args",
+            &format!("Subcommand feedback không hợp lệ '{sub}'. Cần: add | triage | list | stats"),
+            EXIT_INVALID_ARGS,
+        );
+    }
+
+    let mut source: Option<String> = None;
+    let mut symptom: Option<String> = None;
+    let mut expected: Option<String> = None;
+    let mut paths: Vec<String> = Vec::new();
+    let mut archetype: Option<String> = None;
+    let mut recurrence_key: Option<String> = None;
+    let mut escaped_opt: Option<bool> = None;
+    let mut errors_ref: Option<String> = None;
+    let mut event_ref: Option<String> = None;
+    let mut id_arg: Option<String> = None;
+    let mut status_arg: Option<String> = None;
+    let mut layer_arg: Option<String> = None;
+    let mut layer_reason: Option<String> = None;
+    let mut control_type: Option<String> = None;
+    let mut control_ref: Option<String> = None;
+    let mut acceptance: Vec<String> = Vec::new();
+    let mut root_arg: Option<String> = None;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {}
+            "--escaped" => escaped_opt = Some(true),
+            "--no-escaped" => escaped_opt = Some(false),
+            "--source" if i + 1 < args.len() => {
+                i += 1;
+                source = Some(args[i].clone());
+            }
+            "--symptom" if i + 1 < args.len() => {
+                i += 1;
+                symptom = Some(args[i].clone());
+            }
+            "--expected" if i + 1 < args.len() => {
+                i += 1;
+                expected = Some(args[i].clone());
+            }
+            "--path" if i + 1 < args.len() => {
+                i += 1;
+                for p in args[i].split(',') {
+                    let pt = p.trim();
+                    if !pt.is_empty() {
+                        paths.push(pt.to_string());
+                    }
+                }
+            }
+            "--archetype" if i + 1 < args.len() => {
+                i += 1;
+                archetype = Some(args[i].clone());
+            }
+            "--recurrence-key" if i + 1 < args.len() => {
+                i += 1;
+                recurrence_key = Some(args[i].clone());
+            }
+            "--errors-ref" if i + 1 < args.len() => {
+                i += 1;
+                errors_ref = Some(args[i].clone());
+            }
+            "--event-ref" if i + 1 < args.len() => {
+                i += 1;
+                event_ref = Some(args[i].clone());
+            }
+            "--id" if i + 1 < args.len() => {
+                i += 1;
+                id_arg = Some(args[i].clone());
+            }
+            "--status" if i + 1 < args.len() => {
+                i += 1;
+                status_arg = Some(args[i].clone());
+            }
+            "--layer" if i + 1 < args.len() => {
+                i += 1;
+                layer_arg = Some(args[i].clone());
+            }
+            "--layer-reason" if i + 1 < args.len() => {
+                i += 1;
+                layer_reason = Some(args[i].clone());
+            }
+            "--control-type" if i + 1 < args.len() => {
+                i += 1;
+                control_type = Some(args[i].clone());
+            }
+            "--control-ref" if i + 1 < args.len() => {
+                i += 1;
+                control_ref = Some(args[i].clone());
+            }
+            "--acceptance" if i + 1 < args.len() => {
+                i += 1;
+                let a = args[i].trim();
+                if !a.is_empty() {
+                    acceptance.push(a.to_string());
+                }
+            }
+            "--root" if i + 1 < args.len() => {
+                i += 1;
+                root_arg = Some(args[i].clone());
+            }
+            other => {
+                return feedback_error(
+                    want_json,
+                    "invalid_args",
+                    &format!("Tham số không hợp lệ hoặc thiếu giá trị: {other}"),
+                    EXIT_INVALID_ARGS,
+                );
+            }
+        }
+        i += 1;
+    }
+
+    let root = match resolve_target_root(root_arg.as_deref()) {
+        Ok(r) => r,
+        Err((msg, code)) => return feedback_error(want_json, "error", &msg, code),
+    };
+    let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
+    let (mut records, malformed) = match read_feedback_records(&fb_path) {
+        Ok(v) => v,
+        Err(msg) => return feedback_error(want_json, "error", &msg, EXIT_FAIL),
+    };
+
+    match sub {
+        "add" => {
+            let src = match source {
+                Some(s) if matches!(s.as_str(), "manual-test" | "review" | "merge-gate" | "guard-fp" | "prod") => s,
+                _ => {
+                    return feedback_error(
+                        want_json,
+                        "invalid_args",
+                        "Subcommand 'add' yêu cầu --source manual-test|review|merge-gate|guard-fp|prod",
+                        EXIT_INVALID_ARGS,
+                    );
+                }
+            };
+            let sym = match symptom {
+                Some(s) if !s.trim().is_empty() => redact_secrets(s.trim()),
+                _ => {
+                    return feedback_error(
+                        want_json,
+                        "invalid_args",
+                        "Subcommand 'add' yêu cầu --symptom <mô tả>.",
+                        EXIT_INVALID_ARGS,
+                    );
+                }
+            };
+            let (now_iso, ymd) = utc_now_iso_and_ymd();
+            let prefix = format!("FB-{ymd}-");
+            let next_num = records
+                .iter()
+                .filter_map(|r| r.get("id").and_then(|v| v.as_str()))
+                .filter_map(|id| id.strip_prefix(&prefix))
+                .filter_map(|n| n.parse::<u32>().ok())
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let new_id = format!("{prefix}{next_num:02}");
+            let escaped = escaped_opt.unwrap_or(src != "guard-fp");
+
+            let rec = json!({
+                "v": 1,
+                "id": new_id,
+                "at": now_iso,
+                "source": src,
+                "escaped": escaped,
+                "scope": {
+                    "paths": paths,
+                    "archetype": archetype
+                },
+                "symptom": sym,
+                "expected": expected.map(|e| redact_secrets(e.trim())),
+                "layer": Value::Null,
+                "layer_reason": Value::Null,
+                "control": Value::Null,
+                "acceptance": [],
+                "recurrence_key": recurrence_key,
+                "status": "open",
+                "closed_at": Value::Null,
+                "errors_ref": errors_ref,
+                "event_ref": event_ref
+            });
+            records.push(rec.clone());
+            let lines: Vec<String> = records.iter().map(|r| serde_json::to_string(r).unwrap()).collect();
+            if let Err(e) = atomic_write_lines(&fb_path, &lines) {
+                return feedback_error(want_json, "error", &format!("Lỗi ghi FEEDBACK.jsonl: {e}"), EXIT_FAIL);
+            }
+            if want_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "schema_version": SCHEMA_VERSION,
+                        "status": "added",
+                        "record": rec
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!("✔ Đã ghi feedback {} -> {}", rec["id"].as_str().unwrap(), fb_path.display());
+            }
+            EXIT_OK
+        }
+        "triage" => {
+            let target_id = match id_arg {
+                Some(id) if !id.trim().is_empty() => id,
+                _ => return feedback_error(want_json, "invalid_args", "Subcommand 'triage' yêu cầu --id <FB-ID>.", EXIT_INVALID_ARGS),
+            };
+            let next_status = match status_arg {
+                Some(s) if matches!(s.as_str(), "triaged" | "approved" | "done" | "wontfix") => s,
+                _ => {
+                    return feedback_error(
+                        want_json,
+                        "invalid_args",
+                        "Subcommand 'triage' yêu cầu --status triaged|approved|done|wontfix",
+                        EXIT_INVALID_ARGS,
+                    );
+                }
+            };
+            if let Some(ref l) = layer_arg {
+                if !matches!(l.as_str(), "L1" | "L2" | "L3" | "L4" | "task-local") {
+                    return feedback_error(
+                        want_json,
+                        "invalid_args",
+                        "--layer chỉ nhận L1|L2|L3|L4|task-local",
+                        EXIT_INVALID_ARGS,
+                    );
+                }
+            }
+            if let Some(ref ct) = control_type {
+                if !matches!(
+                    ct.as_str(),
+                    "abstraction" | "exemplar" | "cleanup" | "r10" | "test-case" | "ui-gate" | "skill" | "none"
+                ) {
+                    return feedback_error(
+                        want_json,
+                        "invalid_args",
+                        "--control-type không hợp lệ (abstraction|exemplar|cleanup|r10|test-case|ui-gate|skill|none)",
+                        EXIT_INVALID_ARGS,
+                    );
+                }
+            }
+
+            let Some(idx) = records.iter().position(|r| r.get("id").and_then(|v| v.as_str()) == Some(target_id.as_str())) else {
+                return feedback_error(
+                    want_json,
+                    "not_found",
+                    &format!("Không tìm thấy feedback ID '{target_id}' trong FEEDBACK.jsonl"),
+                    EXIT_FAIL,
+                );
+            };
+            let mut rec = records[idx].clone();
+            if let Some(l) = layer_arg {
+                rec["layer"] = Value::String(l);
+            }
+            if let Some(lr) = layer_reason {
+                rec["layer_reason"] = Value::String(redact_secrets(lr.trim()));
+            }
+            if let Some(rk) = recurrence_key {
+                rec["recurrence_key"] = Value::String(rk);
+            }
+            if !acceptance.is_empty() {
+                let mut existing: Vec<String> = rec
+                    .get("acceptance")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                for a in acceptance {
+                    if !existing.contains(&a) {
+                        existing.push(a);
+                    }
+                }
+                rec["acceptance"] = Value::Array(existing.into_iter().map(Value::String).collect());
+            }
+            if control_type.is_some() || control_ref.is_some() {
+                let cur_ct = rec
+                    .get("control")
+                    .and_then(|c| c.get("type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("none")
+                    .to_string();
+                let cur_ref = rec
+                    .get("control")
+                    .and_then(|c| c.get("ref"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let ct = control_type.unwrap_or(cur_ct);
+                let cref = control_ref.or(cur_ref);
+                rec["control"] = json!({ "type": ct, "ref": cref });
+            }
+
+            let eff_layer = rec.get("layer").and_then(|v| v.as_str()).unwrap_or("");
+            let eff_acc_len = rec.get("acceptance").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+            if matches!(next_status.as_str(), "approved" | "done") && eff_layer != "task-local" && eff_acc_len == 0 {
+                return feedback_error(
+                    want_json,
+                    "invalid_args",
+                    "Trạng thái approved/done yêu cầu ít nhất 1 tiêu chí nghiệm thu (--acceptance) trừ khi --layer task-local.",
+                    EXIT_INVALID_ARGS,
+                );
+            }
+            if next_status == "done" {
+                if eff_layer.is_empty() {
+                    return feedback_error(
+                        want_json,
+                        "invalid_args",
+                        "Chuyển sang done yêu cầu xác định --layer.",
+                        EXIT_INVALID_ARGS,
+                    );
+                }
+                if eff_layer != "task-local" {
+                    let ct = rec.get("control").and_then(|c| c.get("type")).and_then(|v| v.as_str()).unwrap_or("");
+                    if ct.is_empty() {
+                        return feedback_error(
+                            want_json,
+                            "invalid_args",
+                            "Chuyển sang done yêu cầu --control-type và --control-ref (trừ layer=task-local).",
+                            EXIT_INVALID_ARGS,
+                        );
+                    }
+                    if ct != "none" {
+                        let cref = rec.get("control").and_then(|c| c.get("ref")).and_then(|v| v.as_str()).unwrap_or("");
+                        if let Err(err) = verify_control_ref_exists(&root, ct, cref) {
+                            return feedback_error(want_json, "invalid_args", &err, EXIT_INVALID_ARGS);
+                        }
+                    }
+                }
+            }
+
+            rec["status"] = Value::String(next_status.clone());
+            if matches!(next_status.as_str(), "done" | "wontfix") {
+                let (now_iso, _) = utc_now_iso_and_ymd();
+                rec["closed_at"] = Value::String(now_iso);
+            } else {
+                rec["closed_at"] = Value::Null;
+            }
+
+            records[idx] = rec.clone();
+            let lines: Vec<String> = records.iter().map(|r| serde_json::to_string(r).unwrap()).collect();
+            if let Err(e) = atomic_write_lines(&fb_path, &lines) {
+                return feedback_error(want_json, "error", &format!("Lỗi cập nhật FEEDBACK.jsonl: {e}"), EXIT_FAIL);
+            }
+            if want_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "schema_version": SCHEMA_VERSION,
+                        "status": "triaged",
+                        "record": rec
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!("✔ Đã cập nhật {} -> status={}", target_id, next_status);
+            }
+            EXIT_OK
+        }
+        "list" => {
+            let filter_status = status_arg.as_deref();
+            let filter_layer = layer_arg.as_deref();
+            let filtered: Vec<Value> = records
+                .into_iter()
+                .filter(|r| {
+                    let st_ok = match filter_status {
+                        None | Some("all") => true,
+                        Some(s) => r.get("status").and_then(|v| v.as_str()) == Some(s),
+                    };
+                    let lay_ok = match filter_layer {
+                        None => true,
+                        Some(l) => r.get("layer").and_then(|v| v.as_str()) == Some(l),
+                    };
+                    st_ok && lay_ok
+                })
+                .collect();
+            if want_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "schema_version": SCHEMA_VERSION,
+                        "total": filtered.len(),
+                        "malformed": malformed,
+                        "items": filtered
+                    }))
+                    .unwrap()
+                );
+            } else {
+                println!("=== Feedback Queue ({} items, malformed={}) ===", filtered.len(), malformed);
+                for item in &filtered {
+                    println!(
+                        "  - [{}|{}] ({}) {} | layer={}",
+                        item["id"].as_str().unwrap_or("?"),
+                        item["status"].as_str().unwrap_or("?"),
+                        item["source"].as_str().unwrap_or("?"),
+                        item["symptom"].as_str().unwrap_or(""),
+                        item["layer"].as_str().unwrap_or("-")
+                    );
+                }
+            }
+            EXIT_OK
+        }
+        "stats" => {
+            let stats = compute_feedback_stats(&records, malformed);
+            if want_json {
+                println!("{}", serde_json::to_string_pretty(&stats).unwrap());
+            } else {
+                println!(
+                    "=== Feedback Stats: total={} escaped={} repeat_after_done={} ===",
+                    stats["total"],
+                    stats["escaped_count"],
+                    stats["repeat_after_done"]
+                );
+            }
+            EXIT_OK
+        }
+        _ => EXIT_INVALID_ARGS,
+    }
+}
+
+pub fn compute_feedback_stats(records: &[Value], malformed: usize) -> Value {
+    use std::collections::BTreeMap;
+    let mut by_status: BTreeMap<String, u64> = BTreeMap::new();
+    let mut by_source: BTreeMap<String, u64> = BTreeMap::new();
+    let mut by_layer: BTreeMap<String, u64> = BTreeMap::new();
+    let mut escaped_count = 0u64;
+    let mut done_closed: BTreeMap<String, (String, String)> = BTreeMap::new();
+
+    for r in records {
+        let st = r.get("status").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+        let src = r.get("source").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+        let lay = r.get("layer").and_then(|v| v.as_str()).unwrap_or("unassigned").to_string();
+        *by_status.entry(st.clone()).or_insert(0) += 1;
+        *by_source.entry(src).or_insert(0) += 1;
+        *by_layer.entry(lay).or_insert(0) += 1;
+        if r.get("escaped").and_then(|v| v.as_bool()).unwrap_or(false) {
+            escaped_count += 1;
+        }
+        if st == "done" {
+            if let (Some(rk), Some(ca), Some(id)) = (
+                r.get("recurrence_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
+                r.get("closed_at").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
+                r.get("id").and_then(|v| v.as_str()),
+            ) {
+                done_closed
+                    .entry(rk.to_string())
+                    .and_modify(|cur| {
+                        if ca < cur.0.as_str() {
+                            *cur = (ca.to_string(), id.to_string());
+                        }
+                    })
+                    .or_insert_with(|| (ca.to_string(), id.to_string()));
+            }
+        }
+    }
+
+    let mut repeat_after_done = 0u64;
+    let mut repeat_keys = Vec::new();
+    for r in records {
+        if let (Some(rk), Some(at), Some(id)) = (
+            r.get("recurrence_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
+            r.get("at").and_then(|v| v.as_str()),
+            r.get("id").and_then(|v| v.as_str()),
+        ) {
+            if let Some((closed_at, done_id)) = done_closed.get(rk) {
+                if id != done_id && at > closed_at.as_str() {
+                    repeat_after_done += 1;
+                    if !repeat_keys.contains(&rk.to_string()) {
+                        repeat_keys.push(rk.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    json!({
+        "schema_version": SCHEMA_VERSION,
+        "total": records.len(),
+        "malformed": malformed,
+        "escaped_count": escaped_count,
+        "by_status": by_status,
+        "by_source": by_source,
+        "by_layer": by_layer,
+        "repeat_after_done": repeat_after_done,
+        "repeat_after_done_keys": repeat_keys
+    })
+}
+
+pub fn read_and_summarize_feedback(root: &Path) -> Value {
+    let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
+    match read_feedback_records(&fb_path) {
+        Ok((records, malformed)) => compute_feedback_stats(&records, malformed),
+        Err(_) => compute_feedback_stats(&[], 0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn feedback_lifecycle_validates_control_ref_and_repeat_after_done() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let tmp = std::env::temp_dir().join(format!("cogain-fb-test-{uniq}"));
+        fs::create_dir_all(tmp.join(".agent/contracts")).unwrap();
+        fs::write(tmp.join(".agent/contracts/test-control.txt"), "ok").unwrap();
+        let root_str = tmp.to_string_lossy().to_string();
+
+        assert_eq!(
+            run_feedback(&s(&[
+                "add",
+                "--source", "manual-test",
+                "--symptom", "Sai currency format Bearer secret_tok",
+                "--path", "frontend/app/foo.tsx",
+                "--recurrence-key", "rk-currency",
+                "--root", &root_str,
+            ])),
+            EXIT_OK
+        );
+
+        let fb_file = tmp.join(".planning/errors/FEEDBACK.jsonl");
+        let raw = fs::read_to_string(&fb_file).unwrap();
+        assert!(!raw.contains("secret_tok"));
+        let rec: Value = serde_json::from_str(raw.lines().next().unwrap()).unwrap();
+        let fb_id = rec["id"].as_str().unwrap().to_string();
+
+        // Reject done when missing acceptance
+        assert_eq!(
+            run_feedback(&s(&[
+                "triage",
+                "--id", &fb_id,
+                "--status", "done",
+                "--layer", "L1",
+                "--control-type", "abstraction",
+                "--control-ref", ".agent/contracts/test-control.txt",
+                "--root", &root_str,
+            ])),
+            EXIT_INVALID_ARGS
+        );
+
+        // Reject done when control.ref does not exist
+        assert_eq!(
+            run_feedback(&s(&[
+                "triage",
+                "--id", &fb_id,
+                "--status", "done",
+                "--layer", "L1",
+                "--control-type", "abstraction",
+                "--control-ref", "does/not/exist.ts",
+                "--acceptance", "cargo test",
+                "--root", &root_str,
+            ])),
+            EXIT_INVALID_ARGS
+        );
+
+        // Accept done when acceptance & existing control.ref provided
+        assert_eq!(
+            run_feedback(&s(&[
+                "triage",
+                "--id", &fb_id,
+                "--status", "done",
+                "--layer", "L1",
+                "--control-type", "abstraction",
+                "--control-ref", ".agent/contracts/test-control.txt",
+                "--acceptance", "cargo test",
+                "--root", &root_str,
+            ])),
+            EXIT_OK
+        );
+
+        // Simulate recurrence after closed_at
+        let mut lines: Vec<Value> = fs::read_to_string(&fb_file)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        lines[0]["closed_at"] = Value::String("2026-01-01T00:00:00Z".to_string());
+        let second = json!({
+            "v": 1,
+            "id": "FB-20990101-01",
+            "at": "2099-01-01T00:00:00Z",
+            "source": "manual-test",
+            "escaped": true,
+            "scope": { "paths": ["frontend/app/foo.tsx"], "archetype": null },
+            "symptom": "Lặp lại lỗi cũ",
+            "expected": null,
+            "layer": null,
+            "layer_reason": null,
+            "control": null,
+            "acceptance": [],
+            "recurrence_key": "rk-currency",
+            "status": "open",
+            "closed_at": null,
+            "errors_ref": null,
+            "event_ref": null
+        });
+        lines.push(second);
+        let serialized: Vec<String> = lines.iter().map(|v| serde_json::to_string(v).unwrap()).collect();
+        atomic_write_lines(&fb_file, &serialized).unwrap();
+
+        let (loaded, malformed) = read_feedback_records(&fb_file).unwrap();
+        assert_eq!(malformed, 0);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(run_feedback(&s(&["stats", "--root", &root_str])), EXIT_OK);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

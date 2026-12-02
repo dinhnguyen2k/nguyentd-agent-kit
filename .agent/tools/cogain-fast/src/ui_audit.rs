@@ -1,10 +1,12 @@
 use crate::common::{
     byte_offset_to_line_col, collect_files, resolve_target_root, to_posix_rel, EXIT_FAIL, EXIT_OK,
+    EXIT_POLICY_DENY,
 };
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Expression, ImportDeclarationSpecifier, JSXAttributeItem, JSXAttributeName, JSXAttributeValue,
-    JSXElementName, JSXExpression, JSXOpeningElement, Program, Statement, VariableDeclarator,
+    JSXElement, JSXElementName, JSXExpression, JSXOpeningElement, Program, Statement,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
@@ -121,6 +123,57 @@ impl<'a> Visit<'a> for StringLiteralCollector<'a> {
     }
 }
 
+#[derive(Clone)]
+struct JsxAncestorInfo {
+    tag: String,
+    is_card_or_border: bool,
+    is_scroll: bool,
+    is_interactive: bool,
+    is_dialog_content: bool,
+    is_sheet_header: bool,
+    is_dialog_header: bool,
+    dialog_hide_close: bool,
+    is_svg: bool,
+}
+
+struct InteractiveChildDetector {
+    has_input: bool,
+    has_skeleton: bool,
+}
+
+impl<'a> Visit<'a> for InteractiveChildDetector {
+    fn visit_jsx_opening_element(&mut self, el: &JSXOpeningElement<'a>) {
+        let tag = match &el.name {
+            JSXElementName::Identifier(id) => id.name.as_str(),
+            JSXElementName::IdentifierReference(id) => id.name.as_str(),
+            JSXElementName::MemberExpression(m) => m.property.name.as_str(),
+            _ => "",
+        };
+        if matches!(
+            tag,
+            "Input"
+                | "NumericInput"
+                | "Textarea"
+                | "CustomSelect"
+                | "Select"
+                | "Combobox"
+                | "LazyCombobox"
+                | "Checkbox"
+                | "Switch"
+                | "DatePicker"
+                | "input"
+                | "select"
+                | "textarea"
+        ) {
+            self.has_input = true;
+        }
+        if tag.contains("Skeleton") {
+            self.has_skeleton = true;
+        }
+        walk::walk_jsx_opening_element(self, el);
+    }
+}
+
 struct UiAstVisitor<'a> {
     src: &'a str,
     rel: &'a str,
@@ -131,6 +184,11 @@ struct UiAstVisitor<'a> {
     tags_used: HashSet<String>,
     parent_component_depth: usize,
     fn_name_stack: Vec<String>,
+    jsx_stack: Vec<JsxAncestorInfo>,
+    component_use_state_counts: Vec<usize>,
+    in_import: bool,
+    in_jsx_attr: bool,
+    reported_god_file: bool,
     findings: Vec<UiFinding>,
 }
 
@@ -157,31 +215,32 @@ impl<'a> UiAstVisitor<'a> {
         });
     }
 
-    fn check_color_literals(&mut self, text: &str, byte_pos: usize) {
+    fn check_color_and_slop_literals(&mut self, text: &str, byte_pos: usize, allow_slop: bool) {
         if self.is_react_pdf || self.is_shared {
+            return;
+        }
+        if self.jsx_stack.iter().any(|a| a.is_svg) {
             return;
         }
         static TW_COLOR_RE: OnceLock<Regex> = OnceLock::new();
         static LIT_COLOR_RE: OnceLock<Regex> = OnceLock::new();
+        static SLOP_RE: OnceLock<Regex> = OnceLock::new();
         let tw_re = TW_COLOR_RE.get_or_init(|| {
-            Regex::new(r"\b(?:bg|text|border|ring|from|via|to|fill|stroke)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}(?:/\d{1,3})?\b").unwrap()
+            Regex::new(r"\b(?:bg|text|border|ring|from|via|to|fill|stroke)-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}|white|black)(?:/\d{1,3})?\b").unwrap()
         });
         let lit_re = LIT_COLOR_RE.get_or_init(|| {
             Regex::new(r"(?:#[0-9a-fA-F]{3,8}\b|\b(?:rgb|rgba|hsl|hsla|oklch)\([^)]+\))").unwrap()
         });
 
-        let tw_hits: Vec<String> = {
-            let mut seen = Vec::new();
-            for m in tw_re.find_iter(text) {
-                let s = m.as_str().to_string();
-                if !seen.contains(&s) {
-                    seen.push(s);
-                }
+        let mut seen_tw = Vec::new();
+        for m in tw_re.find_iter(text) {
+            let s = m.as_str().to_string();
+            if !seen_tw.contains(&s) {
+                seen_tw.push(s);
             }
-            seen
-        };
-        if !tw_hits.is_empty() {
-            let sample = tw_hits.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        }
+        if !seen_tw.is_empty() {
+            let sample = seen_tw.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
             self.add(
                 "palette-hardcoded-color",
                 "warning",
@@ -190,29 +249,41 @@ impl<'a> UiAstVisitor<'a> {
                 format!("Chứa màu Tailwind cứng ({sample}); ưu tiên token semantic (--primary, --destructive, --muted-foreground, --border)."),
                 text,
             );
-            return;
-        }
-
-        let lit_hits: Vec<String> = {
-            let mut seen = Vec::new();
+        } else {
+            let mut seen_lit = Vec::new();
             for m in lit_re.find_iter(text) {
                 let s = m.as_str().to_string();
-                if !seen.contains(&s) {
-                    seen.push(s);
+                if !seen_lit.contains(&s) {
+                    seen_lit.push(s);
                 }
             }
-            seen
-        };
-        if !lit_hits.is_empty() {
-            let sample = lit_hits.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-            self.add(
-                "palette-hardcoded-color",
-                "warning",
-                "heuristic",
-                byte_pos,
-                format!("Chứa mã màu literal ({sample}) ngoài CSS token của app."),
-                text,
-            );
+            if !seen_lit.is_empty() {
+                let sample = seen_lit.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+                self.add(
+                    "palette-hardcoded-color",
+                    "warning",
+                    "heuristic",
+                    byte_pos,
+                    format!("Chứa mã màu literal ({sample}) ngoài CSS token của app."),
+                    text,
+                );
+            }
+        }
+
+        if allow_slop {
+            let slop_re = SLOP_RE.get_or_init(|| {
+                Regex::new(r"(?:\bbg-gradient-to-(?:r|l|t|b|tr|tl|br|bl)\b|\banimate-bounce\b|\bshadow-2xl\b|\bshadow-\[|\brounded-\[|\bw-2\s+h-2\s+rounded-full\b)").unwrap()
+            });
+            if let Some(m) = slop_re.find(text) {
+                self.add(
+                    "ai-slop-decorative-chrome",
+                    "warning",
+                    "heuristic",
+                    byte_pos,
+                    format!("Chứa class trang trí dư thừa kiểu AI slop ('{}'); dùng surface chuẩn và độ sâu tối giản của Cogain.", m.as_str()),
+                    text,
+                );
+            }
         }
     }
 }
@@ -222,10 +293,72 @@ fn is_pascal_ident(name: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    first.is_ascii_uppercase() && chars.all(|c| c.is_ascii_alphanumeric())
+    first.is_ascii_uppercase() && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn jsx_tag_name(el: &JSXOpeningElement<'_>) -> String {
+    match &el.name {
+        JSXElementName::Identifier(id) => id.name.as_str().to_string(),
+        JSXElementName::IdentifierReference(id) => id.name.as_str().to_string(),
+        JSXElementName::MemberExpression(m) => m.property.name.as_str().to_string(),
+        _ => String::new(),
+    }
+}
+
+fn collect_attr_strings<'a>(src: &'a str, attr: &JSXAttributeItem<'a>) -> Vec<(usize, String)> {
+    let JSXAttributeItem::Attribute(a) = attr else {
+        return Vec::new();
+    };
+    match &a.value {
+        Some(JSXAttributeValue::StringLiteral(sl)) => sl
+            .value
+            .as_str()
+            .map(|s| vec![(sl.span.start as usize, s.to_string())])
+            .unwrap_or_default(),
+        Some(JSXAttributeValue::ExpressionContainer(ec)) => {
+            if matches!(ec.expression, JSXExpression::EmptyExpression(_)) {
+                Vec::new()
+            } else {
+                let mut col = StringLiteralCollector {
+                    src,
+                    hits: Vec::new(),
+                };
+                col.visit_jsx_attribute_item(attr);
+                col.hits
+            }
+        }
+        _ => Vec::new(),
+    }
 }
 
 impl<'a> Visit<'a> for UiAstVisitor<'a> {
+    fn visit_import_declaration(&mut self, it: &oxc_ast::ast::ImportDeclaration<'a>) {
+        self.in_import = true;
+        walk::walk_import_declaration(self, it);
+        self.in_import = false;
+    }
+
+    fn visit_string_literal(&mut self, it: &oxc_ast::ast::StringLiteral<'a>) {
+        if !self.in_import && !self.in_jsx_attr {
+            if let Some(val) = it.value.as_str() {
+                if val.contains('-') || val.starts_with('#') || val.contains("rgb(") || val.contains("oklch(") {
+                    self.check_color_and_slop_literals(val, it.span.start as usize, false);
+                }
+            }
+        }
+    }
+
+    fn visit_call_expression(&mut self, it: &oxc_ast::ast::CallExpression<'a>) {
+        if let Expression::Identifier(id) = &it.callee {
+            if id.name.as_str() == "useState" {
+                if let Some(last) = self.component_use_state_counts.last_mut() {
+                    *last += 1;
+                }
+            }
+        }
+        walk::walk_call_expression(self, it);
+    }
+
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
         let pushed = if let oxc_ast::ast::BindingPattern::BindingIdentifier(bi) = &it.id {
             if matches!(
@@ -269,7 +402,21 @@ impl<'a> Visit<'a> for UiAstVisitor<'a> {
                             &fn_name,
                         );
                     }
+                    let (start_ln, _) = byte_offset_to_line_col(self.src, it.span.start as usize);
+                    let (end_ln, _) = byte_offset_to_line_col(self.src, it.span.end as usize);
+                    if !self.is_shared && end_ln.saturating_sub(start_ln) > 450 && !self.reported_god_file {
+                        self.reported_god_file = true;
+                        self.add(
+                            "god-component-size",
+                            "warning",
+                            "heuristic",
+                            it.span.start as usize,
+                            format!("Component '{fn_name}' dài {} dòng (> 450 dòng); hãy tách sub-component hoặc pure mapper.", end_ln.saturating_sub(start_ln)),
+                            &fn_name,
+                        );
+                    }
                     self.parent_component_depth += 1;
+                    self.component_use_state_counts.push(0);
                     entered_component = true;
                 }
             }
@@ -277,6 +424,18 @@ impl<'a> Visit<'a> for UiAstVisitor<'a> {
         walk::walk_function(self, it, flags);
         if entered_component {
             self.parent_component_depth -= 1;
+            if let Some(cnt) = self.component_use_state_counts.pop() {
+                if !self.is_shared && cnt > 10 {
+                    self.add(
+                        "god-component-size",
+                        "warning",
+                        "heuristic",
+                        it.span.start as usize,
+                        format!("Component '{fn_name}' có {cnt} useState (> 10); nên gom về RHF/reducer hoặc tách sub-component."),
+                        &fn_name,
+                    );
+                }
+            }
         }
     }
 
@@ -297,29 +456,245 @@ impl<'a> Visit<'a> for UiAstVisitor<'a> {
                         &fn_name,
                     );
                 }
+                let (start_ln, _) = byte_offset_to_line_col(self.src, it.span.start as usize);
+                let (end_ln, _) = byte_offset_to_line_col(self.src, it.span.end as usize);
+                if !self.is_shared && end_ln.saturating_sub(start_ln) > 450 && !self.reported_god_file {
+                    self.reported_god_file = true;
+                    self.add(
+                        "god-component-size",
+                        "warning",
+                        "heuristic",
+                        it.span.start as usize,
+                        format!("Component '{fn_name}' dài {} dòng (> 450 dòng); hãy tách sub-component hoặc pure mapper.", end_ln.saturating_sub(start_ln)),
+                        &fn_name,
+                    );
+                }
                 self.parent_component_depth += 1;
+                self.component_use_state_counts.push(0);
                 entered_component = true;
             }
         }
         walk::walk_arrow_function_expression(self, it);
         if entered_component {
             self.parent_component_depth -= 1;
+            if let Some(cnt) = self.component_use_state_counts.pop() {
+                if !self.is_shared && cnt > 10 {
+                    self.add(
+                        "god-component-size",
+                        "warning",
+                        "heuristic",
+                        it.span.start as usize,
+                        format!("Component '{fn_name}' có {cnt} useState (> 10); nên gom về RHF/reducer hoặc tách sub-component."),
+                        &fn_name,
+                    );
+                }
+            }
         }
+    }
+
+    fn visit_jsx_element(&mut self, it: &JSXElement<'a>) {
+        static SVG_GEOM_RE: OnceLock<Regex> = OnceLock::new();
+        static IDX_KEY_RE: OnceLock<Regex> = OnceLock::new();
+        let el = &it.opening_element;
+        let tag_name = jsx_tag_name(el);
+        let svg_re = SVG_GEOM_RE.get_or_init(|| {
+            Regex::new(r"(?i)^(?:svg|path|rect|circle|ellipse|line|polygon|polyline|stop|linearGradient|radialGradient)$").unwrap()
+        });
+        let is_svg = svg_re.is_match(&tag_name);
+
+        let mut class_texts = Vec::new();
+        let mut dialog_hide_close = false;
+        let mut key_is_index = false;
+        for item in &el.attributes {
+            let JSXAttributeItem::Attribute(attr) = item else { continue };
+            let JSXAttributeName::Identifier(attr_id) = &attr.name else { continue };
+            let aname = attr_id.name.as_str();
+            if aname == "className" {
+                for (_, t) in collect_attr_strings(self.src, item) {
+                    class_texts.push(t);
+                }
+            } else if aname == "showCloseButton" {
+                if let Some(JSXAttributeValue::ExpressionContainer(ec)) = &attr.value {
+                    let txt = self.src[ec.span.start as usize..ec.span.end as usize]
+                        .trim_matches(|c| c == '{' || c == '}')
+                        .trim();
+                    if txt == "false" {
+                        dialog_hide_close = true;
+                    }
+                }
+            } else if aname == "key" {
+                if let Some(JSXAttributeValue::ExpressionContainer(ec)) = &attr.value {
+                    let txt = self.src[ec.span.start as usize..ec.span.end as usize]
+                        .trim_matches(|c| c == '{' || c == '}')
+                        .trim();
+                    let k_re = IDX_KEY_RE.get_or_init(|| Regex::new(r"^(?:idx|index|i)$").unwrap());
+                    if k_re.is_match(txt) {
+                        key_is_index = true;
+                    }
+                }
+            }
+        }
+
+        let joined_cls = class_texts.join(" ");
+        let has_border = joined_cls.split_whitespace().any(|t| t == "border" || t.starts_with("border-"));
+        let has_rounded_or_surface = joined_cls.split_whitespace().any(|t| {
+            t.starts_with("rounded-") || t == "bg-card" || t.starts_with("shadow-")
+        });
+        let is_card_or_border = tag_name == "Card" || (has_border && has_rounded_or_surface);
+        let is_scroll = tag_name == "ScrollArea"
+            || tag_name == "DialogBody"
+            || joined_cls.split_whitespace().any(|t| t == "overflow-y-auto" || t == "overflow-auto");
+        let is_interactive = matches!(tag_name.as_str(), "button" | "Button" | "a");
+
+        if !self.is_shared && !self.is_react_pdf {
+            if is_interactive {
+                if let Some(anc) = self.jsx_stack.iter().rev().find(|a| a.is_interactive) {
+                    let conflict = (tag_name == "a" && anc.tag == "a")
+                        || ((tag_name == "button" || tag_name == "Button")
+                            && matches!(anc.tag.as_str(), "button" | "Button" | "a"));
+                    if conflict {
+                        self.add(
+                            "nested-interactive-element",
+                            "broken",
+                            "confirmed",
+                            el.span.start as usize,
+                            format!("Lồng thẻ tương tác <{tag_name}> bên trong <{}>; vi phạm HTML5 và gây lỗi focus/click.", anc.tag),
+                            &tag_name,
+                        );
+                    }
+                }
+            }
+
+            if tag_name == "Dialog"
+                && self.jsx_stack.iter().any(|a| a.is_dialog_content)
+            {
+                self.add(
+                    "dialog-inside-dialog",
+                    "broken",
+                    "confirmed",
+                    el.span.start as usize,
+                    "Mở <Dialog> lồng bên trong <DialogContent>; dùng Sheet/Tabs/Tooltip hoặc đóng dialog cha thay vì xếp chồng modal.".to_string(),
+                    &tag_name,
+                );
+            }
+
+            if tag_name == "SheetClose" && self.jsx_stack.iter().any(|a| a.is_sheet_header) {
+                self.add(
+                    "duplicate-overlay-close",
+                    "broken",
+                    "confirmed",
+                    el.span.start as usize,
+                    "<SheetContent> đã tự render nút đóng; không thêm <SheetClose> thứ hai trong <SheetHeader>.".to_string(),
+                    &tag_name,
+                );
+            }
+            if tag_name == "DialogClose"
+                && self.jsx_stack.iter().any(|a| a.is_dialog_header)
+                && self
+                    .jsx_stack
+                    .iter()
+                    .rev()
+                    .find(|a| a.is_dialog_content)
+                    .is_some_and(|a| !a.dialog_hide_close)
+            {
+                self.add(
+                    "duplicate-overlay-close",
+                    "broken",
+                    "confirmed",
+                    el.span.start as usize,
+                    "<DialogContent> mặc định đã có nút đóng; tắt showCloseButton={false} hoặc bỏ <DialogClose> trong <DialogHeader>.".to_string(),
+                    &tag_name,
+                );
+            }
+
+            if tag_name == "Card" && self.jsx_stack.iter().any(|a| a.tag == "Card") {
+                self.add(
+                    "excessive-border-nesting",
+                    "warning",
+                    "heuristic",
+                    el.span.start as usize,
+                    "Lồng <Card> bên trong <Card>; hãy làm phẳng thành FormSection/Separator.".to_string(),
+                    &tag_name,
+                );
+            } else if is_card_or_border {
+                let border_depth = self.jsx_stack.iter().filter(|a| a.is_card_or_border).count() + 1;
+                if border_depth >= 3 {
+                    self.add(
+                        "excessive-border-nesting",
+                        "warning",
+                        "heuristic",
+                        el.span.start as usize,
+                        format!("Lồng quá {border_depth} lớp khung viền/bo góc; làm phẳng cấu trúc nhóm trường."),
+                        &joined_cls,
+                    );
+                }
+            }
+
+            if is_scroll && tag_name != "DialogBody" && self.jsx_stack.iter().any(|a| a.is_scroll) {
+                self.add(
+                    "nested-scroll-container",
+                    "warning",
+                    "heuristic",
+                    el.span.start as usize,
+                    "Vùng cuộn lồng nhau (ScrollArea/overflow-y-auto nằm trong vùng cuộn khác); dễ kẹt thao tác cuộn.".to_string(),
+                    &tag_name,
+                );
+            }
+            if matches!(tag_name.as_str(), "CustomTable" | "ResizableWrapTable" | "MasterDetailLayout")
+                && self.jsx_stack.iter().any(|a| a.is_scroll && a.tag != "DialogBody")
+            {
+                self.add(
+                    "nested-scroll-container",
+                    "warning",
+                    "heuristic",
+                    el.span.start as usize,
+                    format!("<{tag_name}> tự quản lý thanh cuộn riêng; không bọc bên ngoài bằng overflow-y-auto/ScrollArea."),
+                    &tag_name,
+                );
+            }
+
+            if key_is_index {
+                let mut det = InteractiveChildDetector {
+                    has_input: false,
+                    has_skeleton: false,
+                };
+                det.visit_jsx_element(it);
+                if det.has_input && !det.has_skeleton {
+                    self.add(
+                        "array-index-as-key-input",
+                        "warning",
+                        "heuristic",
+                        el.span.start as usize,
+                        "Dùng chỉ số mảng (key={idx/index}) cho dòng có ô nhập liệu; sẽ lệch state/focus khi thêm/xóa dòng (dùng field.id hoặc khóa ổn định).".to_string(),
+                        &tag_name,
+                    );
+                }
+            }
+        }
+
+        let info = JsxAncestorInfo {
+            is_dialog_content: tag_name == "DialogContent",
+            is_sheet_header: tag_name == "SheetHeader",
+            is_dialog_header: tag_name == "DialogHeader",
+            dialog_hide_close,
+            tag: tag_name,
+            is_card_or_border,
+            is_scroll,
+            is_interactive,
+            is_svg,
+        };
+        self.jsx_stack.push(info);
+        walk::walk_jsx_element(self, it);
+        self.jsx_stack.pop();
     }
 
     fn visit_jsx_opening_element(&mut self, el: &JSXOpeningElement<'a>) {
         static SVG_GEOM_RE: OnceLock<Regex> = OnceLock::new();
         static IS_FETCHING_WORD_RE: OnceLock<Regex> = OnceLock::new();
-        static IS_LOADING_WORD_RE: OnceLock<Regex> = OnceLock::new();
         static NEGATE_GUARD_RE: OnceLock<Regex> = OnceLock::new();
+        static LOADING_AND_RE: OnceLock<Regex> = OnceLock::new();
 
-        let tag_name = match &el.name {
-            JSXElementName::Identifier(id) => id.name.as_str().to_string(),
-            JSXElementName::IdentifierReference(id) => id.name.as_str().to_string(),
-            JSXElementName::MemberExpression(m) => m.property.name.as_str().to_string(),
-            _ => String::new(),
-        };
-
+        let tag_name = jsx_tag_name(el);
         let svg_re = SVG_GEOM_RE.get_or_init(|| {
             Regex::new(r"(?i)^(?:svg|path|rect|circle|ellipse|line|polygon|polyline|stop|linearGradient|radialGradient)$").unwrap()
         });
@@ -347,7 +722,7 @@ impl<'a> Visit<'a> for UiAstVisitor<'a> {
                             "broken",
                             "confirmed",
                             attr.span.start as usize,
-                            "`ResizableWrapTable` prop `footer=` hiện render `<tfoot>` nằm ngoài `</table>` (`resizable-wrap-table.tsx:1554`). Tránh dùng ở mã mới; dùng `CustomTable enableFooter` hoặc summary ngoài bảng.".to_string(),
+                            "`ResizableWrapTable` prop `footer=` hiện render `<tfoot>` nằm ngoài `</table>` (`resizable-wrap-table.tsx:1602`). Tránh dùng ở mã mới; dùng `CustomTable enableFooter` hoặc summary ngoài bảng.".to_string(),
                             ev,
                         );
                     }
@@ -376,9 +751,9 @@ impl<'a> Visit<'a> for UiAstVisitor<'a> {
                                 let val_text = self.src[sp.start as usize..sp.end as usize].trim();
                                 if val_text != "undefined" && val_text != "null" && val_text != "false" {
                                     let f_re = IS_FETCHING_WORD_RE.get_or_init(|| Regex::new(r"\bisFetching\b").unwrap());
-                                    let l_re = IS_LOADING_WORD_RE.get_or_init(|| Regex::new(r"\bisLoading\b").unwrap());
                                     let neg_re = NEGATE_GUARD_RE.get_or_init(|| Regex::new(r"!\s*[A-Za-z0-9_.]+\s*&&").unwrap());
-                                    if f_re.is_match(val_text) && !l_re.is_match(val_text) && !neg_re.is_match(val_text) {
+                                    let land_re = LOADING_AND_RE.get_or_init(|| Regex::new(r"\bisLoading\s*&&").unwrap());
+                                    if f_re.is_match(val_text) && !neg_re.is_match(val_text) && !land_re.is_match(val_text) {
                                         let ev = &self.src[attr.span.start as usize..attr.span.end as usize];
                                         self.add(
                                             "table-loading-uses-isfetching",
@@ -397,7 +772,103 @@ impl<'a> Visit<'a> for UiAstVisitor<'a> {
             }
         }
 
+        if tag_name == "Combobox" {
+            let mut has_bottom_reached = false;
+            let mut loading_attr = None;
+            for item in &el.attributes {
+                let JSXAttributeItem::Attribute(attr) = item else { continue };
+                let JSXAttributeName::Identifier(attr_id) = &attr.name else { continue };
+                match attr_id.name.as_str() {
+                    "onBottomReached" => has_bottom_reached = true,
+                    "loading" => loading_attr = Some(attr.as_ref()),
+                    _ => {}
+                }
+            }
+            if !has_bottom_reached {
+                if let Some(attr) = loading_attr {
+                    if let Some(JSXAttributeValue::ExpressionContainer(ec)) = &attr.value {
+                        let sp = ec.span;
+                        let val_text = self.src[sp.start as usize..sp.end as usize]
+                            .trim_matches(|c| c == '{' || c == '}')
+                            .trim();
+                        let f_re = IS_FETCHING_WORD_RE.get_or_init(|| Regex::new(r"\bisFetching\b").unwrap());
+                        if f_re.is_match(val_text) {
+                            self.add(
+                                "combobox-loading-uses-isfetching",
+                                "broken",
+                                "confirmed",
+                                attr.span.start as usize,
+                                format!("`<Combobox>` không dùng `onBottomReached` nhưng truyền `loading={{{val_text}}}` gây nháy spinner khi refetch; chỉ truyền `query.isLoading` hoặc dùng `LazyCombobox`."),
+                                val_text,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if tag_name == "CustomSelect" {
+            for item in &el.attributes {
+                let JSXAttributeItem::Attribute(attr) = item else { continue };
+                let JSXAttributeName::Identifier(attr_id) = &attr.name else { continue };
+                if attr_id.name.as_str() == "onValueChange" {
+                    self.add(
+                        "custom-select-wrong-handler",
+                        "broken",
+                        "confirmed",
+                        attr.span.start as usize,
+                        "`CustomSelect` dùng prop `onChangeValue`, KHÔNG nhận `onValueChange` (sẽ không cập nhật giá trị khi chọn).".to_string(),
+                        "onValueChange",
+                    );
+                }
+            }
+        }
+
+        if !self.is_shared && !self.is_react_pdf {
+            if tag_name == "table" {
+                let has_print = el.attributes.iter().any(|item| {
+                    matches!(item, JSXAttributeItem::Attribute(a) if matches!(&a.name, JSXAttributeName::Identifier(id) if id.name.as_str() == "data-print-table"))
+                });
+                if !has_print {
+                    self.add(
+                        "raw-html-control",
+                        "warning",
+                        "heuristic",
+                        el.span.start as usize,
+                        "Dùng thẻ `<table>` HTML thô; ưu tiên `CustomTable` hoặc `ResizableWrapTable` (gắn `data-print-table` nếu là mẫu in).".to_string(),
+                        "<table>",
+                    );
+                }
+            } else if tag_name == "input" {
+                let mut input_type: Option<String> = None;
+                for item in &el.attributes {
+                    let JSXAttributeItem::Attribute(attr) = item else { continue };
+                    let JSXAttributeName::Identifier(attr_id) = &attr.name else { continue };
+                    if attr_id.name.as_str() == "type" {
+                        if let Some(JSXAttributeValue::StringLiteral(sl)) = &attr.value {
+                            input_type = sl.value.as_str().map(|s| s.to_ascii_lowercase());
+                        }
+                    }
+                }
+                let is_exempt = matches!(
+                    input_type.as_deref(),
+                    Some("hidden" | "file" | "radio" | "checkbox" | "number")
+                );
+                if !is_exempt {
+                    self.add(
+                        "raw-html-control",
+                        "warning",
+                        "heuristic",
+                        el.span.start as usize,
+                        "Dùng `<input>` HTML thô; ưu tiên `Input` / `NumericInput` từ `@shared/ui`.".to_string(),
+                        "<input>",
+                    );
+                }
+            }
+        }
+
         if !is_svg_geom {
+            self.in_jsx_attr = true;
             for item in &el.attributes {
                 let JSXAttributeItem::Attribute(attr) = item else { continue };
                 let JSXAttributeName::Identifier(attr_id) = &attr.name else { continue };
@@ -405,24 +876,13 @@ impl<'a> Visit<'a> for UiAstVisitor<'a> {
                 if attr_name != "className" && attr_name != "style" {
                     continue;
                 }
-                match &attr.value {
-                    Some(JSXAttributeValue::StringLiteral(sl)) => {
-                        if let Some(s) = sl.value.as_str() {
-                            self.check_color_literals(s, sl.span.start as usize);
-                        }
-                    }
-                    Some(JSXAttributeValue::ExpressionContainer(ec)) => {
-                        if !matches!(ec.expression, JSXExpression::EmptyExpression(_)) {
-                            let mut col = StringLiteralCollector { src: self.src, hits: Vec::new() };
-                            col.visit_jsx_attribute_item(item);
-                            for (pos, text) in col.hits {
-                                self.check_color_literals(&text, pos);
-                            }
-                        }
-                    }
-                    _ => {}
+                for (pos, text) in collect_attr_strings(self.src, item) {
+                    self.check_color_and_slop_literals(&text, pos, attr_name == "className");
                 }
             }
+            walk::walk_jsx_opening_element(self, el);
+            self.in_jsx_attr = false;
+            return;
         }
 
         walk::walk_jsx_opening_element(self, el);
@@ -441,15 +901,44 @@ fn audit_single_tsx(rel: &str, code: &str) -> (&'static str, Vec<UiFinding>) {
         return ("incomplete", Vec::new());
     }
     let program: &Program<'_> = &parsed.program;
+    let is_shared = rel.starts_with("frontend/shared/");
     let mut is_react_pdf = false;
     let mut resizable_tables = HashSet::from(["ResizableWrapTable".to_string()]);
     let mut fetching_tables = HashSet::from(["CustomTable".to_string(), "ReportDetailTable".to_string()]);
+    let mut import_findings: Vec<UiFinding> = Vec::new();
 
     for stmt in &program.body {
         if let Statement::ImportDeclaration(imp) = stmt {
             let Some(mod_spec) = imp.source.value.as_str() else { continue };
             if mod_spec.contains("@react-pdf/renderer") {
                 is_react_pdf = true;
+            }
+            if !is_shared {
+                let replacement = if mod_spec.contains("async-combobox") {
+                    Some("`@shared/components/lazy-combobox` (`LazyCombobox`)")
+                } else if mod_spec.ends_with("/ui/radio") || mod_spec.contains("@shared/ui/radio-group") {
+                    None
+                } else if mod_spec.contains("@shared/ui/radio") {
+                    Some("`@shared/ui/radio-group` (`RadioGroup` / `RadioGroupItem`)")
+                } else if mod_spec.contains("components/filter-field") {
+                    Some("`TableToolbar` `filters` prop hoặc `@shared/components/custom/filter-controls`")
+                } else if mod_spec.contains("components/action-confirm") && !mod_spec.contains("action-confirm-dialog") {
+                    Some("`@shared/components/action-confirm-dialog` (`ActionConfirmDialog`) hoặc `DeleteConfirm`")
+                } else {
+                    None
+                };
+                if let Some(repl) = replacement {
+                    let (line, _) = byte_offset_to_line_col(code, imp.span.start as usize);
+                    import_findings.push(UiFinding {
+                        rule_id: "deprecated-shared-component",
+                        severity: "warning",
+                        confidence: "heuristic",
+                        file: rel.to_string(),
+                        line,
+                        message: format!("Import '{mod_spec}' đã lỗi thời; ưu tiên {repl}."),
+                        evidence: mod_spec.chars().take(140).collect(),
+                    });
+                }
             }
             if let Some(specs) = &imp.specifiers {
                 for sp in specs {
@@ -478,22 +967,41 @@ fn audit_single_tsx(rel: &str, code: &str) -> (&'static str, Vec<UiFinding>) {
         src: code,
         rel,
         is_react_pdf,
-        is_shared: rel.starts_with("frontend/shared/"),
+        is_shared,
         resizable_tables,
         fetching_tables,
         tags_used: tc.tags,
         parent_component_depth: 0,
         fn_name_stack: Vec::new(),
-        findings: Vec::new(),
+        jsx_stack: Vec::new(),
+        component_use_state_counts: Vec::new(),
+        in_import: false,
+        in_jsx_attr: false,
+        reported_god_file: false,
+        findings: import_findings,
     };
     v.visit_program(program);
+    let total_lines = code.lines().count();
+    if !v.is_shared && total_lines > 500 && !v.reported_god_file {
+        v.findings.push(UiFinding {
+            rule_id: "god-component-size",
+            severity: "warning",
+            confidence: "heuristic",
+            file: rel.to_string(),
+            line: 1,
+            message: format!(
+                "File dài {total_lines} dòng (> 500 dòng); hãy tách dialog/sub-section hoặc pure mapper/columns."
+            ),
+            evidence: format!("{rel} ({total_lines} lines)"),
+        });
+    }
     ("ok", v.findings)
 }
 
 pub fn run(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast ui-audit - Quét tĩnh AST UI-UX trên .tsx/.jsx bằng oxc_parser + rayon\n\nDùng:\n  cogain-fast ui-audit [--root <dir>] [--max <N>] [--confirmed-only] <path1> [path2...]"
+            "cogain-fast ui-audit - Quét tĩnh AST UI-UX trên .tsx/.jsx bằng oxc_parser + rayon\n\nDùng:\n  cogain-fast ui-audit [--root <dir>] [--max <N>] [--confirmed-only] [--strict] <path1> [path2...]"
         );
         return EXIT_OK;
     }
@@ -501,6 +1009,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut root_arg: Option<String> = None;
     let mut max_findings: usize = 25;
     let mut confirmed_only = false;
+    let mut strict = false;
     let mut raw_paths: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -515,6 +1024,7 @@ pub fn run(args: &[String]) -> i32 {
                 max_findings = args[i].parse::<usize>().unwrap_or(25).max(1);
             }
             "--confirmed-only" => confirmed_only = true,
+            "--strict" => strict = true,
             "--path" if i + 1 < args.len() => {
                 i += 1;
                 raw_paths.push(args[i].clone());
@@ -626,6 +1136,9 @@ pub fn run(args: &[String]) -> i32 {
             .then_with(|| a.line.cmp(&b.line))
     });
 
+    let has_confirmed_broken = filtered
+        .iter()
+        .any(|f| f.confidence == "confirmed" && f.severity == "broken");
     let total_findings = filtered.len();
     let overall_status = if all_not_applicable {
         "not_applicable"
@@ -649,7 +1162,11 @@ pub fn run(args: &[String]) -> i32 {
         }))
         .unwrap()
     );
-    EXIT_OK
+    if strict && has_confirmed_broken {
+        EXIT_POLICY_DENY
+    } else {
+        EXIT_OK
+    }
 }
 
 struct CssScope {
@@ -848,12 +1365,61 @@ fn inspect_app_palette(app_filter: Option<&str>, root: &Path) -> Value {
             merged_dark.insert(k, v);
         }
         let mut key_tokens = serde_json::Map::new();
-        for tok in ["--primary", "--primary-hover", "--primary-foreground", "--destructive", "--background", "--foreground", "--border", "--muted-foreground"] {
+        for tok in [
+            "--primary",
+            "--primary-hover",
+            "--primary-foreground",
+            "--secondary",
+            "--secondary-foreground",
+            "--destructive",
+            "--background",
+            "--foreground",
+            "--card",
+            "--card-foreground",
+            "--popover",
+            "--border",
+            "--input",
+            "--ring",
+            "--muted",
+            "--muted-foreground",
+            "--accent",
+            "--accent-foreground",
+        ] {
             let light = resolve_css_var(tok, root_vars, &imp_light, &mut HashSet::new());
             let dark = resolve_css_var(tok, dark_vars, &merged_dark, &mut HashSet::new());
             let rl = root_vars.get(tok).and_then(|l| l.last()).cloned();
             let rd = dark_vars.get(tok).and_then(|l| l.last()).cloned();
             key_tokens.insert(tok.to_string(), json!({ "light": light, "dark": dark, "rawLight": rl, "rawDark": rd }));
+        }
+
+        let status_tokens_present = ["--success", "--warning", "--info", "--Colors-Foreground-error", "--Colors-Foreground-warning"]
+            .iter()
+            .any(|t| root_vars.contains_key(*t) || imp_light.contains_key(*t));
+        if !status_tokens_present && app_filter.is_some() {
+            anomalies.push(json!({
+                "severity": "info",
+                "kind": "missing_theme_status_tokens",
+                "scope": ":root",
+                "file": to_posix_rel(root, &css_path),
+                "message": "Chưa khai báo status tokens (--success/--warning/--info hoặc --Colors-Foreground-*); dùng token badge chuẩn thay màu Tailwind thô."
+            }));
+        }
+        if let (Some(dp), Some(dpf)) = (
+            key_tokens.get("--primary").and_then(|v| v.get("dark")).and_then(|v| v.as_str()),
+            key_tokens.get("--primary-foreground").and_then(|v| v.get("dark")).and_then(|v| v.as_str()),
+        ) {
+            if let Some(ratio) = css_contrast_ratio(dp, dpf) {
+                if ratio < 4.5 {
+                    anomalies.push(json!({
+                        "severity": "warning",
+                        "kind": "dark_primary_foreground_low_contrast",
+                        "token": "--primary / --primary-foreground",
+                        "scope": ".dark",
+                        "file": to_posix_rel(root, &css_path),
+                        "message": format!("Độ tương phản .dark --primary ({dp}) trên --primary-foreground ({dpf}) chỉ đạt {ratio:.2}:1 (< 4.5:1).")
+                    }));
+                }
+            }
         }
 
         results.push(json!({
@@ -870,7 +1436,70 @@ fn inspect_app_palette(app_filter: Option<&str>, root: &Path) -> Value {
     json!({ "status": "confirmed", "apps": results })
 }
 
-fn catalog_ui_primitives(category: &str, root: &Path) -> Value {
+fn parse_css_srgb(raw: &str) -> Option<(f64, f64, f64)> {
+    let s = raw.trim().to_ascii_lowercase();
+    if let Some(hex) = s.strip_prefix('#') {
+        if hex.len() == 3 {
+            let r = u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()? as f64 / 255.0;
+            let g = u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()? as f64 / 255.0;
+            let b = u8::from_str_radix(&hex[2..3].repeat(2), 16).ok()? as f64 / 255.0;
+            return Some((r, g, b));
+        }
+        if hex.len() >= 6 {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()? as f64 / 255.0;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()? as f64 / 255.0;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()? as f64 / 255.0;
+            return Some((r, g, b));
+        }
+    }
+    if let Some(inner) = s.strip_prefix("oklch(").and_then(|x| x.strip_suffix(')')) {
+        let head = inner.split('/').next()?.trim();
+        let parts: Vec<&str> = head.split_whitespace().collect();
+        if parts.len() >= 3 {
+            let l_raw = parts[0];
+            let l = if let Some(p) = l_raw.strip_suffix('%') {
+                p.parse::<f64>().ok()? / 100.0
+            } else {
+                l_raw.parse::<f64>().ok()?
+            };
+            let c = parts[1].parse::<f64>().ok()?;
+            let h_deg = parts[2].trim_end_matches("deg").parse::<f64>().ok()?;
+            let h_rad = h_deg.to_radians();
+            let a = c * h_rad.cos();
+            let b = c * h_rad.sin();
+            let l_ = l + 0.3963377774 * a + 0.2158037573 * b;
+            let m_ = l - 0.1055613458 * a - 0.0638541728 * b;
+            let s_ = l - 0.0894841775 * a - 1.2914855480 * b;
+            let lc = l_ * l_ * l_;
+            let mc = m_ * m_ * m_;
+            let sc = s_ * s_ * s_;
+            let r_lin = 4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc;
+            let g_lin = -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc;
+            let b_lin = -0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc;
+            let enc = |v: f64| {
+                let x = v.clamp(0.0, 1.0);
+                if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+            };
+            return Some((enc(r_lin), enc(g_lin), enc(b_lin)));
+        }
+    }
+    None
+}
+
+fn css_contrast_ratio(c1: &str, c2: &str) -> Option<f64> {
+    let (r1, g1, b1) = parse_css_srgb(c1)?;
+    let (r2, g2, b2) = parse_css_srgb(c2)?;
+    let lum = |(r, g, b): (f64, f64, f64)| -> f64 {
+        let lin = |c: f64| if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    };
+    let l1 = lum((r1, g1, b1));
+    let l2 = lum((r2, g2, b2));
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    Some((hi + 0.05) / (lo + 0.05))
+}
+
+fn catalog_ui_primitives(category: &str, query: Option<&str>, root: &Path) -> Value {
     let shared_dir = root.join("frontend/shared");
     if !shared_dir.exists() {
         return json!({
@@ -879,13 +1508,13 @@ fn catalog_ui_primitives(category: &str, root: &Path) -> Value {
             "primitives": []
         });
     }
-    let defs = [
+    let defs: Vec<(&str, &str, &str, &str, Vec<&str>, Vec<&str>)> = vec![
         ("CustomTable", "table", "frontend/shared/components/custom-table.tsx", "@shared/components/custom-table",
          vec!["columns", "data", "loading", "fetching", "rowActions", "toolbarProps", "enableFooter", "totalCount", "onPaginationChange"],
          vec!["Dùng `loading={query.isLoading} fetching={query.isFetching}` để không xóa trắng dữ liệu bảng thành skeleton khi refetch (`custom-table.tsx:1697,1703`).", "Đặt prop `footer` trên ColumnDef kèm `enableFooter={true}` cho bảng tổng hợp."]),
         ("ResizableWrapTable", "table", "frontend/shared/components/resizable-wrap-table.tsx", "@shared/components/resizable-wrap-table",
          vec!["columns", "data", "rowActions", "editRowActions", "toolbarProps", "enableFooter"],
-         vec!["KNOWN DEFECT (`resizable-wrap-table.tsx:1547-1558`): prop `footer=` hiện render `<TableFooter>` (`<tfoot>`) NGOÀI `</Table>`. Tránh thêm mới `footer=` ở màn mới; ưu tiên `CustomTable` `enableFooter` hoặc thanh tóm tắt riêng ngoài bảng.", "Mỗi nút `ActionItem` dùng `element` tùy biến bắt buộc khai báo `width` hữu hạn dương (`action-stack.tsx:73-78`)."]),
+         vec!["KNOWN DEFECT (`resizable-wrap-table.tsx:1602`): prop `footer=` hiện render `<TableFooter>` (`<tfoot>`) NGOÀI `</Table>`. Tránh thêm mới `footer=` ở màn mới; ưu tiên `CustomTable` `enableFooter` hoặc thanh tóm tắt riêng ngoài bảng.", "Mỗi nút `ActionItem` dùng `element` tùy biến bắt buộc khai báo `width` hữu hạn dương (`action-stack.tsx:73-78`)."]),
         ("ActionStack & RowActions", "actions", "frontend/shared/components/custom/action-stack.tsx", "@shared/components/custom/action-stack",
          vec!["actions", "mode='row'", "maxVisible", "columnWidth"],
          vec!["Công thức rộng cột thao tác: `16 + sum(action.width ?? 32) + (overflow ? 32 : 0) + max(0, count - 1) * 4`, tối thiểu 72px; tự co slot còn 2 (<768px) và 1 (<480px) (`table-row-actions.tsx:9-21`).", "KNOWN LEGACY CAVEAT (`action-stack.tsx:244-259`): nút icon mặc định còn class Tailwind thô (`text-blue-600`, `text-amber-600`) — không sao chép mẫu màu thô này ở code mới."]),
@@ -901,24 +1530,52 @@ fn catalog_ui_primitives(category: &str, root: &Path) -> Value {
         ("ReportLayout & ReportPanel", "layout", "frontend/shared/components/report-layout.tsx", "@shared/components/report-layout",
          vec!["activeTab", "onTabChange", "toolbarProps", "contentLoading", "ReportPanel", "ReportSummaryTable", "ReportDetailTable"],
          vec!["`ReportPanel` có `min-h-[280px]`; `ReportSummaryTable` tắt phân trang/sắp xếp là chủ đích.", "KNOWN LEGACY CAVEAT (`report-layout.tsx:225-237`): `ReportMetricCard` hiện có bảng tone màu Tailwind cứng (`emerald`/`blue`/`amber`)."]),
+        ("FormTitle, FormFooterAction & FormTabsSection", "form", "frontend/shared/ui/form-title.tsx", "@shared/ui/form-title",
+         vec!["FormTitle", "FormFooterAction", "FormTabsSection", "CollapsibleInfoGrid"],
+         vec!["`FormTitle` tại `@shared/ui/form-title`; `FormFooterAction` tại `@shared/components/custom/form-footer-action`; `FormTabsSection` tại `@shared/components/form-tabs-section`; `CollapsibleInfoGrid` tại `@shared/components/custom/collapsible-info-grid`."]),
+        ("Dialog, DialogBody, Sheet & ActionConfirmDialog", "dialog", "frontend/shared/ui/dialog.tsx", "@shared/ui/dialog",
+         vec!["Dialog", "DialogContent (showCloseButton)", "DialogHeader", "DialogFooter", "DialogBody", "Sheet", "ActionConfirmDialog", "DeleteConfirm", "PopConfirm"],
+         vec!["`DialogContent` mặc định `showCloseButton = true`; `SheetContent` LUÔN render nút đóng (KHÔNG nhận prop `showCloseButton`). Không tự vẽ nút X thứ hai trong header.", "Dùng `DialogBody` export ngay trong `@shared/ui/dialog` (`@shared/ui`) cho vùng cuộn sạch bên trong Dialog."]),
         ("CustomSelect", "form", "frontend/shared/components/custom/custom-select.tsx", "@shared/components/custom/custom-select",
          vec!["options", "value", "onChangeValue", "clearable", "placeholder", "loading"],
          vec!["Dùng **`onChangeValue`** (KHÔNG phải `onValueChange` như Radix/LazyCombobox), `clearable=true` mặc định và dùng `ALL_SENTINEL='__ALL__'` (`custom-select.tsx:18,32,44`)."]),
         ("LazyCombobox", "form", "frontend/shared/components/lazy-combobox.tsx", "@shared/components/lazy-combobox",
          vec!["entityCode | optionsQuery", "value", "onValueChange", "onSelectOption", "selectedOption", "valueField", "extraFilters"],
          vec!["File đặt tại `frontend/shared/components/lazy-combobox.tsx` (KHÔNG nằm trong `custom/`).", "Khi edit bản ghi có sẵn giá trị, bắt buộc truyền `selectedOption` (`{ value, label, code }`) để hiển thị nhãn ngay và không gọi dư API."]),
+        ("SwitchButton & FilterControls", "filter", "frontend/shared/ui/switch-button.tsx", "@shared/ui/switch-button",
+         vec!["options", "value", "onChange", "FilterPopover", "FilterSelect"],
+         vec!["Ưu tiên `SwitchButton` (`@shared/ui/switch-button`) hoặc `Tabs` cho <= 5 phương án ngắn thay vì dropdown; không dùng deprecated `@shared/components/filter-field`."]),
+        ("InfoTooltip & Tooltip", "display", "frontend/shared/components/info-tooltip.tsx", "@shared/components/info-tooltip",
+         vec!["content", "side", "Tooltip", "TooltipTrigger", "Badge"],
+         vec!["Dùng `InfoTooltip` (`@shared/components/info-tooltip`) hoặc `Tooltip` cho giải thích nghiệp vụ ngắn thay chèn đoạn văn dài vào form/cột bảng."]),
         ("QueryStateGate", "state", "frontend/shared/components/query-state-gate.tsx", "@shared/components/query-state-gate",
          vec!["query", "selected", "children", "emptyMessage"],
          vec!["Đặt tại `frontend/shared/components/query-state-gate.tsx`; kiểm `selected`/dữ liệu trước `isLoading` để không treo skeleton khi đã có cache."]),
-        ("Button, NumericInput, Dialog, Sheet, DeleteConfirm", "form", "frontend/shared/ui/button.tsx", "@shared/ui/button",
-         vec!["Button (đã có whitespace-nowrap)", "NumericInput", "Dialog", "Sheet", "PopConfirm", "DeleteConfirm"],
-         vec!["`Button` chuẩn đã bao gồm `whitespace-nowrap` (`ui/button.tsx:9`), không cần tự lặp ở callsite.", "Luôn dùng `NumericInput` thay `<input type='number'>`, dùng `CustomSelect`/`LazyCombobox` thay `<select>`."]),
+        ("Button, NumericInput, Checkbox, Switch, RadioGroup, DatePicker", "ui", "frontend/shared/ui/button.tsx", "@shared/ui/button",
+         vec!["Button (whitespace-nowrap)", "NumericInput", "Input", "Textarea", "Checkbox", "Switch", "RadioGroup", "DatePicker"],
+         vec!["`Button` chuẩn đã bao gồm `whitespace-nowrap` (`ui/button.tsx:9`), không cần tự lặp ở callsite.", "Luôn dùng `NumericInput` thay `<input type='number'>`, `RadioGroup` (`@shared/ui/radio-group`) thay `@shared/ui/radio` cũ, `CustomSelect`/`LazyCombobox` thay `<select>`."]),
     ];
 
+    let cat_norm = category.trim().to_ascii_lowercase();
+    let q_norm = query.map(|q| q.trim().to_ascii_lowercase()).filter(|q| !q.is_empty());
     let mut primitives = Vec::new();
+    let mut covered_paths: HashSet<String> = HashSet::new();
+
     for (name, cat, rel_path, imp_path, key_props, pitfalls) in defs {
-        if category != "all" && cat != category {
+        covered_paths.insert(rel_path.to_string());
+        let cat_match = cat_norm == "all"
+            || cat == cat_norm
+            || (cat_norm == "dialog" && rel_path.contains("dialog"))
+            || (cat_norm == "feedback" && (cat == "dialog" || cat == "state" || cat == "display"))
+            || (cat_norm == "ui" && (rel_path.starts_with("frontend/shared/ui/") || cat == "dialog" || cat == "form"));
+        if !cat_match {
             continue;
+        }
+        if let Some(q) = &q_norm {
+            let hay = format!("{name} {cat} {rel_path} {imp_path} {}", key_props.join(" ")).to_ascii_lowercase();
+            if !hay.contains(q) {
+                continue;
+            }
         }
         primitives.push(json!({
             "name": name,
@@ -927,10 +1584,88 @@ fn catalog_ui_primitives(category: &str, root: &Path) -> Value {
             "importPath": imp_path,
             "keyProps": key_props,
             "pitfalls": pitfalls,
+            "deprecated": false,
             "existsOnDisk": root.join(rel_path).exists()
         }));
     }
-    json!({ "status": "confirmed", "rootSharedExists": true, "primitives": primitives })
+
+    let scan_roots = [
+        ("ui", shared_dir.join("ui")),
+        ("ui", shared_dir.join("components")),
+        ("ui", shared_dir.join("components/custom")),
+        ("ui", shared_dir.join("components/common")),
+        ("layout", shared_dir.join("components/layout")),
+    ];
+    for (default_cat, dir) in scan_roots {
+        if !dir.is_dir() {
+            continue;
+        }
+        if let Ok(entries) = fs::read_dir(&dir) {
+            let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+            files.sort();
+            for p in files {
+                let ext_ok = p.extension().and_then(|e| e.to_str()) == Some("tsx");
+                if !ext_ok {
+                    continue;
+                }
+                let rel = to_posix_rel(root, &p);
+                if covered_paths.contains(&rel) {
+                    continue;
+                }
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                if stem.ends_with(".test") || stem.ends_with(".spec") || stem == "index" {
+                    continue;
+                }
+                let inferred_cat = if rel.contains("dialog") || rel.contains("sheet") || rel.contains("confirm") || rel.contains("modal") {
+                    "dialog"
+                } else if rel.contains("table") {
+                    "table"
+                } else if rel.contains("filter") {
+                    "filter"
+                } else if rel.contains("form") || rel.contains("select") || rel.contains("input") || rel.contains("date") || rel.contains("picker") {
+                    "form"
+                } else if rel.contains("layout") || rel.contains("sidebar") || rel.contains("section") || rel.contains("grid") {
+                    "layout"
+                } else if rel.contains("tooltip") || rel.contains("badge") || rel.contains("toast") || rel.contains("sonner") || rel.contains("alert") {
+                    "feedback"
+                } else {
+                    default_cat
+                };
+                if cat_norm != "all" && inferred_cat != cat_norm && !(cat_norm == "ui" && rel.starts_with("frontend/shared/ui/")) {
+                    continue;
+                }
+                let imp_path = rel.replace("frontend/shared/", "@shared/").trim_end_matches(".tsx").to_string();
+                let deprecated = matches!(stem, "async-combobox" | "radio" | "filter-field" | "action-confirm");
+                if let Some(q) = &q_norm {
+                    if !format!("{stem} {inferred_cat} {imp_path}").to_ascii_lowercase().contains(q) {
+                        continue;
+                    }
+                }
+                covered_paths.insert(rel.clone());
+                let mut pitfalls: Vec<String> = Vec::new();
+                if deprecated {
+                    pitfalls.push(format!("DEPRECATED: Tránh dùng mới `{imp_path}`; ưu tiên component chuẩn thay thế trong `@shared`."));
+                }
+                primitives.push(json!({
+                    "name": stem,
+                    "category": inferred_cat,
+                    "path": rel,
+                    "importPath": imp_path,
+                    "keyProps": [],
+                    "pitfalls": pitfalls,
+                    "deprecated": deprecated,
+                    "existsOnDisk": true
+                }));
+            }
+        }
+    }
+
+    json!({
+        "status": "confirmed",
+        "rootSharedExists": true,
+        "count": primitives.len(),
+        "primitives": primitives
+    })
 }
 
 fn calculate_viewport_budget(input: &Value, root: &Path) -> Value {
@@ -1142,26 +1877,124 @@ fn validate_ux_blueprint(bp_opt: Option<&Value>, root: &Path) -> Value {
         });
     };
 
-    let mut errors = Vec::new();
+    let strict_v2 = bp.get("strict").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut errors: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut push_diag = |is_hard_error: bool, msg: String| {
+        if is_hard_error || strict_v2 {
+            errors.push(msg);
+        } else {
+            warnings.push(msg);
+        }
+    };
+
     for field in ["user_goal", "screen_archetype", "app", "layout", "primary_actions"] {
         let missing = match bp.get(field) {
             None | Some(Value::Null) => true,
-            Some(Value::String(s)) => s.is_empty(),
+            Some(Value::String(s)) => s.trim().is_empty(),
             Some(Value::Array(a)) => a.is_empty(),
             Some(Value::Bool(b)) => !*b,
             _ => false,
         };
         if missing {
-            errors.push(format!("Thiếu trường bắt buộc '{field}'."));
+            push_diag(true, format!("Thiếu trường bắt buộc '{field}'."));
         }
     }
+
+    if let Some(actions) = bp.get("primary_actions").and_then(|v| v.as_array()) {
+        if actions.len() > 2 {
+            push_diag(
+                true,
+                format!(
+                    "Quá {} hành động chính cùng cấp trên thanh đầu ({}); chỉ giữ tối đa 1-2 CTA chính, phần còn lại gom vào menu `...`.",
+                    actions.len(),
+                    2
+                ),
+            );
+        }
+    }
+
     let states = bp.get("states");
-    let missing_states: Vec<&str> = ["loading", "empty", "error"]
-        .into_iter()
-        .filter(|s| states.and_then(|st| st.get(*s)).and_then(|v| v.as_str()).map(|x| x.is_empty()).unwrap_or(true))
-        .collect();
+    let mut missing_states = Vec::new();
+    let mut weak_states = Vec::new();
+    for s in ["loading", "empty", "error"] {
+        let val = states.and_then(|st| st.get(s)).and_then(|v| v.as_str()).map(|x| x.trim()).unwrap_or("");
+        if val.is_empty() {
+            missing_states.push(s);
+        } else if val.len() < 8 && matches!(val.to_ascii_lowercase().as_str(), "ok" | "done" | "yes" | "tbd" | "todo" | "none") {
+            weak_states.push(s);
+        }
+    }
     if !missing_states.is_empty() {
-        errors.push(format!("Thiếu mô tả xử lý trạng thái: {}.", missing_states.join(", ")));
+        push_diag(true, format!("Thiếu mô tả xử lý trạng thái: {}.", missing_states.join(", ")));
+    }
+    if !weak_states.is_empty() {
+        push_diag(
+            false,
+            format!(
+                "Mô tả trạng thái ({}) quá chung chung; cần nêu rõ cơ chế (`QueryStateGate`, câu empty CTA tiếng Việt, toast/inline retry).",
+                weak_states.join(", ")
+            ),
+        );
+    }
+
+    let layout_str = bp.get("layout").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+    let surface_str = bp.get("surface").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+    let field_count = bp.get("field_count").and_then(|v| v.as_u64());
+    let has_child_table = bp.get("has_child_table").and_then(|v| v.as_bool()).unwrap_or(false);
+    let max_lines_est = bp.get("estimated_max_file_lines").and_then(|v| v.as_u64());
+
+    if surface_str == "dialog" && (has_child_table || field_count.unwrap_or(0) > 12) {
+        push_diag(
+            true,
+            "Dialog bị quá tải (>12 trường hoặc chứa child table); hãy chuyển sang Sheet rộng hơn hoặc Route Detail Page."
+                .to_string(),
+        );
+    }
+    if !surface_str.is_empty() && !matches!(surface_str.as_str(), "page" | "dialog" | "sheet" | "drawer" | "panel" | "inline") {
+        push_diag(true, format!("'surface' không hợp lệ: '{surface_str}' (chấp nhận page|dialog|sheet|panel|inline)."));
+    }
+    if let Some(lines) = max_lines_est {
+        if lines > 500 && bp.get("component_split").and_then(|v| v.as_array()).map(|a| a.is_empty()).unwrap_or(true) {
+            push_diag(
+                true,
+                format!("File ước lượng {lines} dòng (>500) nhưng chưa khai báo `component_split` để tách dialog/sub-section/columns."),
+            );
+        }
+    }
+
+    if let Some(controls) = bp.get("controls").and_then(|v| v.as_array()) {
+        for c in controls {
+            let kind = c.get("control").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+            let card = c.get("cardinality").and_then(|v| v.as_u64()).unwrap_or(0);
+            if matches!(kind.as_str(), "select" | "customselect" | "dropdown" | "combobox") && card > 0 && card <= 3 && c.get("switch_button_reason").is_none() {
+                push_diag(
+                    false,
+                    format!("Control với {card} lựa chọn (<=3) dùng '{kind}' thay vì SwitchButton/RadioGroup; cân nhắc dùng SwitchButton hoặc ghi rõ `switch_button_reason`."),
+                );
+            }
+            if matches!(kind.as_str(), "select" | "customselect") && card > 30 {
+                push_diag(
+                    true,
+                    format!("Control với {card} mục (>30) bắt buộc dùng `LazyCombobox` thay `CustomSelect` để tránh tải hết danh mục."),
+                );
+            }
+            if kind.contains("async-combobox") || kind.contains("filter-field") || kind == "ui/radio" {
+                push_diag(true, format!("Control '{kind}' đã deprecated trong @shared; đổi sang `LazyCombobox`/`TableToolbar`/`RadioGroup`."));
+            }
+        }
+    }
+
+    if let Some(comps) = bp.get("components_used").and_then(|v| v.as_array()) {
+        for c in comps {
+            if let Some(name) = c.as_str() {
+                if matches!(name, "async-combobox" | "AsyncCombobox" | "FilterField" | "ActionConfirm") {
+                    push_diag(true, format!("Component '{name}' đã deprecated; thay bằng `@shared` chuẩn."));
+                }
+            }
+        }
+    } else if layout_str.contains("list") || layout_str.contains("detail") {
+        warnings.push("Nên khai báo `components_used` và `surface` từ catalog_ui_primitives để khóa reuse component @shared.".to_string());
     }
 
     let app_name = bp.get("app").and_then(|v| v.as_str());
@@ -1199,13 +2032,16 @@ fn validate_ux_blueprint(bp_opt: Option<&Value>, root: &Path) -> Value {
         .and_then(|a| a.get("anomalies"))
         .cloned()
         .unwrap_or_else(|| json!([]));
+    let is_v2 = bp.get("surface").is_some() || bp.get("components_used").is_some() || bp.get("controls").is_some();
 
     json!({
         "status": status,
         "pre_code_blueprint": true,
+        "blueprint_tier": if is_v2 { "v2-architectural" } else { "v1-minimal" },
         "note": "Đây là cổng thiết kế tĩnh trước khi code, KHÔNG phải UI_GATE: PASS trên DOM/trình duyệt.",
         "schema_valid": errors.is_empty(),
         "errors": errors,
+        "warnings": warnings,
         "palette_anomalies": anomalies,
         "budget": budget
     })
@@ -1220,10 +2056,22 @@ pub fn run_ui(args: &[String]) -> i32 {
     if sub == "audit" {
         return run(&args[1..]);
     }
+    if args.iter().skip(1).any(|a| a == "--help" || a == "-h") {
+        let help = match sub {
+            "palette" => "Usage: cogain-fast ui palette [--app <app>|<app>] [--root <dir>]",
+            "primitives" => "Usage: cogain-fast ui primitives [--category <all|table|layout|form|dialog|filter|display|state|actions|ui|feedback>] [--query <text>] [--root <dir>]",
+            "budget" => "Usage: cogain-fast ui budget [--layout <list|detail|report>] [--width <px>] [--height <px>] [--zoom <pct>] [--json <payload>|--file <path>]",
+            "blueprint" => "Usage: cogain-fast ui blueprint [--json <payload>|--file <path>] [--root <dir>]",
+            _ => "Usage: cogain-fast ui <palette|primitives|budget|audit|blueprint> [flags|paths...]",
+        };
+        println!("{help}");
+        return EXIT_OK;
+    }
 
     let mut root_arg: Option<String> = None;
     let mut app_arg: Option<String> = None;
     let mut cat_arg: Option<String> = None;
+    let mut query_arg: Option<String> = None;
     let mut json_str: Option<String> = None;
     let mut file_arg: Option<String> = None;
     let mut layout_arg: Option<String> = None;
@@ -1240,6 +2088,7 @@ pub fn run_ui(args: &[String]) -> i32 {
             "--root" if i + 1 < args.len() => { i += 1; root_arg = Some(args[i].clone()); }
             "--app" if i + 1 < args.len() => { i += 1; app_arg = Some(args[i].clone()); }
             "--category" if i + 1 < args.len() => { i += 1; cat_arg = Some(args[i].clone()); }
+            "--query" if i + 1 < args.len() => { i += 1; query_arg = Some(args[i].clone()); }
             "--json" if i + 1 < args.len() && !args[i + 1].starts_with("--") => { i += 1; json_str = Some(args[i].clone()); }
             "--file" if i + 1 < args.len() => { i += 1; file_arg = Some(args[i].clone()); }
             "--layout" if i + 1 < args.len() => { i += 1; layout_arg = Some(args[i].clone()); }
@@ -1249,6 +2098,13 @@ pub fn run_ui(args: &[String]) -> i32 {
             "--parent-expanded" => parent_exp = true,
             "--child-closed" => child_closed = true,
             "--no-timeline" => no_timeline = true,
+            s if !s.starts_with("--") => {
+                if sub == "palette" && app_arg.is_none() {
+                    app_arg = Some(s.to_string());
+                } else if sub == "primitives" && cat_arg.is_none() {
+                    cat_arg = Some(s.to_string());
+                }
+            }
             _ => {}
         }
         i += 1;
@@ -1264,7 +2120,7 @@ pub fn run_ui(args: &[String]) -> i32 {
 
     let out = match sub {
         "palette" => inspect_app_palette(app_arg.as_deref(), &root),
-        "primitives" => catalog_ui_primitives(cat_arg.as_deref().unwrap_or("all"), &root),
+        "primitives" => catalog_ui_primitives(cat_arg.as_deref().unwrap_or("all"), query_arg.as_deref(), &root),
         "budget" => {
             let payload: Value = if let Some(js) = json_str {
                 match serde_json::from_str(&js) {
@@ -1320,7 +2176,11 @@ pub fn inspect_app_palette_pub(app_filter: Option<&str>, root: &Path) -> Value {
 }
 
 pub fn catalog_ui_primitives_pub(category: &str, root: &Path) -> Value {
-    catalog_ui_primitives(category, root)
+    catalog_ui_primitives(category, None, root)
+}
+
+pub fn catalog_ui_primitives_with_query_pub(category: &str, query: Option<&str>, root: &Path) -> Value {
+    catalog_ui_primitives(category, query, root)
 }
 
 pub fn calculate_viewport_budget_pub(input: &Value, root: &Path) -> Value {
@@ -1477,8 +2337,8 @@ pub fn format_findings_compact(audit_result: &Value, limit: usize) -> String {
         lines.push(format!("- [{conf}:{sev}] {file}:{line} ({rule}): {msg}"));
     }
     let mut out = lines.join("\n");
-    if out.chars().count() > 580 {
-        out = format!("{}...", out.chars().take(577).collect::<String>());
+    if out.chars().count() > 900 {
+        out = format!("{}...", out.chars().take(897).collect::<String>());
     }
     out
 }

@@ -9,7 +9,7 @@ interruptMode: never
 
 # BUSINESS.MD - Quy Tắc Nghiệp Vụ Cogain
 
-> `AI_RULES.md` là source of truth. Khi tài liệu lệch code đang chạy, ưu tiên hành vi thực tế trong source + `AI_RULES.md` và nêu rõ conflict.
+> `AI_RULES.md` là source of truth. Phân biệt `Runtime Fact` (hợp đồng đang chạy trong source để không phá caller) với `Pattern Authority` (mẫu thiết kế mới chỉ lấy từ `.agent/contracts/archetype-exemplars.json`, không sao chép mù code cũ). Khi tài liệu lệch code đang chạy, nêu rõ conflict.
 
 1. **Nguồn chân lý & Kiến trúc**: Backend chốt validation/nghiệp vụ cuối (UI validation chỉ phục vụ UX); DB enforce PK/UK/FK/CHECK/NOT NULL; kiểm tra impact chéo BE/FE/DB trước khi kết luận xong. Controller giữ mỏng (orchestration ở service); trả `Result<T>`/`Result`/`PagedResult<T>` (cấm lệch wrapper khi không có lý do tương thích); permission `Resource.Action`; `X-Employee-Id` fail-closed.
 2. **Giao dịch & Liên dịch vụ**: Thao tác phải thành công cùng nhau đặt trong cùng transactional boundary; không công bố thành công trước commit. Liên service đồng bộ dùng gRPC, bất đồng bộ dùng `MassTransit (Kafka) / IEventBus`; không share DB, không dùng distributed transaction (chọn idempotency/outbox/inbox/compensation).

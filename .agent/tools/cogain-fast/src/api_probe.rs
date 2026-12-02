@@ -158,10 +158,10 @@ fn validate_url(raw_url: &str) -> Result<ParsedUrl, (String, i32)> {
         (authority.to_ascii_lowercase(), 80)
     };
 
-    if !matches!(hostname.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
+    if !matches!(hostname.as_str(), "localhost" | "127.0.0.1" | "127.0.0.2" | "[::1]") {
         return Err((
             format!(
-                "Policy Denied: host '{hostname}' không nằm trong danh sách loopback được phép (localhost, 127.0.0.1, [::1])."
+                "Policy Denied: host '{hostname}' không nằm trong danh sách loopback được phép (localhost, 127.0.0.1, 127.0.0.2, [::1])."
             ),
             EXIT_POLICY_DENY,
         ));

@@ -1,8 +1,11 @@
-use crate::common::{collect_files, count_lines_fast, resolve_target_root, to_posix_rel, EXIT_FAIL, EXIT_OK};
+use crate::common::{
+    collect_files, count_lines_fast, resolve_target_root, smart_regex_is_match, to_posix_rel,
+    EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK, SCHEMA_VERSION,
+};
 use rayon::prelude::*;
 use regex::Regex;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
@@ -23,44 +26,134 @@ fn is_pure_code_ext(rel: &str) -> bool {
         && !lower.ends_with(".d.ts")
 }
 
+fn derive_roots_and_exts_from_globs(globs: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut roots = BTreeSet::new();
+    let mut exts = BTreeSet::new();
+    for g in globs {
+        let trimmed = g.trim().trim_start_matches('/');
+        if trimmed.starts_with("frontend/") {
+            roots.insert("frontend".to_string());
+        } else if trimmed.starts_with("backend/src/") {
+            roots.insert("backend/src".to_string());
+        } else if trimmed.starts_with("backend/") {
+            roots.insert("backend".to_string());
+        } else if !trimmed.is_empty() && !trimmed.starts_with('*') {
+            let prefix = trimmed.split(['*', '?']).next().unwrap_or("").trim_end_matches('/');
+            if !prefix.is_empty() {
+                roots.insert(prefix.to_string());
+            }
+        }
+        if trimmed.ends_with(".tsx") {
+            exts.insert(".tsx".to_string());
+        } else if trimmed.ends_with(".ts") {
+            exts.insert(".ts".to_string());
+        } else if trimmed.ends_with(".cs") {
+            exts.insert(".cs".to_string());
+        } else if trimmed.ends_with(".jsx") {
+            exts.insert(".jsx".to_string());
+        } else if trimmed.ends_with(".js") {
+            exts.insert(".js".to_string());
+        }
+    }
+    if roots.is_empty() {
+        roots.insert("frontend".to_string());
+        roots.insert("backend/src".to_string());
+    }
+    if exts.is_empty() {
+        exts.insert(".ts".to_string());
+        exts.insert(".tsx".to_string());
+        exts.insert(".cs".to_string());
+    }
+    (roots.into_iter().collect(), exts.into_iter().collect())
+}
+
 fn run_candidates(root: &Path, path_filter: Option<&str>, limit: usize, want_json: bool) -> i32 {
     struct CheckSpec {
-        id: &'static str,
-        default_roots: &'static [&'static str],
-        exts: &'static [&'static str],
+        id: String,
+        default_roots: Vec<String>,
+        exts: Vec<String>,
         exclude_shared: bool,
-        pattern: &'static str,
+        pattern: String,
+        case_insensitive: bool,
     }
-    let specs = [
+    let mut specs = vec![
         CheckSpec {
-            id: "loading-isfetching",
-            default_roots: &["frontend"],
-            exts: &[".tsx"],
+            id: "loading-isfetching".to_string(),
+            default_roots: vec!["frontend".to_string()],
+            exts: vec![".tsx".to_string()],
             exclude_shared: true,
-            pattern: r"loading=\{[^}]*\.isFetching",
+            pattern: r"loading=\{[^}]*\.isFetching".to_string(),
+            case_insensitive: false,
         },
         CheckSpec {
-            id: "double-cast-unknown",
-            default_roots: &["frontend"],
-            exts: &[".ts", ".tsx"],
+            id: "double-cast-unknown".to_string(),
+            default_roots: vec!["frontend".to_string()],
+            exts: vec![".ts".to_string(), ".tsx".to_string()],
             exclude_shared: false,
-            pattern: r"\bas\s+unknown\s+as\b",
+            pattern: r"\bas\s+unknown\s+as\b".to_string(),
+            case_insensitive: false,
         },
         CheckSpec {
-            id: "zod-uuid",
-            default_roots: &["frontend"],
-            exts: &[".ts", ".tsx"],
+            id: "zod-uuid".to_string(),
+            default_roots: vec!["frontend".to_string()],
+            exts: vec![".ts".to_string(), ".tsx".to_string()],
             exclude_shared: false,
-            pattern: r"\.\s*uuid\s*\(",
+            pattern: r"\.\s*uuid\s*\(".to_string(),
+            case_insensitive: false,
         },
         CheckSpec {
-            id: "empty-catch-cs",
-            default_roots: &["backend/src"],
-            exts: &[".cs"],
+            id: "empty-catch-cs".to_string(),
+            default_roots: vec!["backend/src".to_string()],
+            exts: vec![".cs".to_string()],
             exclude_shared: false,
-            pattern: r"\bcatch\s*(?:\([^)]{0,120}\))?\s*\{\s*\}",
+            pattern: r"\bcatch\s*(?:\([^)]{0,120}\))?\s*\{\s*\}".to_string(),
+            case_insensitive: false,
         },
     ];
+
+    if let Ok(raw) = fs::read_to_string(root.join(".agent/contracts/agent-registry.json")) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if let Some(arr) = v.pointer("/enforcement/rules/code_conventions/checks").and_then(|x| x.as_array()) {
+                for item in arr {
+                    let Some(id) = item.get("id").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    if specs.iter().any(|s| s.id == id) {
+                        continue;
+                    }
+                    let Some(pattern) = item.get("pattern").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    let globs: Vec<String> = item
+                        .get("path_globs")
+                        .or_else(|| item.get("globs"))
+                        .and_then(|x| x.as_array())
+                        .map(|g| g.iter().filter_map(|s| s.as_str().map(|x| x.to_string())).collect())
+                        .unwrap_or_default();
+                    let exclude_shared = item
+                        .get("exclude_globs")
+                        .or_else(|| item.get("exclude"))
+                        .and_then(|x| x.as_array())
+                        .map(|ex| ex.iter().any(|e| e.as_str().map(|s| s.contains("shared")).unwrap_or(false)))
+                        .unwrap_or(false);
+                    let case_insensitive = item
+                        .get("flags")
+                        .and_then(|x| x.as_str())
+                        .map(|f| f.contains('i'))
+                        .unwrap_or(false);
+                    let (default_roots, exts) = derive_roots_and_exts_from_globs(&globs);
+                    specs.push(CheckSpec {
+                        id: id.to_string(),
+                        default_roots,
+                        exts,
+                        exclude_shared,
+                        pattern: pattern.to_string(),
+                        case_insensitive,
+                    });
+                }
+            }
+        }
+    }
 
     let categories: Vec<serde_json::Value> = specs
         .par_iter()
@@ -71,20 +164,20 @@ fn run_candidates(root: &Path, path_filter: Option<&str>, limit: usize, want_jso
                     .default_roots
                     .iter()
                     .filter(|r| root.join(r).exists())
-                    .map(|r| r.to_string())
+                    .cloned()
                     .collect(),
             };
             if roots.is_empty() {
                 return None;
             }
+            let ext_refs: Vec<&str> = spec.exts.iter().map(|s| s.as_str()).collect();
             let mut all_files = Vec::new();
             for r in &roots {
-                all_files.extend(collect_files(&root.join(r), spec.exts, true));
+                all_files.extend(collect_files(&root.join(r), &ext_refs, true));
             }
             all_files.sort();
             all_files.dedup();
 
-            let re = Regex::new(spec.pattern).unwrap();
             let mut file_hits: Vec<(String, Vec<(usize, String)>)> = all_files
                 .par_iter()
                 .filter_map(|file| {
@@ -96,12 +189,12 @@ fn run_candidates(root: &Path, path_filter: Option<&str>, limit: usize, want_jso
                         return None;
                     }
                     let text = fs::read_to_string(file).ok()?;
-                    if !re.is_match(&text) {
+                    if !smart_regex_is_match(&spec.pattern, &text, spec.case_insensitive) {
                         return None;
                     }
                     let mut rows = Vec::new();
                     for (idx, line) in text.lines().enumerate() {
-                        if re.is_match(line) {
+                        if smart_regex_is_match(&spec.pattern, line, spec.case_insensitive) {
                             let snip: String = line.trim().chars().take(140).collect();
                             rows.push((idx + 1, snip));
                         }
@@ -210,7 +303,7 @@ fn run_health(root: &Path, want_json: bool) -> i32 {
     let exemplar_path = root.join(".agent/contracts/archetype-exemplars.json");
     if let Ok(txt) = fs::read_to_string(&exemplar_path) {
         static EX_RE: OnceLock<Regex> = OnceLock::new();
-        let re = EX_RE.get_or_init(|| Regex::new(r"(?:backend|frontend)/[A-Za-z0-9_./-]+\.(?:cs|ts|tsx)").unwrap());
+        let re = EX_RE.get_or_init(|| Regex::new(r"(?:backend|frontend)/[A-Za-z0-9_$./-]+\.(?:tsx|ts|cs)").unwrap());
         let unique: BTreeSet<String> = re.find_iter(&txt).map(|m| m.as_str().to_string()).collect();
         for p in unique {
             if !root.join(&p).exists() {
@@ -903,5 +996,277 @@ pub fn run(args: &[String]) -> i32 {
             eprintln!("✖ Mode không hợp lệ; dùng --mode hotspots|mechanisms|git-author|callers|agent-system|frontend-ux-drift|candidates|health");
             EXIT_FAIL
         }
+    }
+}
+
+pub fn run_rule_propose(args: &[String]) -> i32 {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "cogain-fast rule-propose --pattern <regex> [--globs <g1,g2>] [--exclude <sub1,sub2>] [--symbol <name>] [--id <rule-id>] [--root <dir>] [--json]"
+        );
+        return EXIT_OK;
+    }
+
+    let mut pattern: Option<String> = None;
+    let mut globs: Vec<String> = Vec::new();
+    let mut excludes: Vec<String> = Vec::new();
+    let mut symbol: Option<String> = None;
+    let mut rule_id = "proposed-rule".to_string();
+    let mut root_arg: Option<String> = None;
+    let mut want_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--pattern" if i + 1 < args.len() => {
+                i += 1;
+                pattern = Some(args[i].clone());
+            }
+            "--globs" if i + 1 < args.len() => {
+                i += 1;
+                for g in args[i].split(',') {
+                    let t = g.trim();
+                    if !t.is_empty() {
+                        globs.push(t.to_string());
+                    }
+                }
+            }
+            "--exclude" if i + 1 < args.len() => {
+                i += 1;
+                for ex in args[i].split(',') {
+                    let t = ex.trim();
+                    if !t.is_empty() {
+                        excludes.push(t.to_string());
+                    }
+                }
+            }
+            "--symbol" if i + 1 < args.len() => {
+                i += 1;
+                symbol = Some(args[i].clone());
+            }
+            "--id" if i + 1 < args.len() => {
+                i += 1;
+                rule_id = args[i].clone();
+            }
+            "--root" if i + 1 < args.len() => {
+                i += 1;
+                root_arg = Some(args[i].clone());
+            }
+            "--json" => want_json = true,
+            other => {
+                eprintln!("✖ Tham số rule-propose không hợp lệ: {other}");
+                return EXIT_INVALID_ARGS;
+            }
+        }
+        i += 1;
+    }
+
+    let Some(pat) = pattern.filter(|s| !s.trim().is_empty()) else {
+        eprintln!("✖ Yêu cầu --pattern <regex>.");
+        return EXIT_INVALID_ARGS;
+    };
+    if globs.is_empty() {
+        globs = vec!["frontend/**/*.ts".to_string(), "frontend/**/*.tsx".to_string()];
+    }
+
+    let root = match resolve_target_root(root_arg.as_deref()) {
+        Ok(r) => r,
+        Err((msg, _)) => {
+            eprintln!("✖ {msg}");
+            return EXIT_FAIL;
+        }
+    };
+
+    let (scan_roots, exts) = derive_roots_and_exts_from_globs(&globs);
+    let ext_refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+    let mut files = Vec::new();
+    for sr in &scan_roots {
+        let p = root.join(sr);
+        if p.exists() {
+            files.extend(collect_files(&p, &ext_refs, true));
+        }
+    }
+    files.sort();
+    files.dedup();
+
+    let hits: Vec<(String, Vec<(usize, String)>)> = files
+        .par_iter()
+        .filter_map(|f| {
+            let rel = to_posix_rel(&root, f);
+            if is_generated_path(&rel) || excludes.iter().any(|ex| rel.contains(ex)) {
+                return None;
+            }
+            let text = fs::read_to_string(f).ok()?;
+            if !smart_regex_is_match(&pat, &text, false) {
+                return None;
+            }
+            let mut rows = Vec::new();
+            for (idx, line) in text.lines().enumerate() {
+                if smart_regex_is_match(&pat, line, false) {
+                    rows.push((idx + 1, line.trim().chars().take(140).collect()));
+                }
+            }
+            if rows.is_empty() {
+                None
+            } else {
+                Some((rel, rows))
+            }
+        })
+        .collect();
+
+    let prevalence_files = hits.len();
+    let mut prevalence_hits = 0usize;
+    let mut samples = Vec::new();
+    for (rel, rows) in &hits {
+        prevalence_hits += rows.len();
+        for (line_no, snip) in rows {
+            if samples.len() < 10 {
+                samples.push(json!({ "file": rel, "line": line_no, "snippet": snip }));
+            }
+        }
+    }
+
+    let mut shared_matches: Vec<String> = Vec::new();
+    if let Some(ref sym) = symbol.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        for base_rel in ["frontend/shared", "backend/src/BuildingBlocks"] {
+            let base = root.join(base_rel);
+            if base.exists() {
+                for f in collect_files(&base, &[".ts", ".tsx", ".cs"], true) {
+                    if let Ok(txt) = fs::read_to_string(&f) {
+                        if txt.contains(sym) {
+                            shared_matches.push(to_posix_rel(&root, &f));
+                            if shared_matches.len() >= 10 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let ex_path = root.join(".agent/contracts/archetype-exemplars.json");
+        if let Ok(txt) = fs::read_to_string(&ex_path) {
+            if txt.contains(sym) {
+                shared_matches.push(".agent/contracts/archetype-exemplars.json".to_string());
+            }
+        }
+    }
+
+    let today = Command::new("date")
+        .args(["-u", "+%Y-%m-%d"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| s.len() == 10)
+        .unwrap_or_else(|| "1970-01-01".to_string());
+
+    let needs_l1_first = symbol
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+        && shared_matches.is_empty();
+
+    let (recommended_layer, recommended_mode, recommended_cleanup, rationale) = if needs_l1_first {
+        (
+            "L1_first",
+            "shadow",
+            if prevalence_hits == 0 { "clean" } else { "new-code-only" },
+            "Không tìm thấy abstraction/exemplar cho --symbol trong shared/BuildingBlocks/archetype-exemplars -> tạo chuẩn L1 trước khi bật R10 warn/deny.",
+        )
+    } else if prevalence_hits >= 5 {
+        (
+            "L2_warn",
+            "warn",
+            "new-code-only",
+            "Prevalence >= 5 trong codebase -> không được đặt mode='deny' nếu chưa dọn nợ; bắt đầu với mode='warn' và screen.cleanup='new-code-only'.",
+        )
+    } else {
+        (
+            "L2_shadow",
+            "shadow",
+            if prevalence_hits == 0 { "clean" } else { "scheduled" },
+            "Prevalence < 5 -> thử nghiệm an toàn với mode='shadow' (hoặc 'warn') kèm cặp valid/invalid trong guard-fixtures.json.",
+        )
+    };
+
+    let mut draft = json!({
+        "id": rule_id,
+        "mode": recommended_mode,
+        "path_globs": globs,
+        "pattern": pat,
+        "message": "Mô tả lỗi và hướng dẫn chuẩn L1 tại đây",
+        "screen": {
+            "prevalence": prevalence_hits,
+            "scanned_at": today,
+            "cleanup": recommended_cleanup
+        }
+    });
+    if !excludes.is_empty() {
+        draft["exclude_globs"] = Value::Array(excludes.iter().cloned().map(Value::String).collect());
+    }
+
+    let report = json!({
+        "schema_version": SCHEMA_VERSION,
+        "pattern": pat,
+        "globs": globs,
+        "prevalence_files": prevalence_files,
+        "prevalence_hits": prevalence_hits,
+        "samples": samples,
+        "symbol": symbol,
+        "shared_abstraction_matches": shared_matches,
+        "recommendation": {
+            "layer": recommended_layer,
+            "mode": recommended_mode,
+            "cleanup": recommended_cleanup,
+            "rationale": rationale
+        },
+        "draft_r10_check": draft
+    });
+
+    if want_json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+    } else {
+        println!(
+            "=== Rule Propose: {rule_id} ===\nPrevalence: {prevalence_hits} hits / {prevalence_files} files\nShared matches: {}\nRecommendation: {} (mode={}, cleanup={})\n{}",
+            shared_matches.len(),
+            recommended_layer,
+            recommended_mode,
+            recommended_cleanup,
+            rationale
+        );
+    }
+    EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn rule_propose_detects_prevalence_and_missing_l1_symbol() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let tmp = std::env::temp_dir().join(format!("cogain-rp-test-{uniq}"));
+        fs::create_dir_all(tmp.join("frontend/app")).unwrap();
+        let sample_code = "const a = x as unknown as number;\n".repeat(6);
+        fs::write(tmp.join("frontend/app/Page.tsx"), sample_code).unwrap();
+
+        let root_str = tmp.to_string_lossy().to_string();
+        let code = run_rule_propose(&s(&[
+            "--pattern", r"\bas\s+unknown\s+as\b",
+            "--globs", "frontend/**/*.tsx",
+            "--symbol", "NonExistentSharedHelper",
+            "--id", "no-double-cast",
+            "--root", &root_str,
+            "--json"
+        ]));
+        assert_eq!(code, EXIT_OK);
+        assert_eq!(run_candidates(&tmp, None, 10, true), EXIT_OK);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -8,12 +8,11 @@ metadata:
 # Cogain Code & Risk Reviewer
 
 ## Intent Boundaries
-- Owns Cogain review rubric (D1-D10) and canonical risk checklists for explicitly requested diff, design, decision, or health reviews.
-- Fixed-point diff review (`HEAD` vs ref): use `[skill:code-review]` keeping Standards and Spec axes separate.
-- Governed verification / review briefing: use `[skill:requesting-code-review]`. Read-only; never auto-run validation commands (`AI_RULES.md` §2).
-- UI findings must apply [UI Review Taxonomy](../code-review/references/ui-review-taxonomy.md).
+- Owns Cogain review rubric (D1-D11), fixed-point two-axis diff review (Standards vs Spec, see [Two-Axis Prompts](references/two-axis-prompts.md)), security/architecture risk review, UI-UX blocking audit (`D11` for `frontend/**`), and on-demand verification briefing.
+- Read-only; never auto-run validation commands (`AI_RULES.md` §2).
+- UI findings must apply [Checklist UI-UX](references/checklist/ui-ux.md) + [UI Review Taxonomy](references/ui-review-taxonomy.md) + `cogain-fast ui-audit --strict`.
 
-## Cogain Review Rubric (D1-D10)
+## Cogain Review Rubric (D1-D11)
 | # | Criterion | Severity |
 | --- | --- | --- |
 | D1 | Data integrity, transaction/retry safety, non-breaking migration | Blocker |
@@ -24,9 +23,15 @@ metadata:
 | D6 | Performance: avoid N+1 queries/requests, paginate large reads | Major |
 | D7 | Core business invariants preserved (money, permissions, stock, status) | Blocker |
 | D8 | Explicit errors (`Result.Failure` / Query error state), no swallowed exceptions | Major |
-| D9 | Security: `[HasPermission]`, `X-Employee-Id`, rate-limits, secret/PII safety | Blocker |
+| D9 | Security: `[HasPermission]`, `X-Employee-Id`, parameterized SQL (`FromSqlInterpolated`), `DOMPurify` for dynamic HTML, secret/PII masking in Serilog | Blocker |
 | D10 | Technical debt triage: fix irreversible flaws now; log local debt to `CONCERNS.md` | Minor |
+| D11 | UI-UX & Design System Fidelity (surface-fit, `@shared` primitives, semantic tokens, anti-slop, decomposition `<=500L`, `ui-audit` / Visual Gate on FE changes) | Blocker |
+
+## Risk-Surface Gates (Apply only to touched surfaces)
+- **External HTTP/gRPC/Redis**: enforce explicit timeout, bounded transient retry only (no retry on validation/duplicate), circuit-break/degrade cleanly, offload heavy batch jobs instead of blocking HTTP requests.
+- **DB & Consistency**: keep external HTTP/gRPC calls *outside* DB write transactions; verify idempotency and outbox/compensation for cross-service writes; unique soft-delete indexes require `.HasFilter("\"deleted_date\" IS NULL")`.
+- **Stateless & Scale**: no process-memory/static mutable workflow state (`AsyncLocal`/mutable Dicts on Scoped services); distributed lock/idempotency for multi-replica jobs.
 
 ## Focused Checklists (`references/checklist/`)
 1. [Correctness](./references/checklist/correctness.md) | 2. [Security](./references/checklist/security.md) | 3. [Performance](./references/checklist/performance.md) | 4. [Code Quality](./references/checklist/code-quality.md)
-5. [Testing](./references/checklist/testing.md) | 6. [Documentation](./references/checklist/documentation.md) | 7. [Logic & Hallucinations](./references/checklist/logic-hallucinations.md) | 8. [Prompt Engineering](./references/checklist/prompt-engineering-review.md)
+5. [Testing](./references/checklist/testing.md) | 6. [Documentation](./references/checklist/documentation.md) | 7. [Logic & Hallucinations](./references/checklist/logic-hallucinations.md) | 8. [Prompt Engineering](./references/checklist/prompt-engineering-review.md) | 9. [UI-UX](./references/checklist/ui-ux.md)

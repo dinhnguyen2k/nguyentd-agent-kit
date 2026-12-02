@@ -6,8 +6,9 @@ use crate::lifecycle::{
     check_subagent_stop_gate, evaluate_main_stop_gate, format_warm_lsp_errors,
     get_compaction_summary, inspect_plan_dir_remaining, mark_session_files_checked,
     normalize_tool_checks, query_warm_lsp_check, record_lsp_outcome, record_session_dispatch,
-    record_session_edit, record_session_slice_completed, reset_session_turn_counters,
-    run_post_edit_tsx_ux_check, update_session_todo_state,
+    record_session_edit, record_session_slice_completed, record_session_swarm_active,
+    record_session_ui_evidence, reset_session_turn_counters, run_post_edit_tsx_ux_check,
+    update_session_todo_state,
 };
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -45,6 +46,182 @@ fn find_repo_root_from(start: Option<&str>) -> Option<PathBuf> {
         }
     }
     resolve_target_root(None).ok()
+}
+
+fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
+    let n = name.trim().to_ascii_lowercase();
+    if !n.is_empty() {
+        if n == "verifier"
+            || n.starts_with("verifier-")
+            || n.starts_with("ver-")
+            || n.starts_with("verify-")
+        {
+            return Some("verifier");
+        }
+        if n == "test-author"
+            || n.starts_with("test-author-")
+            || n.starts_with("test-")
+            || n.starts_with("tests-")
+        {
+            return Some("test-author");
+        }
+        if n == "researcher"
+            || n.starts_with("research-")
+            || n.starts_with("res")
+                && n[3..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-')
+            || n.starts_with("gap")
+                && n[3..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-')
+        {
+            return Some("researcher");
+        }
+        if n == "reviewer" || n == "code-reviewer" || n.starts_with("review-") {
+            return Some("reviewer");
+        }
+        if n == "backend-specialist"
+            || n.starts_with("backend-")
+            || n.starts_with("be-")
+            || (n.starts_with("be")
+                && n[2..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
+        {
+            return Some("backend-specialist");
+        }
+        if n == "frontend-specialist"
+            || n.starts_with("frontend-")
+            || n.starts_with("fe-")
+            || (n.starts_with("fe")
+                && n[2..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
+        {
+            return Some("frontend-specialist");
+        }
+    }
+    let head: String = brief.chars().take(600).collect::<String>().to_ascii_lowercase();
+    for (needle, role) in [
+        ("backend-specialist", "backend-specialist"),
+        ("frontend-specialist", "frontend-specialist"),
+        ("test-author", "test-author"),
+        ("verifier", "verifier"),
+        ("researcher", "researcher"),
+        ("code-reviewer", "reviewer"),
+        ("reviewer", "reviewer"),
+    ] {
+        if head.contains(needle) {
+            return Some(role);
+        }
+    }
+    None
+}
+
+fn read_first_line_prefix(path: &Path, max_bytes: usize) -> Option<String> {
+    let mut f = fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; max_bytes];
+    let n = f.read(&mut buf).ok()?;
+    if n == 0 {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&buf[..n]);
+    Some(s.lines().next().unwrap_or("").to_string())
+}
+
+fn cache_agy_conv_role(root: &Path, conv_id: &str, role: &str, worker_name: Option<&str>) {
+    let mut state = load_agy_sessions(root);
+    let Some(convs) = state
+        .as_object_mut()
+        .and_then(|o| o.entry("conversations").or_insert_with(|| json!({})).as_object_mut())
+    else {
+        return;
+    };
+    let mut obj = json!({
+        "role": role,
+        "updatedAt": now_ms() as u64
+    });
+    if let Some(wn) = worker_name {
+        obj["workerName"] = json!(wn);
+    }
+    convs.insert(conv_id.to_string(), obj);
+    save_agy_sessions(root, &state);
+}
+
+fn resolve_agy_conversation_role(root: &Path, conv_id: &str) -> Option<String> {
+    if conv_id.is_empty() {
+        return None;
+    }
+    let state = load_agy_sessions(root);
+    if let Some(cached) = state
+        .pointer(&format!("/conversations/{conv_id}/role"))
+        .and_then(|v| v.as_str())
+    {
+        if cached == "main" {
+            return None;
+        }
+        if is_known_role(cached) {
+            return Some(cached.to_string());
+        }
+    }
+    let home = std::env::var("HOME").ok()?;
+    let transcript = PathBuf::from(home)
+        .join(".gemini/antigravity-cli/brain")
+        .join(conv_id)
+        .join(".system_generated/logs/transcript.jsonl");
+    let first_line = read_first_line_prefix(&transcript, 16 * 1024)?;
+    let Ok(v) = serde_json::from_str::<Value>(&first_line) else {
+        return None;
+    };
+    let step_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    if step_type == "USER_INPUT" {
+        cache_agy_conv_role(root, conv_id, "main", None);
+        return None;
+    }
+    if step_type == "SYSTEM_MESSAGE" {
+        let content = v.get("content").and_then(|x| x.as_str()).unwrap_or("");
+        static BOARD_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let re = BOARD_RE.get_or_init(|| {
+            Regex::new(r"recorded on the board as #\d+ for @([a-z0-9_-]+)").unwrap()
+        });
+        if let Some(cap) = re.captures(content) {
+            let wname = cap[1].to_string();
+            if let Some(role) = infer_role_from_swarm_name(&wname, content) {
+                cache_agy_conv_role(root, conv_id, role, Some(&wname));
+                return Some(role.to_string());
+            }
+        }
+        // Fallback for invoke_subagent system prompt when role marker appears in first line
+        if let Some(role) = infer_role_from_swarm_name("", content) {
+            if matches!(role, "verifier" | "researcher" | "reviewer") {
+                cache_agy_conv_role(root, conv_id, role, None);
+                return Some(role.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn record_hook_friction(root: &Path, kind: &str, role: &str, rule_id: &str, target: &str, summary: &str) {
+    let reports_dir = root.join(".agent/reports");
+    let _ = fs::create_dir_all(&reports_dir);
+    let fric_path = reports_dir.join("agent-friction.jsonl");
+    let keep_ok = fs::metadata(&fric_path)
+        .map(|m| m.len() < 2 * 1024 * 1024)
+        .unwrap_or(true);
+    if !keep_ok {
+        return;
+    }
+    let ts_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let snip_target: String = target.chars().take(240).collect();
+    let snip_summary: String = summary.chars().take(240).collect();
+    let entry = json!({
+        "ts": format!("{ts_secs}"),
+        "kind": kind,
+        "role": role,
+        "rule_id": rule_id,
+        "target": snip_target,
+        "summary": snip_summary,
+    });
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&fric_path) {
+        let _ = writeln!(f, "{entry}");
+    }
 }
 
 fn is_coding_specialist(name: &str) -> bool {
@@ -272,10 +449,18 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
             .or_else(|| args.get("typeName"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        let conv_id = payload
+            .get("conversationId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default");
         if is_coding_specialist(tn) {
+            let msg = format!(
+                "[boundary-guard] Trên AGY, invoke_subagent không cấp công cụ sửa tệp/chạy lệnh cho '{tn}'. Hãy điều phối qua swarm (action: \"add\")."
+            );
+            record_hook_friction(&root, "subagent-dispatch-error", "main", "agy-invoke-coding-specialist", tn, &msg);
             return json!({
                 "decision": "deny",
-                "reason": format!("[boundary-guard] Trên AGY, invoke_subagent không cấp công cụ sửa tệp/chạy lệnh cho '{tn}'. Hãy điều phối qua swarm (action: \"add\").")
+                "reason": msg
             });
         }
         let prompt = args
@@ -285,10 +470,6 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
             .unwrap_or("");
         if is_known_role(tn) {
             let (cref, _) = extract_contract_ref_and_ver(prompt);
-            let conv_id = payload
-                .get("conversationId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("default");
             record_session_dispatch(&root, conv_id, tn, cref.as_deref());
         }
         return json!({ "decision": "allow" });
@@ -320,7 +501,7 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
             .unwrap_or("default");
         let names = compute_swarm_names(&args);
         if !names.is_empty() {
-            let mut state = load_agy_sessions(&root);
+            let state = load_agy_sessions(&root);
             let dup = state
                 .pointer(&format!("/usedSwarmNames/{conv_id}/names"))
                 .and_then(|v| v.as_array())
@@ -331,40 +512,28 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
                 })
                 .cloned();
             if let Some(d) = dup {
+                let msg = format!(
+                    "[boundary-guard] Tên worker swarm '{d}' đã dùng ở đợt trước trong phiên này. Hãy đổi tiền tố tên theo đợt mới."
+                );
+                record_hook_friction(&root, "swarm-name-deny", "main", "swarm-dup-name", &d, &msg);
                 return json!({
                     "decision": "deny",
-                    "reason": format!("[boundary-guard] Tên worker swarm '{d}' đã dùng ở đợt trước trong phiên này. Hãy đổi tiền tố tên theo đợt mới.")
+                    "reason": msg
                 });
             }
+            let base_name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let brief = args.get("brief").and_then(|v| v.as_str()).unwrap_or("");
-            if let Err(reason) = check_dispatch_gate_text(&root, brief) {
-                return json!({
-                    "decision": "deny",
-                    "reason": format!("[boundary-guard] {reason}")
-                });
-            }
-            let used = state
-                .as_object_mut()
-                .unwrap()
-                .entry("usedSwarmNames")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .unwrap()
-                .entry(conv_id.to_string())
-                .or_insert_with(|| json!({ "names": [] }))
-                .as_object_mut()
-                .unwrap()
-                .entry("names")
-                .or_insert_with(|| json!([]))
-                .as_array_mut();
-            if let Some(arr) = used {
-                for n in names {
-                    if !arr.iter().any(|v| v.as_str() == Some(&n)) {
-                        arr.push(json!(n));
-                    }
+            let inferred_role = infer_role_from_swarm_name(base_name, brief);
+            let needs_coding_scope = inferred_role.map(is_coding_specialist).unwrap_or(true);
+            if needs_coding_scope {
+                if let Err(reason) = check_dispatch_gate_text(&root, brief) {
+                    record_hook_friction(&root, "dispatch-gate-deny", "main", "dispatch-gate", base_name, &reason);
+                    return json!({
+                        "decision": "deny",
+                        "reason": format!("[boundary-guard] {reason}")
+                    });
                 }
             }
-            save_agy_sessions(&root, &state);
         }
         return json!({ "decision": "allow" });
     }
@@ -387,21 +556,18 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
         .or_else(|| payload.get("agent_type"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
-        .or_else(|| {
-            if conv_id.is_empty() || !root.join(AGY_SESSIONS_REL).exists() {
-                return None;
-            }
-            let state = load_agy_sessions(&root);
-            state
-                .pointer(&format!("/conversations/{conv_id}/role"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-        });
+        .or_else(|| resolve_agy_conversation_role(&root, conv_id));
 
     let opts = GuardOptions {
         root: Some(root),
         sandbox: false,
         agent_name,
+        check_fs: true,
+        conversation_id: if conv_id.is_empty() {
+            None
+        } else {
+            Some(conv_id.to_string())
+        },
         ..Default::default()
     };
     let decision = evaluate_boundary_checks_detailed(&checks, &opts);
@@ -410,8 +576,62 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
             "decision": "deny",
             "reason": format!("[boundary-guard] {}", decision.reason.unwrap_or_default())
         })
+    } else if decision.warn_only {
+        let rid = decision.rule_id.as_deref().unwrap_or("R10");
+        json!({
+            "decision": "allow",
+            "systemMessage": format!("[boundary-guard WARN {rid}] {}", decision.reason.unwrap_or_default())
+        })
     } else {
         json!({ "decision": "allow" })
+    }
+}
+
+fn collect_ui_evidence_json_paths(dir: &Path, depth: usize, out: &mut Vec<String>) {
+    if depth > 6 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_ui_evidence_json_paths(&p, depth + 1, out);
+        } else if meta.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json") {
+            out.push(p.to_string_lossy().to_string());
+        }
+    }
+}
+
+fn maybe_record_ui_evidence(root: &Path, session_id: &str, tool_name: &str, args: &Value) {
+    let lower = tool_name.to_ascii_lowercase();
+    if !matches!(lower.as_str(), "run_command" | "bash" | "shell") {
+        return;
+    }
+    let cmd = args
+        .get("CommandLine")
+        .or_else(|| args.get("command"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if !cmd.contains("run-ui-gate.cjs") && !cmd.contains("cogain-browser.cjs") {
+        return;
+    }
+    let ev_dir = root.join(".agent/reports/ui-evidence");
+    if !ev_dir.is_dir() {
+        return;
+    }
+    let mut paths = Vec::new();
+    collect_ui_evidence_json_paths(&ev_dir, 0, &mut paths);
+    paths.sort();
+    if !paths.is_empty() {
+        record_session_ui_evidence(root, session_id, &paths);
     }
 }
 
@@ -439,7 +659,77 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
     match event_name {
         "PostToolUse" => {
             let (tool_name, args) = extract_agy_tool(payload);
-            let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
+            let tool_lower = tool_name.to_ascii_lowercase();
+            if tool_lower == "swarm" {
+                let sw_action = args
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if sw_action.eq_ignore_ascii_case("add") {
+                    let has_err = payload.get("error").is_some_and(|v| !v.is_null())
+                        || payload
+                            .get("toolResult")
+                            .or_else(|| payload.get("output"))
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|s| {
+                                s.contains("initialized by another opener")
+                                    || s.contains("Encountered error")
+                            });
+                    if !has_err {
+                        let names = compute_swarm_names(&args);
+                        if !names.is_empty() {
+                            record_session_swarm_active(&root, conv_id, &names, true);
+                            let mut state = load_agy_sessions(&root);
+                            if let Some(arr) = state
+                                .as_object_mut()
+                                .unwrap()
+                                .entry("usedSwarmNames")
+                                .or_insert_with(|| json!({}))
+                                .as_object_mut()
+                                .unwrap()
+                                .entry(conv_id.to_string())
+                                .or_insert_with(|| json!({ "names": [] }))
+                                .as_object_mut()
+                                .unwrap()
+                                .entry("names")
+                                .or_insert_with(|| json!([]))
+                                .as_array_mut()
+                            {
+                                for n in names {
+                                    if !arr.iter().any(|v| v.as_str() == Some(&n)) {
+                                        arr.push(json!(n));
+                                    }
+                                }
+                            }
+                            save_agy_sessions(&root, &state);
+                        }
+                    }
+                } else if sw_action.eq_ignore_ascii_case("kill") {
+                    if let Some(kname) = args.get("name").and_then(|v| v.as_str()) {
+                        record_session_swarm_active(&root, conv_id, &[kname.to_string()], false);
+                    }
+                }
+            }
+            if tool_lower == "update_steps" {
+                if let Some(steps) = args.get("steps").and_then(|v| v.as_array()) {
+                    let open_count = steps
+                        .iter()
+                        .filter(|s| {
+                            matches!(
+                                s.get("status").and_then(|v| v.as_str()),
+                                Some("pending" | "in_progress")
+                            )
+                        })
+                        .count();
+                    update_session_todo_state(&root, conv_id, open_count);
+                    arm_session_continuation(&root, conv_id, open_count > 0);
+                }
+            }
+            maybe_record_ui_evidence(&root, conv_id, &tool_name, &args);
+            let base_cwd = cwd_s
+                .or(ws_s)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root.clone());
             let checks = normalize_tool_checks(&tool_name, &args, &base_cwd);
             let mut notices = Vec::new();
             let mut touched_files = Vec::new();
@@ -564,6 +854,7 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
             let opts = GuardOptions {
                 root: Some(root),
                 agent_name,
+                check_fs: true,
                 ..Default::default()
             };
             let decision = evaluate_boundary_checks_detailed(&checks, &opts);
@@ -577,12 +868,18 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
                     },
                     "systemMessage": format!("[boundary-guard] {reason}")
                 })
+            } else if decision.warn_only {
+                let rid = decision.rule_id.as_deref().unwrap_or("R10");
+                json!({
+                    "systemMessage": format!("[boundary-guard WARN {rid}] {}", decision.reason.unwrap_or_default())
+                })
             } else {
                 json!({})
             }
         }
         "PostToolUse" => {
             let (tool_name, args) = extract_agy_tool(payload);
+            maybe_record_ui_evidence(&root, session_id, &tool_name, &args);
             let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
             let checks = normalize_tool_checks(&tool_name, &args, &base_cwd);
             for chk in &checks {
@@ -707,6 +1004,7 @@ pub fn evaluate_omp_guard(payload: &Value) -> Value {
     let opts = GuardOptions {
         root: Some(root),
         agent_name,
+        check_fs: true,
         ..Default::default()
     };
     let decision = evaluate_boundary_checks_detailed(&checks, &opts);
@@ -714,6 +1012,11 @@ pub fn evaluate_omp_guard(payload: &Value) -> Value {
         json!({
             "block": true,
             "reason": format!("[boundary-guard] {}", decision.reason.unwrap_or_default())
+        })
+    } else if decision.warn_only {
+        let rid = decision.rule_id.as_deref().unwrap_or("R10");
+        json!({
+            "systemMessage": format!("[boundary-guard WARN {rid}] {}", decision.reason.unwrap_or_default())
         })
     } else {
         json!({})

@@ -13,6 +13,7 @@ interruptMode: never
 
 ## 1. Kiến trúc & Hợp đồng (§1, §1.6, §2, §3)
 - Tầng `API -> Services -> Repositories -> Data`; dùng `BuildingBlocks/*`; tùy biến CRUD qua `BaseService` hooks (cấm override gốc); trả `Result<T>`/`Result`/`PagedResult<T>`, lỗi nghiệp vụ `400 BadRequest` (`Result.Failure(msg)` — cấm trả `401/403/409` tùy tiện gây lỗi interceptor FE).
+- **Pragmatic SOLID**: Chỉ tách interface/factory/strategy khi có >=2 implementation thật, boundary IO/gRPC/DB/cache, hoặc lý do thay đổi độc lập; không đẻ wrapper 1-1 vô nghĩa.
 - Cấm `catch (Exception)` quanh `Create`/`Update`/`SaveChangesAsync`; gRPC unary dùng `GrpcLookupFetchHelpers.FetchResultAsync` (`IGrpcStatusResponse`).
 - **§1.6 Snapshot liên service**: Chức năng mới tham chiếu liên service bắt buộc dùng `[SnapshotReference]` + `AggregateShape` + `AggregateSnapshotService`; cấm fetch hoặc gán code/name thủ công trong luồng ghi. Quan hệ **cùng DB cấm snapshot code/name** (chỉ lưu FK).
 - `AutoMapper` `MapFrom` cấm `is ... or/and` (`CS8122`). Permission dùng `Resource.Action`; employee-scoped đòi `X-Employee-Id` GUID; mọi đường ghi thay thế CRUD phải chạy đủ edit-guard (`ValidateCanEditAsync`, `ApprovedDate`, WorkItem).

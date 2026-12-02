@@ -14,7 +14,29 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STATE_DIR="$ROOT/.agent/scratch/.runtime"
-STATE_FILE="$STATE_DIR/agent-role"
+SESSION_ID=""
+POSITIONAL=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --session)
+      SESSION_ID="${2:-}"
+      if [[ -z "$SESSION_ID" || ! "$SESSION_ID" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
+        echo "session id không hợp lệ: '$SESSION_ID'" >&2
+        exit 1
+      fi
+      shift 2
+      ;;
+    *)
+      POSITIONAL+=("$1")
+      shift
+      ;;
+  esac
+done
+if [[ -n "$SESSION_ID" ]]; then
+  STATE_FILE="$STATE_DIR/agent-role.$SESSION_ID"
+else
+  STATE_FILE="$STATE_DIR/agent-role"
+fi
 LOG_FILE="$ROOT/.agent/reports/boundary-guard.log"
 VALID="implementer backend-specialist frontend-specialist test-author verifier researcher reviewer orchestrator maintainer"
 TTL_SECONDS=50400
@@ -37,7 +59,7 @@ show() {
   fi
 }
 
-arg="${1:-show}"
+arg="${POSITIONAL[0]:-show}"
 
 case "$arg" in
   show|status|--show|-s)
@@ -45,7 +67,7 @@ case "$arg" in
     ;;
   clear|reset|off)
     rm -f "$STATE_FILE"
-    echo "$(date -Is) ROLE-SET role=implementer by=user(clear)" >> "$LOG_FILE"
+    echo "$(date -Is) ROLE-SET role=implementer by=user(clear) scope=${SESSION_ID:-global}" >> "$LOG_FILE"
     show
     ;;
   *)
@@ -55,7 +77,7 @@ case "$arg" in
       exit 1
     fi
     printf '%s' "$arg" > "$STATE_FILE"
-    echo "$(date -Is) ROLE-SET role=$arg by=user ttl=14h" >> "$LOG_FILE"
+    echo "$(date -Is) ROLE-SET role=$arg by=user ttl=14h scope=${SESSION_ID:-global}" >> "$LOG_FILE"
     show
     ;;
 esac

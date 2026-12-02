@@ -9,7 +9,7 @@ Mặc định Main discovery, chốt giải pháp, giao specialist triển khai 
 Main chỉ code khi user giao rõ làm trực tiếp tại Main cho task hiện tại; không dispatch được specialist thì báo blocker, không tự làm thay.
 Runtime agents được đăng ký tại `.agent/contracts/agent-registry.json`: `orchestrator`, `backend-specialist`, `frontend-specialist`, `test-author`, `verifier`, `researcher` và `reviewer`.
 `verifier` và `test-author` là subagent thật, xem `.agent/harness/README.md`.
-Code review chỉ chạy khi user yêu cầu rõ ràng qua skill `code-reviewer` / `code-review` hoặc role `reviewer`.
+Code review chỉ chạy khi user yêu cầu rõ ràng qua skill `code-reviewer` hoặc role `reviewer`.
 `AI_RULES.md` quyết định routing và luôn có ưu tiên cao hơn workflow.
 
 ## Cách gọi không cần Slash Menu
@@ -30,20 +30,13 @@ Tương đương slash command:
 
 | Command           | Description                                                                                           |
 | ----------------- | ----------------------------------------------------------------------------------------------------- |
-| `audit`           | Sắp bàn giao khách? Kiểm tra lại toàn diện cho chắc theo chuẩn Auditor.                               |
 | `brainstorm`      | Bí ý tưởng? Dùng cái này để AI gợi ý theo chuẩn Senior.                                               |
-| `debug`           | Gặp lỗi khó sửa? Để AI soi log và sửa giúp bạn theo quy trình chuyên nghiệp.                          |
-| `frontend-design` | Thiết kế frontend theo workflow orchestration: context -> UI spec -> build -> audit.                  |
+| `debug`           | Gặp lỗi khó sửa? Soi log, tra `ERRORS.md` và truy vết luồng gọi theo bằng chứng.                     |
+| `e2e`             | Chạy E2E Playwright trọn vòng đời (Preflight - Build qua verifier nếu cũ - Khởi chạy BE an toàn & FE - Quay video - Dọn sạch). |
 | `health`          | Đánh giá chỉ đọc về độ ổn định lâu dài: điểm nóng, nợ kỹ thuật, lỗi lặp, lộ trình trả nợ.           |
-| `log-error`       | Ghi lại lỗi vào Error Log để học tập và cải thiện                                                     |
-| `merge-gate`      | Kiểm tra trước merge theo yêu cầu rõ ràng (on-demand): review theo rubric D1-D10 và chạy CI parity khi được cấp quyền. |
+| `merge-gate`      | Kiểm tra trước merge theo yêu cầu rõ ràng (on-demand): review theo rubric D1-D10, 4 câu hỏi cốt lõi và chạy CI parity khi được cấp quyền. |
 | `orchestrate`     | Route task theo AI_RULES sang backend-specialist, frontend-specialist, hoặc dual-domain flow khi cần. |
-| `performance`     | Muốn web chạy mượt? Tối ưu tốc độ và hiệu năng theo chuẩn Performance Expert.                         |
-| `plan`            | Chưa biết bắt đầu từ đâu? Lập kế hoạch theo chuẩn Senior Personnel.                                   |
-| `release-version` | Tự động cập nhật phiên bản và đồng bộ toàn bộ tài liệu hệ thống                                       |
-| `security`        | Sợ bị hack? Quét lỗ hổng và bảo mật ngay theo chuẩn Security Senior.                                  |
-| `test`            | Sợ bug khi sửa code? Viết test tự động theo chuẩn TDD Master.                                         |
-| `update-docs`     | Tự động cập nhật tài liệu khi có tính năng mới hoặc thay đổi hệ thống.                                |
+| `plan`            | Lập kế hoạch và khóa hợp đồng thực thi trước khi viết code.                                           |
 | `upgrade-agent`   | Nâng cấp hệ thống agent trong phiên bảo trì riêng (chẩn đoán ma sát, đẩy xuống guard, tỉa tài liệu, validate & sync). |
 
 ## Maintenance Note

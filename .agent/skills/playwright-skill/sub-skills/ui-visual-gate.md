@@ -32,9 +32,9 @@ Mở trực tiếp từng ảnh tại `captures[].image`, đối chiếu digest 
 - Lặp `--image <digest>` cho mọi ảnh trong capture và bắt buộc truyền `--video <video-sha256>`; nếu có review signal, truyền đúng một `--signal <code=category:assessment>` cho từng code.
 
 ```sh
-node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan .agent/reports/ui-evidence/orders/plan.json --out .agent/reports/ui-evidence/orders
+node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan .agent/reports/ui-evidence/orders/plan.json --out .agent/reports/ui-evidence/orders --ensure-stack
 node .agent/skills/playwright-skill/run-ui-gate.cjs review --evidence .agent/reports/ui-evidence/orders/evidence.json --output .agent/reports/ui-evidence/orders/review.json --reviewer independent-reviewer --decision PASS --image <image-sha256> --video <video-sha256>
-cogain-fast validate-ui-evidence "$PWD" .agent/reports/ui-evidence/orders/plan.json .agent/reports/ui-evidence/orders/evidence.json .agent/reports/ui-evidence/orders/review.json
+cogain-fast validate-ui-evidence --root "$PWD" .agent/reports/ui-evidence/orders/plan.json .agent/reports/ui-evidence/orders/evidence.json .agent/reports/ui-evidence/orders/review.json
 ```
 
 - Bàn giao bằng plaintext, không đặt protocol trong code fence: `UI_GATE: PASS`, `UI_PLAN: <path>`, `UI_EVIDENCE: <path>`, `UI_VIDEO: <path>`, `UI_REVIEW: <path>`. Có thể bàn giao `NOT_RUN`, `BLOCKED` hoặc `FAIL` thay cho PASS. Cấm bàn giao đạt chuẩn khi chưa có file `.webm` đối soát hợp lệ.

@@ -24,7 +24,7 @@ Mỗi giá trị chỉ có 1 chủ sở hữu duy nhất:
 - **URL filters/paging/sort**: giữ một nguồn tại `Route.useSearch()`, không mirror sang `useState`.
 - **Post-fetch / post-mutation**: dùng `query.data` / `select` và `useMutation({ onSuccess })`.
 - **Child->parent emit**: gọi `onChange(next)` trong handler (chỉ khi `next !== current`).
-- **Edit form hydration**: mount `<FormBody key={recordId ?? 'create'} defaultValues={mapped} />` khi data sẵn sàng, hoặc `values + keepDirtyValues: true` / `hydratedKeyRef` (`${open}:${mode}:${recordId ?? 'create'}`).
+- **Edit form hydration**: khi chuyển đổi bản ghi (đã có `data` ổn định), ưu tiên mount `<FormBody key={recordId ?? 'create'} defaultValues={mapped} />` để reset sạch state nội bộ mà không cần `useEffect`; chỉ dùng `values + keepDirtyValues: true` hoặc `form.reset(mapped)` gắn `hydratedKeyRef` (`${open}:${mode}:${recordId ?? 'create'}`) bên trong modal/dialog đơn lẻ mà remount sẽ làm giật animation/focus (tránh lạm dụng cả `key` lẫn `reset()` cùng lúc).
 
 ## 3. React 19.1 + SWC Safety Gates & Automated Codemods
 - **CẤM `useEffectEvent`** (React pinned `19.1.1`).

@@ -29,7 +29,7 @@
       "id": "mcp-read-only-pilot",
       "query": "Add MCP support for current .NET and repository knowledge in the agent system.",
       "skills": [
-        "mcp-builder"
+        "research"
       ]
     }
   ],

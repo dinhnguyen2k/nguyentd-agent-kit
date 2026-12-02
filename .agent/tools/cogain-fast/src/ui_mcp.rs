@@ -1,7 +1,7 @@
 use crate::common::{resolve_target_root, EXIT_FAIL, EXIT_OK};
 use crate::ui_audit::{
-    audit_tsx_ux_with_options, calculate_viewport_budget_pub, catalog_ui_primitives_pub,
-    inspect_app_palette_pub, validate_ux_blueprint_pub,
+    audit_tsx_ux_with_options, calculate_viewport_budget_pub,
+    catalog_ui_primitives_with_query_pub, inspect_app_palette_pub, validate_ux_blueprint_pub,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -12,43 +12,48 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "inspect_app_palette",
-            "description": "Đọc design token thực tế từ globals.css của frontend apps để phát hiện màu/biến và anomalies.",
+            "description": "Đọc design token thực tế từ src/index.css của frontend apps (bizdoc, crm, erp, helpdesk, hrm, interactive, workflow) để phát hiện màu, contrast và anomalies.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "app": { "type": "string", "description": "Tên app frontend (hrm, warehouse, portal, crm, core...) hoặc để trống cho tất cả." }
+                    "app": { "type": "string", "description": "Tên app frontend (bizdoc, crm, erp, helpdesk, hrm, interactive, workflow) hoặc để trống cho tất cả." }
                 }
             }
         },
         {
             "name": "catalog_ui_primitives",
-            "description": "Liệt kê các shared UI primitives / tables / dialogs / layouts trong frontend/shared để tránh tạo lại component trùng.",
+            "description": "Liệt kê các shared UI primitives / tables / dialogs / layouts / feedback trong frontend/shared để tránh tạo lại component trùng hoặc dùng bản deprecated.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "category": { "type": "string", "description": "Bộ lọc nhóm: all | layout | table | form | dialog | ui" }
+                    "category": { "type": "string", "description": "Bộ lọc nhóm: all | layout | table | form | dialog | actions | filter | display | state | ui | feedback" },
+                    "query": { "type": "string", "description": "Từ khóa lọc tên hoặc đường dẫn component." }
                 }
             }
         },
         {
             "name": "calculate_viewport_budget",
-            "description": "Tính ngân sách chiều rộng/chiều cao viewport (bao gồm sidebar cha, sidebar con, zoom) để ngăn tràn ngang hoặc nghẹt bảng.",
+            "description": "Tính ngân sách chiều rộng/chiều cao viewport (sidebar cha, sidebar con, zoom, cột bảng, rowActions, dialog/sheet) để ngăn tràn ngang hoặc nghẹt bảng.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "layout": { "type": "string" },
+                    "layout": { "type": "string", "description": "list | detail | report" },
                     "viewportWidth": { "type": "number" },
                     "viewportHeight": { "type": "number" },
                     "zoomPercent": { "type": "number" },
                     "parentSidebarExpanded": { "type": "boolean" },
                     "childSidebarOpen": { "type": "boolean" },
-                    "hasApprovalTree": { "type": "boolean" }
+                    "hasApprovalTree": { "type": "boolean" },
+                    "columns": { "type": "array", "description": "Danh sách cột ({label,width,minWidth,fixed}).", "items": { "type": "object" } },
+                    "rowActions": { "type": "array", "description": "Danh sách action trên dòng ({width,label}).", "items": { "type": "object" } },
+                    "dialogMaxWidth": { "type": "number" },
+                    "sheetWidthRatio": { "type": "number" }
                 }
             }
         },
         {
             "name": "audit_tsx_ux",
-            "description": "Quét tĩnh AST UI-UX trên các tệp .tsx/.jsx bằng oxc_parser.",
+            "description": "Quét tĩnh AST UI-UX (13+ luật: inline component, RHF watch, table fetching, shared import leakage, god-component, AI slop, deprecated primitives) bằng oxc_parser.",
             "inputSchema": {
                 "type": "object",
                 "required": ["paths"],
@@ -61,11 +66,31 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "validate_ux_blueprint",
-            "description": "Thẩm định thiết kế/blueprint UX so với app palette, shared primitives và viewport budget.",
+            "description": "Thẩm định thiết kế/blueprint UX trước khi code: surface-fit, control-vs-cardinality, primary CTA cap, decomposition budget, app palette và viewport budget.",
             "inputSchema": {
                 "type": "object",
+                "required": ["blueprint"],
                 "properties": {
-                    "blueprint": { "type": "object" }
+                    "blueprint": {
+                        "type": "object",
+                        "properties": {
+                            "user_goal": { "type": "string" },
+                            "screen_archetype": { "type": "string" },
+                            "app": { "type": "string" },
+                            "layout": { "type": "string" },
+                            "surface": { "type": "string", "description": "page | dialog | sheet | panel | inline" },
+                            "primary_actions": { "type": "array", "items": { "type": "string" } },
+                            "states": { "type": "object" },
+                            "field_count": { "type": "number" },
+                            "has_child_table": { "type": "boolean" },
+                            "estimated_max_file_lines": { "type": "number" },
+                            "component_split": { "type": "array", "items": { "type": "string" } },
+                            "components_used": { "type": "array", "items": { "type": "string" } },
+                            "controls": { "type": "array", "items": { "type": "object" } },
+                            "viewport_budget_input": { "type": "object" },
+                            "strict": { "type": "boolean" }
+                        }
+                    }
                 }
             }
         }
@@ -79,9 +104,16 @@ fn install_schemas(schema_dir: &Path) -> Result<(), String> {
         let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
             continue;
         };
+        let mut agy_obj = item.as_object().cloned().unwrap_or_default();
+        if let Some(schema) = agy_obj.remove("inputSchema") {
+            agy_obj.insert("parameters".to_string(), schema);
+        }
         let p = schema_dir.join(format!("{name}.json"));
-        fs::write(&p, format!("{}\n", serde_json::to_string_pretty(item).unwrap()))
-            .map_err(|e| e.to_string())?;
+        fs::write(
+            &p,
+            format!("{}\n", serde_json::to_string_pretty(&Value::Object(agy_obj)).unwrap()),
+        )
+        .map_err(|e| e.to_string())?;
     }
     let instructions = "# ui-ux MCP Server (Cogain Rust Native)\n\nDùng các tool `inspect_app_palette`, `catalog_ui_primitives`, `calculate_viewport_budget`, `audit_tsx_ux`, `validate_ux_blueprint` để kiểm tra UI/UX trực tiếp trên token & shared primitives của repo.\n";
     fs::write(schema_dir.join("instructions.md"), instructions).map_err(|e| e.to_string())?;
@@ -96,7 +128,8 @@ fn handle_tool_call(root: &Path, name: &str, args: &Value) -> Result<Value, Stri
         }
         "catalog_ui_primitives" => {
             let cat = args.get("category").and_then(|v| v.as_str()).unwrap_or("all");
-            catalog_ui_primitives_pub(cat, root)
+            let query = args.get("query").and_then(|v| v.as_str());
+            catalog_ui_primitives_with_query_pub(cat, query, root)
         }
         "calculate_viewport_budget" => calculate_viewport_budget_pub(args, root),
         "audit_tsx_ux" => {

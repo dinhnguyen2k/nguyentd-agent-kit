@@ -77,7 +77,7 @@
     ]
   },
   "evalCadence": {
-    "localChange": "node .agent/scripts/validate-agent-system.mjs",
+    "localChange": "cogain-fast validate-system",
     "nightly": "Run routing and behavior cases across available harnesses.",
     "skillOrModelChange": "Run static validation plus behavior cases before publishing.",
     "mcpChange": "Run static validation, provenance checks, and a read-only pilot before enabling."
@@ -111,11 +111,11 @@
     "api": "api-patterns",
     "testing": "testing-patterns",
     "react": "frontend-development",
-    "typescript": "typescript-pro",
+    "typescript": "frontend-development",
     "database": "postgresql",
-    "planning": "plan",
-    "tdd": "tdd-workflow",
-    "tdd-master-workflow": "tdd-workflow",
+    "planning": "cogain-screen-archetypes",
+    "tdd": "testing-patterns",
+    "tdd-master-workflow": "testing-patterns",
     "code-review-checklist": "code-reviewer"
   },
   "quarantinedSkills": [
@@ -538,6 +538,161 @@
       "name": "incident-responder",
       "reason": "Generic SRE template outside Cogain feature scope; severity/timeline triage moved to debug/references/incident-triage.md.",
       "ownerAfterCleanup": "debug"
+    },
+    {
+      "name": "agent-backend-patterns",
+      "reason": "Duplicate 20-file bundle overlapping backend.md, references/backend.md, and cogain-baseservice-hooks.",
+      "ownerAfterCleanup": "cogain-baseservice-hooks"
+    },
+    {
+      "name": "architecture",
+      "reason": "Generic ADR/architecture theory pruned from always-visible skill catalog to save tokens; architectural checklists live in code-reviewer and docs/adr/.",
+      "ownerAfterCleanup": "code-reviewer"
+    },
+    {
+      "name": "audit",
+      "reason": "Merged 4 core audit questions into /merge-gate workflow and code-reviewer.",
+      "ownerAfterCleanup": "code-reviewer"
+    },
+    {
+      "name": "backend-csharp-optimization",
+      "reason": "Merged LINQ/EF/Zero-Allocation Protobuf sub-skills and rules into performance-profiling.",
+      "ownerAfterCleanup": "performance-profiling"
+    },
+    {
+      "name": "brainstorm",
+      "reason": "Thin 13-line wrapper duplicating .agent/workflows/brainstorm.md.",
+      "ownerAfterCleanup": "research"
+    },
+    {
+      "name": "clean-code",
+      "reason": "Consolidated general code quality checklist into code-reviewer.",
+      "ownerAfterCleanup": "code-reviewer"
+    },
+    {
+      "name": "code-review",
+      "reason": "Merged fixed-point two-axis diff review references into code-reviewer.",
+      "ownerAfterCleanup": "code-reviewer"
+    },
+    {
+      "name": "codebase-design",
+      "reason": "Generic deep-module vocabulary pruned from active Cogain ERP catalog (recoverable from quarantine/agent-kit).",
+      "ownerAfterCleanup": "code-reviewer"
+    },
+    {
+      "name": "csharp-latest-standards",
+      "reason": "Infrequent docs-sync utility pruned from default prompt catalog; owned by backend-development when needed.",
+      "ownerAfterCleanup": "backend-development"
+    },
+    {
+      "name": "database-migrations-sql-migrations",
+      "reason": "Off-stack playbook (MySQL/Flyway/Alembic) contradicting Cogain R7/R9 ./dev.sh add-migration rules.",
+      "ownerAfterCleanup": "postgresql"
+    },
+    {
+      "name": "database-optimizer",
+      "reason": "90% duplicate of postgresql skill.",
+      "ownerAfterCleanup": "postgresql"
+    },
+    {
+      "name": "debug",
+      "reason": "Thin 13-line wrapper duplicating .agent/workflows/debug.md.",
+      "ownerAfterCleanup": "research"
+    },
+    {
+      "name": "domain-modeling",
+      "reason": "Generic DDD essay pruned from active ERP catalog.",
+      "ownerAfterCleanup": "backend-development"
+    },
+    {
+      "name": "dotnet-architect",
+      "reason": "Generic CQRS/MediatR guidance conflicting with Cogain BaseService architecture.",
+      "ownerAfterCleanup": "backend-development"
+    },
+    {
+      "name": "frontend-design",
+      "reason": "Cogain UI tokens, primitives, and viewport checks consolidated into frontend-development and cogain-screen-archetypes.",
+      "ownerAfterCleanup": "frontend-development"
+    },
+    {
+      "name": "git-advanced-workflows",
+      "reason": "Generic Git tutorial not needed in every session prompt catalog.",
+      "ownerAfterCleanup": "cogain-gitlab-mr"
+    },
+    {
+      "name": "grilling",
+      "reason": "Interview flow handled via /brainstorm and plan mode.",
+      "ownerAfterCleanup": "research"
+    },
+    {
+      "name": "lint-and-validate",
+      "reason": "Python-heavy generic validation guidance replaced by verifier profile and AI_RULES.md §2.",
+      "ownerAfterCleanup": "code-reviewer"
+    },
+    {
+      "name": "log-error",
+      "reason": "Thin wrapper merged into /debug workflow and cogain-agent-gotchas (append-error CLI).",
+      "ownerAfterCleanup": "cogain-agent-gotchas"
+    },
+    {
+      "name": "mcp-builder",
+      "reason": "Generic MCP authoring guide outside daily ERP feature work; CLI ownership moved to research.",
+      "ownerAfterCleanup": "research"
+    },
+    {
+      "name": "orchestrate",
+      "reason": "Thin wrapper duplicating .agent/workflows/orchestrate.md.",
+      "ownerAfterCleanup": "research"
+    },
+    {
+      "name": "performance",
+      "reason": "Merged E2E benchmark protocol into performance-profiling.",
+      "ownerAfterCleanup": "performance-profiling"
+    },
+    {
+      "name": "plan",
+      "reason": "Thin wrapper duplicating .agent/workflows/plan.md.",
+      "ownerAfterCleanup": "research"
+    },
+    {
+      "name": "release-version",
+      "reason": "Obsolete placeholder contradicting independent service tagging in cogain-gitlab-mr.",
+      "ownerAfterCleanup": "cogain-gitlab-mr"
+    },
+    {
+      "name": "requesting-code-review",
+      "reason": "Consolidated into code-reviewer and /merge-gate.",
+      "ownerAfterCleanup": "code-reviewer"
+    },
+    {
+      "name": "security",
+      "reason": "Generic security scan workflow consolidated into code-reviewer D9 & R10.",
+      "ownerAfterCleanup": "code-reviewer"
+    },
+    {
+      "name": "tailwind-patterns",
+      "reason": "Generic Tailwind v4 guide covered by frontend-development and cogain-ui-guide.md.",
+      "ownerAfterCleanup": "frontend-development"
+    },
+    {
+      "name": "tdd-workflow",
+      "reason": "Merged RED-GREEN-REFACTOR cycle into testing-patterns.",
+      "ownerAfterCleanup": "testing-patterns"
+    },
+    {
+      "name": "test",
+      "reason": "Thin wrapper overlapping testing-patterns while auto-test generation is paused.",
+      "ownerAfterCleanup": "testing-patterns"
+    },
+    {
+      "name": "typescript-pro",
+      "reason": "Generic Express/Jest template; Cogain TS/React type rules live in frontend-development and cogain-form-rhf-zod.",
+      "ownerAfterCleanup": "frontend-development"
+    },
+    {
+      "name": "update-docs",
+      "reason": "Replaced by /upgrade-agent workflow and cogain-fast validate-system.",
+      "ownerAfterCleanup": "research"
     }
   ]
 }

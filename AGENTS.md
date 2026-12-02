@@ -16,15 +16,15 @@ Rule miền trong `.agent/rules/` nạp theo trigger; không đọc lại nội 
 - Cross-domain hoặc rủi ro cao -> `/orchestrate`
 - Tra cứu một chữ ký, tùy chọn API hoặc trạng thái tệp đơn lẻ Main tự kiểm tra trực tiếp (`lsp`, `context7`, `read_file`). Mọi yêu cầu nghiên cứu chuyên môn chạy theo **một mô hình Nghiên cứu Sâu Vét Cạn 2 Pha (`DEEP`) duy nhất** tại `.agent/skills/research/SKILL.md` (co giãn `1-6` nhánh theo độ rộng bài toán, giữ nguyên Bước 0 `cogain-fast inventory` -> Pha 1 đào sâu xuyên thân hàm không cắt bớt danh mục -> Pha 2 nhánh `Gap-Auditor` độc lập kiểm tra phần bỏ sót). Researcher chỉ đọc, không tạo agent con; Main giữ quyền quyết định.
 - Công cụ CLI & điều tra: ưu tiên gọi thẳng `cogain-fast <subcmd>` (đã cài sẵn trong `$PATH`; chỉ fallback `bash .agent/scripts/cogain-fast.sh` nếu máy chưa cài) cùng `read_file`, `rg`, `jq`; tránh viết `python3 -c` hoặc `node -e` ad-hoc để đọc/lọc mã nguồn hoặc JSON.
-- Review code theo yêu cầu rõ ràng -> skill `code-reviewer` / `code-review` (hoặc `/merge-gate`, `/health` khi user gọi đích danh)
-- Trước khi giao specialist tạo mới hoặc mở rộng màn hình danh sách/form, luồng duyệt hoặc báo cáo: Main đối chiếu `.agent/skills/cogain-screen-archetypes/SKILL.md` và tự xác minh 5 bất biến nghiệp vụ theo `.agent/workflows/plan.md` từ source + `archetype-exemplars.json` + tiền lệ cùng phân hệ; chỉ điểm thực sự thuộc Vùng Đỏ chưa có tiền lệ mới đưa vào `Hộp thư Quyết định` (treo riêng nhánh đó, tiếp tục các nhánh độc lập khác).
+- Review code theo yêu cầu rõ ràng -> skill `code-reviewer` (hoặc `/merge-gate`, `/health` khi user gọi đích danh)
+- Trước khi giao specialist tạo mới hoặc mở rộng màn hình danh sách/form, luồng duyệt hoặc báo cáo: Main đối chiếu `.agent/skills/cogain-screen-archetypes/SKILL.md` và tự xác minh 5 bất biến nghiệp vụ theo `.agent/workflows/plan.md` từ runtime contract + `archetype-exemplars.json` (mẫu lân cận chỉ đọc để hiểu tương thích runtime, không sao chép kiến trúc nếu chưa kiểm định); chỉ điểm thực sự thuộc Vùng Đỏ chưa có tiền lệ mới đưa vào `Hộp thư Quyết định` (treo riêng nhánh đó, tiếp tục các nhánh độc lập khác).
 
 Ranh giới ghi: `.agent/contracts/agent-registry.json`, hook `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`).
 Chỉ đọc `.agent/harness/README.md` khi sửa wiring; catalog `.agent/SKILLS.md` và `.agent/workflows/README.md` khi cần tra cứu.
 
 ## Context Policy
 
-Đọc source đang sửa và test/pattern gần nhất; chỉ nạp thêm phần đổi được quyết định:
+Đọc source đang sửa và caller bị ảnh hưởng để nắm đúng hợp đồng đang chạy; chỉ nạp thêm phần đổi được quyết định:
 
 | Trigger | Load |
 | --- | --- |
@@ -33,7 +33,7 @@ Chỉ đọc `.agent/harness/README.md` khi sửa wiring; catalog `.agent/SKILLS
 | Hành vi rủi ro hoặc liên module | `CONCERNS.md` |
 | Triển khai một miền | 1 router + tối đa 2 skill đổi được quyết định |
 
-Với tác vụ cục bộ đơn giản, ưu tiên đọc rule và các tệp mẫu đã duyệt trong `.agent/contracts/archetype-exemplars.json` kèm tiền lệ gần nhất thay vì quét tràn toàn bộ các service khác. Khi bài toán chạm quy tắc nghiệp vụ có nhiều biến thể hoặc luồng song hành (như create/update/import/transition, preview/submit, legacy/typed) hoặc ranh giới giao dịch/bù trừ/cache/phân quyền, bắt buộc mở và đối chiếu hết tất cả các luồng cùng sở hữu quy tắc đó để không bỏ sót điều kiện biên.
+Với tác vụ cục bộ đơn giản, ưu tiên đọc rule và các tệp mẫu đã kiểm định trong `.agent/contracts/archetype-exemplars.json` (tránh sao chép mù mẫu từ các service/màn hình xung quanh chưa qua kiểm định). Khi bài toán chạm quy tắc nghiệp vụ có nhiều biến thể hoặc luồng song hành (như create/update/import/transition, preview/submit, legacy/typed) hoặc ranh giới giao dịch/bù trừ/cache/phân quyền, bắt buộc mở và đối chiếu hết tất cả các luồng cùng sở hữu quy tắc đó để không bỏ sót điều kiện biên.
 Task Manifest và verifier độc lập chỉ dành cho governed work dưới `/orchestrate`.
 
 ## Workflow

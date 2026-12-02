@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const WORKFLOW_STATE_REL: &str = ".agent/scratch/.runtime/workflow-state.json";
 pub const LSP_CIRCUIT_REL: &str = ".agent/scratch/.runtime/lsp-circuit.json";
+pub const WARM_LSP_CIRCUIT_REL: &str = ".agent/scratch/.runtime/warm-lsp-circuit.json";
 pub const STATE_TTL_MS: u128 = 24 * 60 * 60 * 1000;
 pub const LSP_CIRCUIT_TTL_MS: u128 = 4 * 60 * 1000;
 pub const LSP_PROBE_TIMEOUT_MS: u64 = 30 * 1000;
@@ -144,11 +145,73 @@ pub fn split_apply_patch_into_file_checks(text: &str) -> Vec<Value> {
     checks
 }
 
+fn is_readonly_tool_name(tool_name: &str, obj: &serde_json::Map<String, Value>) -> bool {
+    let lower = tool_name.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "read_file"
+            | "view_file"
+            | "view_file_outline"
+            | "view_code_item"
+            | "list_dir"
+            | "find_by_name"
+            | "grep_search"
+            | "read"
+            | "glob"
+            | "grep"
+            | "ls"
+            | "list_resources"
+            | "read_resource"
+    ) {
+        return true;
+    }
+    if lower == "call_mcp_tool" {
+        let mcp_tool = obj
+            .get("ToolName")
+            .or_else(|| obj.get("tool_name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !mcp_tool.is_empty()
+            && (mcp_tool.starts_with("read_")
+                || mcp_tool.starts_with("get_")
+                || mcp_tool.starts_with("list_")
+                || mcp_tool.starts_with("find_")
+                || mcp_tool.starts_with("search_")
+                || mcp_tool.starts_with("query_")
+                || mcp_tool.contains("diagnostics")
+                || mcp_tool.contains("hover")
+                || mcp_tool.contains("definition")
+                || mcp_tool.contains("references")
+                || mcp_tool.contains("call_hierarchy"))
+        {
+            return true;
+        }
+        return false;
+    }
+    if lower.starts_with("mcp__") || lower.starts_with("mcp_") {
+        return lower.contains("read")
+            || lower.contains("list")
+            || lower.contains("get_")
+            || lower.contains("search")
+            || lower.contains("find")
+            || lower.contains("hover")
+            || lower.contains("diagnostics")
+            || lower.contains("definition")
+            || lower.contains("references");
+    }
+    false
+}
+
 pub fn normalize_tool_checks(tool_name: &str, tool_input: &Value, cwd: &Path) -> Vec<Value> {
     let mut checks = Vec::new();
     let Some(obj) = tool_input.as_object() else {
         return checks;
     };
+
+    if is_readonly_tool_name(tool_name, obj) {
+        return checks;
+    }
 
     if matches!(
         tool_name,
@@ -193,6 +256,7 @@ pub fn normalize_tool_checks(tool_name: &str, tool_input: &Value, cwd: &Path) ->
         .get("file_path")
         .or_else(|| obj.get("TargetFile"))
         .or_else(|| obj.get("path"))
+        .or_else(|| obj.get("Path"))
         .or_else(|| obj.get("AbsolutePath"))
         .and_then(|v| v.as_str());
 
@@ -205,22 +269,38 @@ pub fn normalize_tool_checks(tool_name: &str, tool_input: &Value, cwd: &Path) ->
         let mut new_content = obj
             .get("new_content")
             .or_else(|| obj.get("content"))
+            .or_else(|| obj.get("Content"))
             .or_else(|| obj.get("CodeContent"))
             .or_else(|| obj.get("Replacement"))
             .or_else(|| obj.get("new_string"))
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
+        let mut old_content = obj
+            .get("old_content")
+            .or_else(|| obj.get("old_string"))
+            .or_else(|| obj.get("Target"))
+            .or_else(|| obj.get("TargetContent"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
         if new_content.is_none() {
             if let Some(chunks) = obj.get("ReplacementChunks").and_then(|v| v.as_array()) {
-                let mut combined = Vec::new();
+                let mut combined_new = Vec::new();
+                let mut combined_old = Vec::new();
                 for ch in chunks {
                     if let Some(rc) = ch.get("ReplacementContent").and_then(|v| v.as_str()) {
-                        combined.push(rc.to_string());
+                        combined_new.push(rc.to_string());
+                    }
+                    if let Some(tc) = ch.get("TargetContent").and_then(|v| v.as_str()) {
+                        combined_old.push(tc.to_string());
                     }
                 }
-                if !combined.is_empty() {
-                    new_content = Some(combined.join("\n"));
+                if !combined_new.is_empty() {
+                    new_content = Some(combined_new.join("\n"));
+                }
+                if old_content.is_none() && !combined_old.is_empty() {
+                    old_content = Some(combined_old.join("\n"));
                 }
             }
         }
@@ -230,14 +310,23 @@ pub fn normalize_tool_checks(tool_name: &str, tool_input: &Value, cwd: &Path) ->
         if let Some(nc) = new_content {
             ti.insert("new_content".to_string(), json!(nc));
         }
+        if let Some(oc) = old_content {
+            ti.insert("old_content".to_string(), json!(oc));
+        }
         if let Some(sl) = obj.get("StartLine").or_else(|| obj.get("start_line")).cloned() {
             ti.insert("StartLine".to_string(), sl);
         }
         if let Some(el) = obj.get("EndLine").or_else(|| obj.get("end_line")).cloned() {
             ti.insert("EndLine".to_string(), el);
         }
+        let lower_tool = tool_name.to_ascii_lowercase();
+        let is_full_write = matches!(
+            lower_tool.as_str(),
+            "write" | "write_file" | "write_to_file" | "create_file"
+        );
         checks.push(json!({
             "tool_name": "Write",
+            "is_full_write": is_full_write,
             "tool_input": Value::Object(ti)
         }));
     }
@@ -254,6 +343,12 @@ pub fn build_changed_lines_map_from_checks(
         let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) else {
             continue;
         };
+        let abs = if Path::new(fp).is_absolute() {
+            PathBuf::from(fp)
+        } else {
+            root.join(fp)
+        };
+        let rel = to_posix_rel(root, &abs);
         let sl = chk
             .pointer("/tool_input/StartLine")
             .and_then(|v| v.as_u64())
@@ -263,17 +358,37 @@ pub fn build_changed_lines_map_from_checks(
             .and_then(|v| v.as_u64())
             .map(|n| n as usize);
         if let (Some(s), Some(e)) = (sl, el) {
-            let abs = if Path::new(fp).is_absolute() {
-                PathBuf::from(fp)
-            } else {
-                root.join(fp)
-            };
-            let rel = to_posix_rel(root, &abs);
             let set = map.entry(rel).or_default();
             let lo = s.min(e);
             let hi = s.max(e).saturating_add(5);
             for ln in lo..=hi {
                 set.insert(ln);
+            }
+            continue;
+        }
+        let is_full_write = chk
+            .get("is_full_write")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if is_full_write {
+            continue;
+        }
+        if let Some(nc) = chk
+            .pointer("/tool_input/new_content")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            if let Ok(disk_raw) = fs::read_to_string(&abs) {
+                let disk_norm = disk_raw.replace("\r\n", "\n");
+                let nc_norm = nc.replace("\r\n", "\n");
+                if let Some(pos) = disk_norm.find(&nc_norm) {
+                    let start_line = disk_norm[..pos].bytes().filter(|&b| b == b'\n').count() + 1;
+                    let line_cnt = nc_norm.lines().count().max(1);
+                    let set = map.entry(rel).or_default();
+                    for ln in start_line..=start_line + line_cnt + 1 {
+                        set.insert(ln);
+                    }
+                }
             }
         }
     }
@@ -286,19 +401,49 @@ pub fn run_post_edit_tsx_ux_check(
     changed_lines: Option<&HashMap<String, HashSet<usize>>>,
 ) -> Option<String> {
     let mut tsx_paths: Vec<String> = Vec::new();
+    let mut has_full_write = false;
+    let mut total_added_lines = 0usize;
     for chk in checks {
         if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
             let lower = fp.to_ascii_lowercase();
             if lower.ends_with(".tsx") || lower.ends_with(".jsx") {
                 tsx_paths.push(fp.to_string());
+                if chk.get("is_full_write").and_then(|v| v.as_bool()) == Some(true) {
+                    has_full_write = true;
+                }
+                if let Some(nc) = chk.pointer("/tool_input/new_content").and_then(|v| v.as_str()) {
+                    total_added_lines += nc.lines().count();
+                }
             }
         }
     }
     if tsx_paths.is_empty() {
         return None;
     }
-    let audit = audit_tsx_ux_with_options(root, &tsx_paths, changed_lines, true, 5);
-    let compact = format_findings_compact(&audit, 5);
+    let mut audit = audit_tsx_ux_with_options(root, &tsx_paths, changed_lines, false, 16);
+    if let Some(arr) = audit.get("findings").and_then(|v| v.as_array()).cloned() {
+        let mut kept: Vec<Value> = Vec::new();
+        let mut heuristic_kept = 0usize;
+        for f in arr {
+            let rule_id = f.get("rule_id").and_then(|v| v.as_str()).unwrap_or("");
+            let conf = f.get("confidence").and_then(|v| v.as_str()).unwrap_or("");
+            if rule_id == "god-component-size" && !has_full_write && total_added_lines < 100 {
+                continue;
+            }
+            if conf != "confirmed" {
+                if heuristic_kept >= 2 {
+                    continue;
+                }
+                heuristic_kept += 1;
+            }
+            kept.push(f);
+            if kept.len() >= 6 {
+                break;
+            }
+        }
+        audit["findings"] = json!(kept);
+    }
+    let compact = format_findings_compact(&audit, 6);
     if compact.is_empty() {
         None
     } else {
@@ -492,6 +637,45 @@ pub fn arm_session_continuation(root: &Path, session_id: &str, armed: bool) {
     write_all_sessions(root, &data);
 }
 
+pub fn record_session_swarm_active(
+    root: &Path,
+    session_id: &str,
+    names: &[String],
+    active: bool,
+) {
+    if names.is_empty() {
+        return;
+    }
+    let mut data = read_all_sessions(root);
+    let sess = ensure_session(&mut data, session_id);
+    let arr = sess
+        .entry("activeSwarmWorkers")
+        .or_insert_with(|| json!([]))
+        .as_array_mut();
+    if let Some(list) = arr {
+        if active {
+            for n in names {
+                let norm = n.trim().to_ascii_lowercase();
+                if !norm.is_empty() && !list.iter().any(|v| v.as_str() == Some(&norm)) {
+                    list.push(json!(norm));
+                }
+            }
+        } else {
+            let drop_set: HashSet<String> = names
+                .iter()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            list.retain(|v| {
+                v.as_str()
+                    .map(|s| !drop_set.contains(s))
+                    .unwrap_or(true)
+            });
+        }
+    }
+    write_all_sessions(root, &data);
+}
+
 pub fn get_compaction_summary(root: &Path, session_id: &str) -> String {
     let data = read_all_sessions(root);
     let Some(sess) = data.pointer(&format!("/sessions/{session_id}")) else {
@@ -578,6 +762,66 @@ fn strip_fenced_blocks(text: &str) -> String {
     out.join("\n")
 }
 
+fn collect_ui_evidence_json_rel(root: &Path, dir: &Path, depth: usize, found: &mut Vec<String>) {
+    if depth > 6 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let path = ent.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_ui_evidence_json_rel(root, &path, depth + 1, found);
+        } else if meta.is_file() && path.extension().and_then(|s| s.to_str()) == Some("json") {
+            found.push(to_posix_rel(root, &path));
+        }
+    }
+}
+
+fn ui_evidence_files_present(root: &Path) -> Vec<String> {
+    let ev_dir = root.join(".agent/reports/ui-evidence");
+    if !ev_dir.is_dir() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    collect_ui_evidence_json_rel(root, &ev_dir, 0, &mut found);
+    found.sort();
+    found
+}
+
+pub fn record_session_ui_evidence(root: &Path, session_id: &str, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let mut data = read_all_sessions(root);
+    let sess = ensure_session(&mut data, session_id);
+    let arr = sess
+        .entry("uiEvidencePaths")
+        .or_insert_with(|| json!([]))
+        .as_array_mut();
+    if let Some(list) = arr {
+        for p in paths {
+            let abs = if Path::new(p).is_absolute() {
+                PathBuf::from(p)
+            } else {
+                root.join(p)
+            };
+            let rel = to_posix_rel(root, &abs);
+            if !list.iter().any(|v| v.as_str() == Some(&rel)) {
+                list.push(json!(rel));
+            }
+        }
+    }
+    write_all_sessions(root, &data);
+}
+
 pub fn evaluate_main_stop_gate(
     root: &Path,
     session_id: &str,
@@ -594,17 +838,26 @@ pub fn evaluate_main_stop_gate(
         .unwrap_or_else(|| json!({}));
 
     let stripped = strip_fenced_blocks(assistant_text);
-    let frontend_edited = sess
+    let mut frontend_edited = sess
         .get("frontendEdited")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    if !frontend_edited {
+        if let Some(all_sess) = data.get("sessions").and_then(|v| v.as_object()) {
+            let cutoff = now_ms().saturating_sub(2 * 60 * 60 * 1000);
+            frontend_edited = all_sess.values().any(|s| {
+                s.get("frontendEdited").and_then(|v| v.as_bool()) == Some(true)
+                    && s.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0) as u128 >= cutoff
+            });
+        }
+    }
 
     // Check UI_GATE: PASS claim vs actual evidence file if user prompt or frontend changes require visual gate
     let claims_ui_gate = Regex::new(r"(?im)^\s*UI_GATE\s*:\s*PASS\b")
         .unwrap()
         .is_match(&stripped);
     if claims_ui_gate && frontend_edited {
-        let ev_paths: Vec<String> = sess
+        let mut ev_paths: Vec<String> = sess
             .get("uiEvidencePaths")
             .and_then(|v| v.as_array())
             .map(|a| {
@@ -613,13 +866,20 @@ pub fn evaluate_main_stop_gate(
                     .collect()
             })
             .unwrap_or_default();
-        if !ev_paths.is_empty() {
-            if let Err(errs) = validate_ui_evidence_files(root, &ev_paths) {
-                return Some(format!(
-                    "[stop-gate] Khẳng định `UI_GATE: PASS` không hợp lệ: {}",
-                    errs.join("; ")
-                ));
-            }
+        if ev_paths.is_empty() {
+            ev_paths = ui_evidence_files_present(root);
+        }
+        if ev_paths.is_empty() {
+            return Some(
+                "[stop-gate] Khẳng định `UI_GATE: PASS` nhưng chưa có bằng chứng video/báo cáo trong `.agent/reports/ui-evidence/`."
+                    .to_string(),
+            );
+        }
+        if let Err(errs) = validate_ui_evidence_files(root, &ev_paths) {
+            return Some(format!(
+                "[stop-gate] Khẳng định `UI_GATE: PASS` không hợp lệ: {}",
+                errs.join("; ")
+            ));
         }
     }
 
@@ -627,7 +887,19 @@ pub fn evaluate_main_stop_gate(
         .get("todoOpenCount")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    if open_todos > 0 && sess.get("continuationArmed").and_then(|v| v.as_bool()) == Some(true) {
+    let has_explicit_blocker = stripped.contains("Hộp thư Quyết định")
+        || stripped.contains("[blocked]")
+        || stripped.contains("Vùng Đỏ");
+    let active_swarm = sess
+        .get("activeSwarmWorkers")
+        .and_then(|v| v.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if open_todos > 0
+        && sess.get("continuationArmed").and_then(|v| v.as_bool()) == Some(true)
+        && !has_explicit_blocker
+        && !active_swarm
+    {
         return Some(format!(
             "[stop-gate] Còn {open_todos} mục todo đang mở; tiếp tục xử lý hoặc đóng gọn trước khi kết thúc."
         ));
@@ -672,8 +944,8 @@ pub fn check_subagent_stop_gate(
 
 // ===== Warm LSP Circuit Breaker + TCP Client =====
 
-pub fn check_lsp_circuit(root: &Path) -> Value {
-    let p = root.join(LSP_CIRCUIT_REL);
+fn check_circuit_at(root: &Path, rel: &str) -> Value {
+    let p = root.join(rel);
     let Ok(raw) = fs::read_to_string(&p) else {
         return json!({ "state": "CLOSED", "failures": 0 });
     };
@@ -688,12 +960,12 @@ pub fn check_lsp_circuit(root: &Path) -> Value {
     val
 }
 
-pub fn record_lsp_outcome(root: &Path, ok: bool, reason: Option<&str>) {
-    let p = root.join(LSP_CIRCUIT_REL);
+fn record_circuit_outcome_at(root: &Path, rel: &str, ok: bool, reason: Option<&str>) {
+    let p = root.join(rel);
     if let Some(parent) = p.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let mut cur = check_lsp_circuit(root);
+    let mut cur = check_circuit_at(root, rel);
     let next = if ok {
         json!({ "state": "CLOSED", "failures": 0, "updatedAt": now_ms() as u64 })
     } else {
@@ -709,42 +981,70 @@ pub fn record_lsp_outcome(root: &Path, ok: bool, reason: Option<&str>) {
     let _ = fs::write(&p, format!("{}\n", serde_json::to_string_pretty(&next).unwrap()));
 }
 
+pub fn check_lsp_circuit(root: &Path) -> Value {
+    check_circuit_at(root, LSP_CIRCUIT_REL)
+}
+
+pub fn record_lsp_outcome(root: &Path, ok: bool, reason: Option<&str>) {
+    record_circuit_outcome_at(root, LSP_CIRCUIT_REL, ok, reason);
+}
+
 pub fn query_warm_lsp_check(root: &Path, files: &[String]) -> Result<Value, String> {
-    let circuit = check_lsp_circuit(root);
+    let circuit = check_circuit_at(root, WARM_LSP_CIRCUIT_REL);
     if circuit.get("state").and_then(|v| v.as_str()) == Some("OPEN") {
-        return Err("LSP circuit OPEN".to_string());
+        return Err("Warm LSP circuit OPEN".to_string());
     }
     let port: u16 = std::env::var("COGAIN_LSP_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(48991);
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(400))
-        .map_err(|e| format!("warm lsp unreachable: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(LSP_PROBE_TIMEOUT_MS)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(3000)));
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(400)) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            // Daemon chưa khởi động -> không làm bẩn cầu chì Warm LSP hay MCP LSP
+            return Err("warm lsp not running".to_string());
+        }
+        Err(e) => {
+            let msg = format!("warm lsp unreachable: {e}");
+            record_circuit_outcome_at(root, WARM_LSP_CIRCUIT_REL, false, Some(&msg));
+            return Err(msg);
+        }
+    };
+    let probe = (|| -> Result<Value, String> {
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(LSP_PROBE_TIMEOUT_MS)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(3000)));
 
-    let body = serde_json::to_string(&json!({
-        "root": root.to_string_lossy(),
-        "files": files
-    }))
-    .unwrap();
-    let req = format!(
-        "POST /check HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
-    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-    let mut resp_bytes = Vec::new();
-    stream.read_to_end(&mut resp_bytes).map_err(|e| e.to_string())?;
-    let resp_str = String::from_utf8_lossy(&resp_bytes);
-    let json_body = resp_str
-        .split_once("\r\n\r\n")
-        .map(|(_, b)| b)
-        .unwrap_or(&resp_str);
-    let val: Value = serde_json::from_str(json_body).map_err(|e| e.to_string())?;
-    record_lsp_outcome(root, true, None);
-    Ok(val)
+        let body = serde_json::to_string(&json!({
+            "root": root.to_string_lossy(),
+            "files": files
+        }))
+        .unwrap();
+        let req = format!(
+            "POST /check HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+        let mut resp_bytes = Vec::new();
+        stream.read_to_end(&mut resp_bytes).map_err(|e| e.to_string())?;
+        let resp_str = String::from_utf8_lossy(&resp_bytes);
+        let json_body = resp_str
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b)
+            .unwrap_or(&resp_str);
+        serde_json::from_str(json_body).map_err(|e| e.to_string())
+    })();
+    match probe {
+        Ok(val) => {
+            record_circuit_outcome_at(root, WARM_LSP_CIRCUIT_REL, true, None);
+            Ok(val)
+        }
+        Err(err) => {
+            record_circuit_outcome_at(root, WARM_LSP_CIRCUIT_REL, false, Some(&err));
+            Err(err)
+        }
+    }
 }
 
 pub fn format_warm_lsp_errors(lsp_resp: &Value, limit: usize) -> String {
@@ -769,6 +1069,40 @@ pub fn format_warm_lsp_errors(lsp_resp: &Value, limit: usize) -> String {
 
 // ===== Staged Diff Gate =====
 
+fn extract_staged_added_diff(root_s: &str, rel: &str) -> (String, HashSet<usize>) {
+    let out = Command::new("git")
+        .args(["-C", root_s, "diff", "--cached", "-U0", "--", rel])
+        .output();
+    let Ok(out) = out else {
+        return (String::new(), HashSet::new());
+    };
+    if !out.status.success() {
+        return (String::new(), HashSet::new());
+    }
+    let diff = String::from_utf8_lossy(&out.stdout);
+    let mut added_lines = Vec::new();
+    let mut changed_lines = HashSet::new();
+    let mut cur_new_line = 0usize;
+    let hunk_re = Regex::new(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@").unwrap();
+    for line in diff.lines() {
+        if let Some(cap) = hunk_re.captures(line) {
+            cur_new_line = cap.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+            continue;
+        }
+        if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('+') {
+            added_lines.push(rest.to_string());
+            if cur_new_line > 0 {
+                changed_lines.insert(cur_new_line);
+                cur_new_line += 1;
+            }
+        }
+    }
+    (added_lines.join("\n"), changed_lines)
+}
+
 pub fn evaluate_staged_diff(root: &Path) -> Result<Vec<String>, String> {
     let root_s = root.to_string_lossy().to_string();
     let out = Command::new("git")
@@ -788,30 +1122,33 @@ pub fn evaluate_staged_diff(root: &Path) -> Result<Vec<String>, String> {
     }
     let opts = GuardOptions {
         root: Some(root.to_path_buf()),
+        check_fs: true,
         ..Default::default()
     };
     let mut violations = Vec::new();
     let mut tsx_files = Vec::new();
+    let mut tsx_changed_map: HashMap<String, HashSet<usize>> = HashMap::new();
     for rel in &files {
         let abs = root.join(rel);
-        let content = fs::read_to_string(&abs).unwrap_or_default();
+        let (added_content, changed_set) = extract_staged_added_diff(&root_s, rel);
         let chk = json!({
             "tool_name": "Write",
             "tool_input": {
                 "file_path": abs.to_string_lossy(),
-                "new_content": content
+                "new_content": added_content
             }
         });
         if let Some(reason) = evaluate_boundary_checks(&[chk], &opts) {
             violations.push(format!("{rel}: {reason}"));
         }
         let lower = rel.to_ascii_lowercase();
-        if lower.ends_with(".tsx") || lower.ends_with(".jsx") {
+        if (lower.ends_with(".tsx") || lower.ends_with(".jsx")) && !changed_set.is_empty() {
+            tsx_changed_map.insert(rel.clone(), changed_set);
             tsx_files.push(rel.clone());
         }
     }
     if !tsx_files.is_empty() {
-        let ui_res = audit_tsx_ux_with_options(root, &tsx_files, None, true, 10);
+        let ui_res = audit_tsx_ux_with_options(root, &tsx_files, Some(&tsx_changed_map), true, 10);
         if let Some(arr) = ui_res.get("findings").and_then(|v| v.as_array()) {
             for f in arr {
                 if f.get("severity").and_then(|v| v.as_str()) == Some("broken") {

@@ -4,6 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -319,6 +320,81 @@ pub fn smart_regex_is_match(pattern: &str, text: &str, case_insensitive: bool) -
     }
 }
 
+pub fn redact_secrets(text: &str) -> String {
+    static RE_PWD_EQ: OnceLock<Regex> = OnceLock::new();
+    static RE_JSON_KEY: OnceLock<Regex> = OnceLock::new();
+    static RE_KV: OnceLock<Regex> = OnceLock::new();
+    static RE_PG: OnceLock<Regex> = OnceLock::new();
+    static RE_TOKENS: OnceLock<Regex> = OnceLock::new();
+    static RE_JWT: OnceLock<Regex> = OnceLock::new();
+    static RE_AUTH: OnceLock<Regex> = OnceLock::new();
+
+    let mut out = text.to_string();
+
+    let re_pwd_eq = RE_PWD_EQ.get_or_init(|| Regex::new(r#"(?i)\b(Password=)([^\s;"']+)"#).unwrap());
+    out = re_pwd_eq
+        .replace_all(&out, |c: &regex::Captures| {
+            let val = &c[2];
+            if val.starts_with("[REDACTED") {
+                c[0].to_string()
+            } else {
+                format!("{}[REDACTED]", &c[1])
+            }
+        })
+        .to_string();
+
+    let re_json = RE_JSON_KEY.get_or_init(|| {
+        Regex::new(r#"(?i)("[A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[-_]?key|private[-_]?key|credential)[A-Za-z0-9_.-]*"\s*:\s*)"(?:\\.|[^"\\])*"?"#).unwrap()
+    });
+    out = re_json.replace_all(&out, r#"$1"[REDACTED]""#).to_string();
+
+    let re_kv = RE_KV.get_or_init(|| {
+        Regex::new(r#"(?i)\b((?:password|passwd|pwd|api[-_]?key|client[-_]?secret|secret|token|access[-_]?token|refresh[-_]?token)\s*[:=]\s*)([^\s"'&,;}\]]+)"#).unwrap()
+    });
+    out = re_kv
+        .replace_all(&out, |c: &regex::Captures| {
+            let val = &c[2];
+            if val.starts_with("[REDACTED") || val.starts_with("\"[REDACTED") {
+                c[0].to_string()
+            } else {
+                format!("{}[REDACTED]", &c[1])
+            }
+        })
+        .to_string();
+
+    let re_pg = RE_PG.get_or_init(|| Regex::new(r#"(?i)\bpostgres(?:ql)?://[^\s"'<>]+"#).unwrap());
+    out = re_pg.replace_all(&out, "postgresql://[REDACTED]").to_string();
+
+    let re_tokens = RE_TOKENS.get_or_init(|| {
+        Regex::new(r"\b(?:glpat-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{16})\b").unwrap()
+    });
+    out = re_tokens.replace_all(&out, "[REDACTED]").to_string();
+
+    let re_jwt = RE_JWT.get_or_init(|| Regex::new(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\b").unwrap());
+    out = re_jwt.replace_all(&out, "[REDACTED_JWT]").to_string();
+
+    let re_auth = RE_AUTH.get_or_init(|| Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+").unwrap());
+    out = re_auth.replace_all(&out, "$1 [REDACTED]").to_string();
+    out
+}
+
+pub fn append_with_rotation(file_path: &Path, line: &str, max_bytes: u64) -> std::io::Result<()> {
+    if let Some(parent) = file_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if let Ok(meta) = fs::metadata(file_path) {
+        if meta.len() >= max_bytes {
+            let rotated = PathBuf::from(format!("{}.1", file_path.display()));
+            let _ = fs::rename(file_path, &rotated);
+        }
+    }
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file_path)?;
+    writeln!(f, "{line}")
+}
+
 #[cfg(test)]
 mod common_tests {
     use super::*;
@@ -350,5 +426,36 @@ mod common_tests {
         let route_pat = r#"(?:\.\./)+(?!\.)[^/'"]+/(?:_components|-components)/"#;
         assert!(smart_regex_is_match(route_pat, "../other/_components/Foo", false));
         assert!(!smart_regex_is_match(route_pat, "../../_components/Foo", false));
+    }
+
+    #[test]
+    fn redact_secrets_scrubs_credentials_and_tokens() {
+        let fake_pat = concat!("glpat-", "abcdefghijklmnop");
+        let raw = format!(
+            "Host=127.0.0.1;Password=supersecret postgresql://user:pass@localhost/db Bearer abc.def.ghi {fake_pat}"
+        );
+        let scrubbed = redact_secrets(&raw);
+        assert!(!scrubbed.contains("supersecret"));
+        assert!(!scrubbed.contains("user:pass"));
+        assert!(!scrubbed.contains("abc.def.ghi"));
+        assert!(!scrubbed.contains(fake_pat));
+        assert!(scrubbed.contains("Password=[REDACTED]"));
+        assert!(scrubbed.contains("postgresql://[REDACTED]"));
+        assert!(scrubbed.contains("Bearer [REDACTED]"));
+    }
+
+    #[test]
+    fn append_with_rotation_rotates_at_limit() {
+        let dir = std::env::temp_dir().join(format!("cogain-rot-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("events.jsonl");
+        append_with_rotation(&file, &"a".repeat(60), 100).unwrap();
+        append_with_rotation(&file, &"b".repeat(60), 100).unwrap();
+        append_with_rotation(&file, "third", 100).unwrap();
+        let rotated = dir.join("events.jsonl.1");
+        assert!(rotated.exists());
+        assert_eq!(fs::read_to_string(&file).unwrap().trim(), "third");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -13,7 +13,7 @@ invoke it for ordinary local work.
 
 | Tier | Conditions | Required process |
 | --- | --- | --- |
-| `fast` | One existing domain, local behavior, no risky label | Route directly; source + nearest test/pattern; source evidence, named checks only |
+| `fast` | One existing domain, local behavior, no risky label | Route directly; inspect source + verified `archetype-exemplars.json` (do not copy unvetted neighbor patterns); source evidence, named checks only |
 | `standard` | One owner, multiple local files, no risky label | Short task summary; selective context; source evidence, named checks only |
 | `governed` | Cross-domain, public contract, migration, permission, money, inventory, production, parallel write, or long handoff | Task Manifest, disjoint ownership, source evidence, independent verifier when requested |
 
@@ -31,7 +31,7 @@ Do not add a governed manifest, independent verifier, or multi-slice plan merely
 5. `Ngoài phạm vi & skill cần nạp`: phần cấm chạm, giới hạn lệnh kiểm tra và skill miền cần đọc.
 6. `Mẫu bàn giao`: tệp đã sửa, chẩn đoán LSP lượt cuối, trạng thái Validation và rủi ro còn lại.
 
-Main chỉ mở `.agent/workflows/plan.md` khi tạo mới/mở rộng màn hình, luồng duyệt, báo cáo (để khóa 5 bất biến nghiệp vụ theo `[skill:cogain-screen-archetypes]`), hoặc khi bước sang bậc `governed` / nhiều slice; worker nhận quyết định đã chốt, không nhận lịch sử suy luận hay discovery còn mở.
+Main chỉ mở `.agent/workflows/plan.md` khi tạo mới/mở rộng màn hình, luồng duyệt, báo cáo (để khóa 5 bất biến nghiệp vụ theo `[skill:cogain-screen-archetypes]` và qua cổng UX Blueprint trong `ux-design-brief.md` + `validate_ux_blueprint`), hoặc khi bước sang bậc `governed` / nhiều slice; worker nhận quyết định đã chốt, không nhận lịch sử suy luận hay discovery còn mở.
 
 Read-only returns answer and source citations only, no files absent explicit write permission.
 Single-slice persistence is a compact canonical contract/checkpoint only when handoff/resume or writer dispatch needs it; multi-slice uses overview + TASK.
@@ -66,7 +66,7 @@ Do not repeat scope/acceptance/checks between canonical metadata and prose; gene
    Source trái contract, thiếu symbol hoặc dependency không đáp ứng invariant thì trả Main; không redesign hoặc ghép acceptance từ TASK cha/lịch sử.
 2. The worker returns source evidence and validation status. It runs a command only
    when the user explicitly authorized that action and scope.
-3. The coordinator verifies returned source evidence against canonical TASK `allowed_paths`, `Reuse`, and `Acceptance`. Với bậc `governed` hoặc đợt chạy nhiều nhánh song song, Main bắt buộc thực hiện **Đối chiếu Khớp nối Liên nhánh (`Cross-Slice Seam & Parity Check`)** ngay khi thu bài (kiểm tra khớp ranh giới transaction ngoài - compensation trong, đúng chính xác chữ hoa/thường của query key prefix hiện hữu, không ghi đè callback bước duyệt, khớp tuyệt đối enum/nullability BE ↔ FE và đủ 100% caller dùng chung). Code review is performed only when explicitly requested by the user (using `code-reviewer` / `code-review` or optional read-only `reviewer`).
+3. The coordinator verifies returned source evidence against canonical TASK `allowed_paths`, `Reuse`, and `Acceptance`. Với bậc `governed` hoặc đợt chạy nhiều nhánh song song, Main bắt buộc thực hiện **Đối chiếu Khớp nối Liên nhánh (`Cross-Slice Seam & Parity Check`)** ngay khi thu bài (kiểm tra khớp ranh giới transaction ngoài - compensation trong, đúng chính xác chữ hoa/thường của query key prefix hiện hữu, không ghi đè callback bước duyệt, khớp tuyệt đối enum/nullability BE ↔ FE và đủ 100% caller dùng chung). Khi chạm `.tsx`/UI mới hoặc tái thiết kế, chạy `cogain-fast ui-audit --strict` trước khi nghiệm thu và kiểm `D11` (`checklist/ui-ux.md`) / Visual Gate Playwright khi được yêu cầu. Code review is performed only when explicitly requested by the user (using `code-reviewer` or optional read-only `reviewer`).
 4. When independent verification is active for governed work or explicitly requested, the read-only `verifier` checks a derived v2 manifest against canonical TASK and independently checks its criteria, returning
    `pass`, `fail`, or `blocked` with evidence.
 5. On implementation `fail` against a valid contract, return to the owning worker with one bounded retry within scope.

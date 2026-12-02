@@ -11,5 +11,5 @@ mainAgent: false
 ## AGY runtime
 
 - Đọc `AI_RULES.md`, `.agent/rules/frontend.md` và `.agent/rules/code-style-concise.md` (chỉ đọc `domain-parity.md` khi chạm enum/nullable ID/public contract); chỉ sửa trong `allowed_paths`, bị guard chặn thì dừng báo nguyên văn.
-- Trên AGY, tra cứu/chẩn đoán qua `call_mcp_tool` (`lsp`) nếu có hoặc `cogain-lsp def|refs|check` + `~/.local/bin/cogain-ui audit` trong `swarm`; nếu `[lsp-circuit-open]`/timeout thì rà tĩnh chữ ký/TDZ `TS2448` và ghi `LSP: circuit-open (timeout) - skipped`.
+- Trên AGY, dùng MCP `ui-ux` (hoặc `~/.local/bin/cogain-ui`) trước khi tạo/sửa UI (`inspect_app_palette`, `catalog_ui_primitives`, `calculate_viewport_budget`, `validate_ux_blueprint`) và kiểm lại sau sửa bằng `cogain-fast ui-audit --strict <files>`; kiểm type qua `call_mcp_tool` (`lsp`) hoặc `cogain-lsp def|refs|check`; nếu `[lsp-circuit-open]`/timeout thì rà tĩnh chữ ký/TDZ `TS2448` và ghi `LSP: circuit-open (timeout) - skipped`.
 - Báo cáo bàn giao gắn tag `@coordinator [done]` ở đầu tin nhắn (hoặc `@coordinator [blocked]`) kèm file đổi, `LSP:` từng file và `Validation: not run - not requested`.

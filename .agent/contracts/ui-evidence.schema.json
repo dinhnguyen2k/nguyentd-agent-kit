@@ -84,6 +84,7 @@
         },
         "confirmed_errors": { "type": "array", "items": { "type": "object" } },
         "review_signals": { "type": "array", "items": { "$ref": "#/$defs/signal" } },
+        "dom_metrics": { "type": "object", "additionalProperties": { "type": "number" } },
         "unmet_preconditions": { "type": "array", "items": { "type": "string" } }
       }
     }
@@ -147,7 +148,7 @@
             "required": ["method", "path", "status", "body"],
             "properties": {
               "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"] },
-              "path": { "type": "string", "pattern": "^/api/" },
+              "path": { "type": "string", "pattern": "^/(?:api|v1)/" },
               "status": { "type": "integer", "minimum": 200, "maximum": 599 },
               "body": {}
             }

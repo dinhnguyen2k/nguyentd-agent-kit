@@ -1,12 +1,12 @@
 # Cogain UI Guide
 
 Tài liệu này tổng hợp các quy ước component và token hiện có của Cogain từ `frontend/shared/` và theme ứng dụng.
-Chọn bố cục theo tác vụ, không theo danh sách recipe cố định; đối chiếu `[skill:cogain-screen-archetypes]` khi đúng loại nghiệp vụ và kiểm tra theme của app đích.
+Trước khi thiết kế hoặc viết TSX cho màn hình mới/tái thiết kế, bắt buộc đọc [UX Design Brief](ux-design-brief.md) để chốt 7 điểm Task Brief, surface-fit, control-vs-cardinality và ngân sách tách tệp, đối chiếu `[skill:cogain-screen-archetypes]` và kiểm tra theme app đích qua `ui-ux` MCP.
 
 ## 1. Trạng thái dữ liệu và tương tác
 
 - Mọi màn hình hoặc panel dữ liệu phải xử lý đủ bốn trạng thái: loading, empty, error và disabled.
-- Khi dùng `CustomTable` hoặc `ReportDetailTable` với TanStack Query, phân tách `loading={query.isLoading} fetching={query.isFetching}` (`custom-table.tsx:1697,1703`) để refetch nền không xóa trắng bảng thành skeleton; trạng thái khóa/đã phát hành (`isLocked`) hiển thị badge/chỉ báo trạng thái sạch thay vì checklist lỗi đỏ.
+- Khi dùng `CustomTable` hoặc `ReportDetailTable` với TanStack Query, phân tách `loading={query.isLoading} fetching={query.isFetching}` (`custom-table.tsx:1768-1769`) để refetch nền giữ dữ liệu hiện có (`opacity-65` kèm thanh tải mảnh) thay vì xóa trắng bảng thành skeleton; khi query bật `placeholderData: (prev) => prev` (hoặc `keepPreviousData`), lúc đổi trang/bộ lọc `isLoading` vẫn là `false` còn `isFetching` và `isPlaceholderData` là `true`, nên cần kiểm tra `query.isPlaceholderData` nếu màn hình cần khóa chuyển trang tiếp hoặc chặn thao tác trên dữ liệu tạm cũ; trạng thái khóa/đã phát hành (`isLocked`) hiển thị badge/chỉ báo trạng thái sạch thay vì checklist lỗi đỏ.
 - Tránh để tổng nhóm 1 dòng (`group.count === 1`) khi thông tin dòng đã hiển thị đủ trên dòng đơn.
 - Panel chi tiết (như vùng detail của `MasterDetailLayout`) dùng `QueryStateGate` (`frontend/shared/components/query-state-gate.tsx`).
 - Khi dùng `QueryStateGate`, bắt buộc kiểm tra `selected` trước `isLoading` vì TanStack Query v5 để query disabled ở `status === 'pending'` nên đảo thứ tự sẽ gây treo trạng thái tải vĩnh viễn.
@@ -52,21 +52,22 @@ Chọn bố cục theo tác vụ, không theo danh sách recipe cố định; đ
 ## 4. Control, bộ lọc và form
 
 - Giữ nguyên chuẩn kích thước và hình khối của `frontend/shared/ui/`: control cao `h-9` (mặc định) và `h-8` (compact `sm`), bo góc `rounded-md`, vòng focus `focus-visible:ring-[3px]`.
-- `Button` giữ mặc định `variant="default"`, nút phá hủy dùng `variant="destructive"` nền đặc, giữ nguyên `transition-all` và `whitespace-nowrap`.
+- `Button` giữ mặc định `variant="default"`, nút phá hủy dùng `variant="destructive"` nền đặc, giữ nguyên `transition-all` và `whitespace-nowrap` (đã có sẵn trong `Button`, không lặp lại ở callsite).
 - Không thay đổi chiều mũi tên sắp xếp trên header của `frontend/shared/components/custom-table.tsx`.
-- Ô chọn danh mục có phân trang từ API dùng `LazyCombobox` (`frontend/shared/components/lazy-combobox.tsx`).
+- Chọn control theo số lượng phương án: `2-5` nhãn ngắn dùng `SwitchButton` (`@shared/ui/switch-button`) hoặc `RadioGroup` (`@shared/ui/radio-group`, không dùng `@shared/ui/radio` cũ); `6-30` mục có sẵn dùng `CustomSelect` (`@shared/components/custom/custom-select`, prop `onChangeValue`); `> 30` mục hoặc tìm qua API dùng `LazyCombobox` (`@shared/components/lazy-combobox`, không dùng deprecated `@shared/components/async-combobox`).
 - Khi sửa bản ghi hoặc hydrate từ URL/chi tiết, luôn truyền `selectedOption` vào `LazyCombobox` để hiển thị nhãn ngay lập tức trước khi người dùng mở dropdown.
-- Bộ lọc nâng cao trên thanh công cụ dùng `FilterPopoverLayout` (`frontend/shared/components/filter-popover-layout.tsx`) kết hợp `FilterField`.
+- Bộ lọc nâng cao trên thanh công cụ dùng `TableToolbar filters` / `FilterPopoverLayout` (`@shared/components/filter-popover-layout`), tránh import mới deprecated `@shared/components/filter-field`. Giải thích ngắn dùng `InfoTooltip` (`@shared/components/info-tooltip`).
 - Trường nhập số dùng `NumericInput` (`frontend/shared/ui/numeric-input.tsx`), không dùng native `<input type="number">`.
-- Form dùng React Hook Form + `zodResolver` với các primitive trong `frontend/shared/ui/form.tsx` (`Form`, `FormField`, `FormItem`, `FormLabel`, `FormMessage`).
+- Form dùng React Hook Form + `zodResolver` với `frontend/shared/ui/form.tsx` (`Form`, `FormField`, `FormItem`, `FormLabel`, `FormMessage`), kết hợp `FormTitle` (`@shared/ui/form-title`), `FormFooterAction` (`@shared/components/custom/form-footer-action`), `FormTabsSection` (`@shared/components/form-tabs-section`), `CollapsibleInfoGrid` (`@shared/components/custom/collapsible-info-grid`).
 - Câu lỗi validate phải hiển thị ngay dưới ô nhập qua `FormMessage`; không đưa câu lỗi vào `placeholder` hay `tooltip`.
 - Trong nhóm tab hoặc dialog form nhiều bước, giữ nguyên hiển thị lỗi rõ ở từng trường và không làm mất dữ liệu người dùng vừa nhập khi có lỗi từ server.
 - Mọi `<label>` gắn đúng `htmlFor` trùng với `id` của control để bấm vào nhãn là focus đúng ô nhập.
-- Giữ nguyên quy ước placeholder bắt đầu bằng `Nhập...` và khai báo đủ locale key `vi` / `en`.
+- Giữ nguyên quy ước placeholder bắt đầu bằng `Nhập...` và khai báo đủ locale key `vi` / `en`, không rò tên kỹ thuật nội bộ vào nhãn hiển thị.
 
 ## 5. Lớp nổi và thao tác dòng
 
-- Hộp thoại và panel trượt phải dùng `Dialog` (`frontend/shared/ui/dialog.tsx`), `Sheet` (`frontend/shared/ui/sheet.tsx`), `PopConfirm` (`frontend/shared/components/pop-confirm.tsx`) hoặc `DeleteConfirm` (`frontend/shared/components/delete-confirm.tsx`).
+- Hộp thoại và panel trượt phải dùng `Dialog` (`frontend/shared/ui/dialog.tsx`, gồm `DialogBody` cho vùng cuộn), `Sheet` (`frontend/shared/ui/sheet.tsx`), `PopConfirm` (`@shared/components/pop-confirm`), `ActionConfirmDialog` (`@shared/components/action-confirm-dialog`) hoặc `DeleteConfirm` (`@shared/components/delete-confirm`); tránh `@shared/components/action-confirm` cũ.
+- `DialogContent` mặc định `showCloseButton={true}`, còn `SheetContent` luôn tự render nút đóng `X` (không nhận prop `showCloseButton`): không tự vẽ nút `X` thứ hai trong header.
 - Cấm tự dựng backdrop bằng `position: fixed` vì sẽ mất focus trap, khóa cuộn nền và quản lý phím `Esc` của Radix.
 - Mọi portal Radix (`DialogPortal`, `SheetPortal`, `Select`, `Popover`, `HoverCard`, `AlertDialog`) phải truyền container qua `getPortalContainer()` từ `@shared/lib`.
 - Cơ chế `getPortalContainer()` giữ overlay nằm trong `#app-scale` (`frontend/erp/src/index.css`) để đồng bộ tỷ lệ zoom và không bị lệch tọa độ.
@@ -76,7 +77,7 @@ Chọn bố cục theo tác vụ, không theo danh sách recipe cố định; đ
 - `RowActionsConfig` hỗ trợ `onView`, `onEdit`, `onDelete`, `canView`, `canUpdate`, `canDelete`, `editDisabledReason`, `deleteDisabledReason` và tự co số nút hiển thị theo bề rộng bảng (`maxVisible` mặc định 3, co còn 2 dưới 768px và 1 dưới 480px); mọi `ActionItem` dùng `element` tùy biến phải khai báo `width` dương hữu hạn.
 - `CustomSelect` (`@shared/components/custom/custom-select`) nhận prop **`onChangeValue`** (KHÔNG phải `onValueChange` như `LazyCombobox`).
 - Cấm tự dựng cột `id: 'actions'` và state `DeleteConfirm` riêng trong từng route danh sách.
-- Bảng con nhập liệu (`useFieldArray`) dùng `ResizableWrapTable` (`frontend/shared/components/resizable-wrap-table.tsx`) với `headerVariant="sub-primary"`, `isSubTable`, `disableEntryAnimation` và `useFieldRowActions` (`frontend/shared/hooks/use-field-row-actions.ts`); lưu ý bug hiện hữu tại `resizable-wrap-table.tsx:1547-1558` render `footer=` ngoài `</table>`, nên tránh thêm mới `footer=` trên `ResizableWrapTable` (dùng summary bar riêng hoặc `CustomTable enableFooter`).
+- Bảng con nhập liệu (`useFieldArray`) dùng `ResizableWrapTable` (`frontend/shared/components/resizable-wrap-table.tsx`) với `headerVariant="sub-primary"`, `isSubTable`, `disableEntryAnimation` và `useFieldRowActions` (`frontend/shared/hooks/use-field-row-actions.ts`); lưu ý bug hiện hữu tại `resizable-wrap-table.tsx:1602` render `footer=` ngoài `</table>`, nên tránh thêm mới `footer=` trên `ResizableWrapTable` (dùng summary bar riêng hoặc `CustomTable enableFooter`).
 - Khóa cứng độ rộng pixel cho cột checkbox (`40px`), cột `STT` (`defaultWidth: 48, minWidth: 48, maxWidth: 48`) và cột `Thao tác`, chỉ phân bổ phần dư khung nhìn cho các cột dữ liệu co giãn.
 - Mọi thao tác xóa hàng loạt (`Xóa hết` hoặc xóa các dòng đang chọn) trên bảng nhập liệu nháp không thể hoàn tác bắt buộc phải xác nhận qua `DeleteConfirm` trước khi thực thi.
 
@@ -87,7 +88,7 @@ Chọn bố cục theo tác vụ, không theo danh sách recipe cố định; đ
 - Cấm khai báo component con bên trong thân hàm render của component cha vì gây unmount và remount toàn bộ nhánh DOM mỗi lần render lại.
 - Cấm truyền hàm component inline vào prop `components={{ Root: (...) => ..., Day: (...) => ... }}` của thư viện giao diện (`react-day-picker` trong `Calendar`, bảng/lưới) kể cả khi bọc trong `useMemo` phụ thuộc state động, vì đổi tham chiếu hàm làm hủy và dựng lại toàn bộ nhánh DOM con.
 - Bắt buộc đưa các slot component của thư viện giao diện ra cấp module kết hợp Context và `React.memo` với prop nguyên thủy.
-- Trên `Combobox` dùng danh mục có cache, truyền `query.isLoading` thay vì `query.isFetching` vào prop `loading` để lần làm tươi ngầm không làm nháy vòng xoay hoặc ẩn nhãn đã chọn trên các dòng bảng.
+- Trên `Combobox` (`frontend/shared/ui/combobox.tsx`), tách rõ 2 trường hợp khi truyền prop `loading`: (1) danh mục tải 1 lần có cache (`useQuery`, không dùng `onBottomReached`) truyền `loading={query.isLoading}` để lần làm tươi ngầm không làm nháy vòng xoay trên nút trigger và tạm ẩn nút xóa; (2) phân trang cuộn vô hạn (`onBottomReached` / `useInfiniteQuery`) hoặc tìm kiếm phía server thì ưu tiên dùng `LazyCombobox` (đã tự chặn gọi trùng bằng `isFetchingNextPage` và hiện vòng xoay ở `extraFooter`), còn khi dùng trực tiếp `Combobox` cần truyền `loading={isLoading || isFetchingNextPage}` (hoặc tự chặn gọi trùng trong `onBottomReached`) vì `Combobox` dựa vào `loading` cho chốt chặn `isLoadingRef` khi cuộn tới đáy và vòng xoay cuối danh sách.
 - Không mount sẵn `Tooltip` hoặc `Popover` trên hàng nghìn ô bảng khi chưa hover hoặc tương tác.
 - Giữ callback, cột `useMemo` và bảng tra cứu `O(1)` ổn định để tránh khóa main thread khi render bảng dữ liệu lớn.
 - Không gọi `console.log` dữ liệu mảng hoặc object kích thước lớn trên môi trường Production.

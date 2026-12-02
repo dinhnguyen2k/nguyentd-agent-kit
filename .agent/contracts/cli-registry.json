@@ -33,7 +33,7 @@
     },
     {
       "id": "append-error",
-      "owner_skill": "log-error",
+      "owner_skill": "cogain-agent-gotchas",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["append-error"],
       "runtime": "bash",
@@ -53,7 +53,7 @@
     },
     {
       "id": "check-dispatch",
-      "owner_skill": "orchestrate",
+      "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["check-dispatch"],
       "runtime": "bash",
@@ -101,7 +101,7 @@
     },
     {
       "id": "csharp-standards-sync",
-      "owner_skill": "csharp-latest-standards",
+      "owner_skill": "backend-development",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["csharp-docs-sync"],
       "runtime": "bash",
@@ -111,7 +111,7 @@
     },
     {
       "id": "cogain-ui",
-      "owner_skill": "frontend-design",
+      "owner_skill": "frontend-development",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["ui"],
       "runtime": "bash",
@@ -121,7 +121,7 @@
     },
     {
       "id": "ui-audit",
-      "owner_skill": "frontend-design",
+      "owner_skill": "frontend-development",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["ui-audit"],
       "runtime": "bash",
@@ -131,7 +131,7 @@
     },
     {
       "id": "ui-mcp",
-      "owner_skill": "mcp-builder",
+      "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["ui-mcp"],
       "runtime": "bash",
@@ -151,7 +151,7 @@
     },
     {
       "id": "validate-system",
-      "owner_skill": "update-docs",
+      "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["validate-system"],
       "runtime": "bash",
@@ -160,8 +160,28 @@
       "help_check": true
     },
     {
+      "id": "bench-static",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["bench-static"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "session-bench",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["session-bench"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
       "id": "sync-kit",
-      "owner_skill": "update-docs",
+      "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["sync-kit"],
       "runtime": "bash",
@@ -171,7 +191,7 @@
     },
     {
       "id": "guard",
-      "owner_skill": "orchestrate",
+      "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["guard"],
       "runtime": "bash",
@@ -181,7 +201,7 @@
     },
     {
       "id": "task-contract",
-      "owner_skill": "plan",
+      "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["task-contract"],
       "runtime": "bash",
@@ -191,7 +211,7 @@
     },
     {
       "id": "dispatch-contract",
-      "owner_skill": "orchestrate",
+      "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["dispatch-contract"],
       "runtime": "bash",
@@ -201,7 +221,7 @@
     },
     {
       "id": "lifecycle",
-      "owner_skill": "orchestrate",
+      "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["lifecycle"],
       "runtime": "bash",
@@ -231,7 +251,7 @@
     },
     {
       "id": "lsp-mcp",
-      "owner_skill": "mcp-builder",
+      "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["lsp-mcp"],
       "runtime": "bash",
@@ -251,7 +271,7 @@
     },
     {
       "id": "hook",
-      "owner_skill": "orchestrate",
+      "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["hook"],
       "runtime": "bash",
@@ -261,12 +281,42 @@
     },
     {
       "id": "ci-evidence",
-      "owner_skill": "lint-and-validate",
+      "owner_skill": "code-reviewer",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["ci-evidence"],
       "runtime": "bash",
       "mode": "ci-evidence",
       "standalone_kit": false,
+      "help_check": true
+    },
+    {
+      "id": "feedback",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["feedback"],
+      "runtime": "bash",
+      "mode": "preview-apply",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "friction",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["friction"],
+      "runtime": "bash",
+      "mode": "preview-apply",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "rule-propose",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["rule-propose"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
       "help_check": true
     },
     {

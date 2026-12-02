@@ -26,7 +26,7 @@ cogain-fast api-probe get --url http://localhost:5000/api/... --check-autofilter
 - Identify consumers first (UI app, sibling microservice via gRPC, or external integration).
 - Keep response envelopes consistent (`Result<T>` / `PagedResult<T>`, HTTP 400 for business validation); never invent endpoints or expose raw internal exceptions.
 - Check backward compatibility before removing/renaming fields or changing field numbers (`.proto`), and update `RequiredServiceVersions` / `REQUIRED_BACKEND_VERSIONS` when bumping service floor.
-- Related: `[skill:backend-development]`, `[skill:postgresql]`, `[skill:security]`.
+- Related: `[skill:backend-development]`, `[skill:postgresql]`, `[skill:code-reviewer]`.
 
 ## 3. Modules (Load On Demand)
 [api-style](api-style.md) | [rest](rest.md) | [response](response.md) | [versioning](versioning.md) | [auth](auth.md) | [rate-limiting](rate-limiting.md) | [documentation](documentation.md) | [security-testing](security-testing.md)

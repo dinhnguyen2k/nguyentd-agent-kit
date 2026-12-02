@@ -28,7 +28,7 @@ $ARGUMENTS
 - **Action**: Read the Stack Trace or Terminal Logs. Trace **toàn trình chuỗi gọi, ranh giới giao dịch/bù trừ/retry, bộ nhớ đệm và sự kiện bất đồng bộ** từ đầu đến cuối thay vì dừng ngay ở dòng báo lỗi đầu tiên (`file:line`).
 - **Action**: Quét nhanh các hàm/dịch vụ anh em dùng cùng mẫu trong phân hệ (`rg` hoặc `cogain-fast inventory --mode callers --symbol <Tên>`) để phát hiện luôn các điểm khác mắc cùng một lỗi gốc.
 - **Action**: Use "The 5 Whys" to form a hypothesis about the root cause.
-- **DNA Link**: Consult `rules/error-logging.md` to see if this is a known recurring issue.
+- **Error Log Lookup**: Tra cứu nhanh `.planning/errors/ERRORS.md` bằng `cogain-fast append-error search --query "<từ khóa>"` để kế thừa nguyên nhân gốc nếu là lỗi hệ thống lặp lại.
 
 ## 🟡 PHASE 2: Strategic Instrumentation (If needed)
 
@@ -63,7 +63,7 @@ $ARGUMENTS
 
 - **Action**: Kiểm tra chẩn đoán tĩnh (LSP syntax/type/compile) trên file vừa sửa nếu môi trường hỗ trợ. **KHÔNG** tự khởi động app, chạy build hoặc chạy test sau khi sửa; chỉ `verifier`/`test-author` chạy test khi user yêu cầu đích danh (`R1`, `AI_RULES.md` §2). Nếu không có yêu cầu, ghi `Validation: not run - not requested`.
 - **Reporting**: Trả debug evidence trong câu trả lời.
-  Khi user yêu cầu ghi lỗi, dùng `.planning/errors/ERRORS.md` và `rules/error-logging.md` cho incident material mới; giữ log/root cause/fix và kết quả thực sự quan sát, không secret.
+  Khi lỗi mang tính hệ thống hoặc lọt qua test (`>= 2` lần hoặc escaped), ghi nhận phản hồi bằng `cogain-fast feedback add --source manual-test|review ...` rồi tra trùng và ghi 1 entry vào `.planning/errors/ERRORS.md` qua `cogain-fast append-error append --feedback <FB-ID> ...` (giữ entry cũ, che secrets/PII, luôn nâng cấp theo thang `L1 -> L2 -> L3 -> L4` thay vì nhồi prompt).
   Link evidence cần thiết từ overview hiện có, không tạo report lặp; gate/CI evidence giữ immutable, không sửa kết quả cũ.
 
 ---

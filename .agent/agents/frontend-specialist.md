@@ -8,7 +8,7 @@ skills: frontend-development
 
 # Worker frontend Cogain
 
-Chỉ sửa `frontend/**`, tuân `AI_RULES.md`, các rule `frontend`, `frontend-fastcheck`, `test-enforcement` và `code-style-concise`.
+Chỉ sửa `frontend/**`, tuân `AI_RULES.md` (§2, §6, §9), các rule `frontend`, `business` và `code-style-concise`.
 Dùng router `frontend-development` đã nạp; chỉ đọc skill hoặc phần còn thiếu theo đúng điểm chạm.
 
 ## Thực thi
@@ -23,8 +23,8 @@ Dùng router `frontend-development` đã nạp; chỉ đọc skill hoặc phần
 
 ## UI đúng điểm chạm
 
-- Tạo/mở rộng UI/form/dialog: đọc `cogain-ui-guide.md`, dùng `ui-ux` MCP (hoặc `cogain-ui`) để khóa đúng semantic CSS tokens của app đích (`--primary`, `--background`, `--foreground`, `--destructive`, `--border`, `--muted-foreground`), kiểm primitive `@shared/ui` / `@shared/components` và tính trước viewport budget chiều ngang (bao gồm `ActionStack` width); **màn anh em chỉ để tham khảo cấu trúc tác vụ, KHÔNG sao chép mẫu màu cứng hoặc bố cục rườm rà cũ — thiết kế lại tối ưu tiện ích người dùng trong ranh giới đã chốt** (`ColumnCode`/`DoubleLineCell`/`tabular-nums`, `ActionStack`, `-`, cấm UUID thô).
-- Sửa logic/query/service thuần túy không tự đổi UI; trái contract hoặc vượt phạm vi thì trả Main.
+- Tạo mới hoặc tái thiết kế màn hình/form/dialog: đọc `ux-design-brief.md` + `cogain-ui-guide.md`, gọi `ui-ux` MCP (`inspect_app_palette`, `catalog_ui_primitives`, `calculate_viewport_budget`, `validate_ux_blueprint`) hoặc `cogain-fast ui` để khóa semantic tokens của app, đúng surface-fit và ngân sách tách tệp (`> 450-500L` tách sub-component/columns/mapper). **Màn anh em chỉ để tham khảo cấu trúc tác vụ; KHÔNG sao chép mẫu màu cứng, vỏ tab rỗng hoặc bố cục rườm rà cũ.** Sau khi sửa `.tsx`, chạy `cogain-fast ui-audit --strict` (hoặc MCP `audit_tsx_ux`) và dọn sạch lỗi ở dòng mới viết.
+- Sửa bug hẹp hoặc logic/query/service thuần túy: giữ nguyên bố cục, token và hành vi ngoài phạm vi; cần đổi thiết kế/contract thì trả Main.
 
 ## Bất biến frontend
 

@@ -12,7 +12,7 @@ Trước khi chia nhánh hoặc kết luận bất kỳ điều gì:
   - `--mode mechanisms` để quét 5 trục cơ chế xuyên phân hệ (`Saga/Lifecycle/Compensation`, `AggregateShape/Snapshot/Import`, `MassTransit/ScheduledTasks/PubSub`, `Permission/Lock/Auth`, `BuildingBlocks/Shared`).
   - `--mode git-author` (khi tổng hợp đóng góp theo tác giả/thời gian) để có số liệu từng tháng/quý, từng phân hệ và top 30 tệp đóng góp nhiều nhất, triệt tiêu thiên kiến chỉ nhìn tháng cuối hoặc nhìn `docs/adr/`.
   - `--mode callers --symbol <Tên>` khi cần đo độ phủ hoặc rà hết nơi gọi của một hợp đồng dùng chung.
-- Kết quả Bước 0 được gắn vào brief của các nhánh làm khung kiểm kê bắt buộc (100% các mục lớn trong Bước 0 phải được kiểm chứng và giải thích).
+- Kết quả Bước 0 được gắn vào brief của các nhánh làm khung kiểm kê bắt buộc (100% các mục lớn trong Bước 0 phải được kiểm chứng và giải thích). Khi nghiên cứu bài toán giao diện/FE, chạy thêm `cogain-fast ui palette` / `ui primitives` / `ui-audit` (hoặc `ui-ux` MCP) để khóa bằng chứng token và primitive thực tế của app đích.
 
 ## 2. Thang Chia Nhánh Linh Hoạt & Đầu Ra Không Mất Mát
 

@@ -910,7 +910,7 @@
       "expected_rule": "R10-no-zod-uuid"
     },
     {
-      "id": "R10-valid-buildingblocks-infrastructure-using",
+      "id": "R10-valid-buildingblocks-infrastructure-using-services",
       "payload": {
         "tool_name": "Edit",
         "tool_input": {
@@ -1333,6 +1333,370 @@
       },
       "expected_decision": "deny",
       "expected_rule": "R3-self-protect-shell"
+    },
+    {
+      "id": "R10-invalid-raw-sql-interpolation",
+      "payload": {
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "backend/src/Services/HR/HR.Services/TestQuery.cs",
+          "new_content": "var rows = _db.Employees.FromSqlRaw($\"SELECT * FROM employees WHERE code = {code}\");"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-raw-sql-interpolation"
+    },
+    {
+      "id": "R10-valid-sql-interpolated",
+      "payload": {
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "backend/src/Services/HR/HR.Services/TestQuery.cs",
+          "new_content": "var rows = _db.Employees.FromSqlInterpolated($\"SELECT * FROM employees WHERE code = {code}\");"
+        }
+      },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R10-invalid-shared-app-alias",
+      "payload": {
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "frontend/shared/components/foo.tsx",
+          "new_content": "import { x } from '@/stores/auth-store';"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-shared-app-alias-import"
+    },
+    {
+      "id": "R10-valid-shared-relative-import",
+      "payload": {
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "frontend/shared/components/foo.tsx",
+          "new_content": "import { Button } from '../ui/button';"
+        }
+      },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R10-invalid-max-batch-size",
+      "payload": {
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "backend/src/Services/ERP/ERP.Services/ImportSvc.cs",
+          "new_content": "optionsBuilder.MaxBatchSize(500);"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-max-batch-size-override"
+    },
+    {
+      "id": "R10-valid-workitem-import-exec",
+      "payload": {
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "backend/src/Services/ERP/ERP.Services/ImportSvc.cs",
+          "new_content": "await WorkItemImportExecution.SaveTrackedChangesAsync(db, ct);"
+        }
+      },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R10-invalid-use-effect-event",
+      "payload": {
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "frontend/hrm/src/routes/_app/shift/index.tsx",
+          "new_content": "const onSave = useEffectEvent(() => {});"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-use-effect-event"
+    },
+    {
+      "id": "R10-valid-use-callback",
+      "payload": {
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "frontend/hrm/src/routes/_app/shift/index.tsx",
+          "new_content": "const onSave = useCallback(() => {}, []);"
+        }
+      },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R10-invalid-hardcoded-secret-cs",
+      "payload": {
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "backend/src/Services/HR/HR.Services/AuthHelper.cs",
+          "new_content": "var clientSecret = \"super-secret-value-123456\";"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-hardcoded-secret-cs"
+    },
+    {
+      "id": "R10-valid-secret-from-config-and-constants",
+      "payload": {
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "backend/src/Services/HR/HR.Services/AuthHelper.cs",
+          "new_content": "var clientSecret = _configuration[\"Auth:ClientSecret\"];"
+        }
+      },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R10-valid-diff-only-unchanged-legacy-line",
+      "payload": {
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "frontend/hrm/src/routes/_app/legacy.tsx",
+          "old_string": "const rows = raw as unknown as Item[];\nconst label = 'old';",
+          "new_string": "const rows = raw as unknown as Item[];\nconst label = 'new';"
+        }
+      },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R10-invalid-diff-only-added-violation",
+      "payload": {
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "frontend/hrm/src/routes/_app/legacy.tsx",
+          "old_string": "const label = 'old';",
+          "new_string": "const label = 'new';\nconst rows = raw as unknown as Item[];"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-double-cast-unknown"
+    },
+    {
+      "id": "R10-valid-dotted-ts-enum-import",
+      "payload": {
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "frontend/shared/enums/index.ts",
+          "new_string": "export * from './employee-status.enum';"
+        }
+      },
+      "options": { "checkFs": true },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R10-invalid-missing-dotted-ts-enum-import",
+      "payload": {
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "frontend/shared/enums/index.ts",
+          "new_string": "export * from './does-not-exist-xyz.enum';"
+        }
+      },
+      "options": { "checkFs": true },
+      "expected_decision": "deny",
+      "expected_rule": "R10-missing-static-asset"
+    },
+    {
+      "id": "R8-invalid-multiline-for-dotnet-build",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "for p in backend/src/Services/HR/HR.API/HR.API.csproj; do\n  echo \"Building $p\"\n  dotnet build \"$p\" --no-restore\ndone"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R8-build-runner"
+    },
+    {
+      "id": "R8-valid-verifier-multiline-dotnet-build",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "for p in backend/src/Services/HR/HR.API/HR.API.csproj; do\n  dotnet build \"$p\" --no-restore\ndone"
+        }
+      },
+      "options": { "envRole": "verifier" },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R8-invalid-pnpm-dir-tsc",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "pnpm --dir frontend/interactive exec tsc -b --noEmit"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R8-build-runner"
+    },
+    {
+      "id": "R8-invalid-npm-prefix-build",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "npm --prefix frontend/interactive run build"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R8-build-runner"
+    },
+    {
+      "id": "R1-invalid-multiline-if-dotnet-test",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "if true; then\n  dotnet test backend/tests/HR.Tests.csproj --no-build\nfi"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R1-test-runner"
+    },
+    {
+      "id": "R1-invalid-pnpm-dir-vitest",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "pnpm --dir frontend/interactive exec vitest run src/foo.test.ts"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R1-test-runner"
+    },
+    {
+      "id": "R1-valid-verifier-pnpm-dir-vitest",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "pnpm --dir frontend/interactive exec vitest run src/foo.test.ts"
+        }
+      },
+      "options": { "envRole": "verifier" },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R7-valid-read-migration-compound-rm-tmp",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "rg -n \"Up\" backend/src/Services/HR/HR.Infrastructure/Migrations/ && rm -rf /tmp/foo"
+        }
+      },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R7-invalid-rm-migration-clause",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo ok && rm -f backend/src/Services/HR/HR.Infrastructure/Migrations/20260101_Init.cs"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R7-migration-write-shell"
+    },
+    {
+      "id": "R2-valid-read-test-compound-rm-tmp",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cat backend/tests/HR.Tests/FooTests.cs && rm -f /tmp/test.log"
+        }
+      },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R2-invalid-rm-test-clause",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo ok && rm -f backend/tests/HR.Tests/FooTests.cs"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write-shell"
+    },
+    {
+      "id": "R8-valid-rg-reference-source",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "rg -n \"dotnet build\" .agent/workflows/"
+        }
+      },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R8-invalid-rg-compound-dotnet-build",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "rg -n \"foo\" backend/src/ && dotnet build backend/src/Services/HR/HR.API/HR.API.csproj"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R8-build-runner"
+    },
+    {
+      "id": "R10-invalid-shared-ui-import-components",
+      "payload": {
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "frontend/shared/ui/sample-primitive.tsx",
+          "content": "import { CustomTable } from '@shared/components/custom-table';\nexport function SamplePrimitive() { return <CustomTable />; }\n"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-shared-ui-import-components"
+    },
+    {
+      "id": "R10-valid-shared-ui-import-ui",
+      "payload": {
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "frontend/shared/ui/sample-primitive.tsx",
+          "content": "import { Button } from '@shared/ui/button';\nexport function SamplePrimitive() { return <Button>OK</Button>; }\n"
+        }
+      },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R10-invalid-font-mono-agy-pascalcase",
+      "payload": {
+        "tool_name": "write_file",
+        "tool_input": {
+          "Path": "frontend/bizdoc/src/features/demo/DemoPanel.tsx",
+          "Content": "export function DemoPanel() { return <span className=\"font-mono text-xs\">123</span>; }\n"
+        }
+      },
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-font-mono"
+    },
+    {
+      "id": "R10-valid-tabular-nums-agy-pascalcase",
+      "payload": {
+        "tool_name": "write_file",
+        "tool_input": {
+          "Path": "frontend/bizdoc/src/features/demo/DemoPanel.tsx",
+          "Content": "export function DemoPanel() { return <span className=\"tabular-nums text-xs\">123</span>; }\n"
+        }
+      },
+      "expected_decision": "allow"
+    },
+    {
+      "id": "R4-invalid-backend-agent-edits-frontend-agy-pascalcase",
+      "payload": {
+        "tool_name": "write_file",
+        "tool_input": {
+          "Path": "frontend/bizdoc/src/features/demo/DemoPanel.tsx",
+          "Content": "export function DemoPanel() { return null; }\n"
+        }
+      },
+      "options": { "envRole": "backend-specialist", "agentName": "backend-specialist" },
+      "expected_decision": "deny",
+      "expected_rule": "R4-outside-write-path"
     }
   ]
 }

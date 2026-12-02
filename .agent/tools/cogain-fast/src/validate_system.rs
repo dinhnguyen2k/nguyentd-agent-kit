@@ -758,6 +758,35 @@ fn validate_evals_and_rules(ctx: &mut ValidatorCtx) {
             }
         }
     }
+
+    // Check dead `.agent/rules/<file>.md` references across core rules, workflows, AGY headers & registry
+    static RULE_REF_RE: OnceLock<Regex> = OnceLock::new();
+    let rule_ref_re =
+        RULE_REF_RE.get_or_init(|| Regex::new(r"\.agent/rules/([A-Za-z0-9_.-]+\.md)").unwrap());
+    let mut files_to_scan: Vec<PathBuf> = vec![
+        ctx.root.join("AI_RULES.md"),
+        ctx.root.join("AGENTS.md"),
+        ctx.root.join(".agent/contracts/agent-registry.json"),
+    ];
+    files_to_scan.extend(walk_matching(&ctx.workflow_root, &|p| has_ext(p, ".md")));
+    files_to_scan.extend(walk_matching(
+        &ctx.root.join(".agent/harness/agy/agents"),
+        &|p| has_ext(p, ".md"),
+    ));
+    for fpath in files_to_scan {
+        let Ok(content) = fs::read_to_string(&fpath) else {
+            continue;
+        };
+        let label = ctx.rel(&fpath);
+        for cap in rule_ref_re.captures_iter(&content) {
+            let rfile = &cap[1];
+            if !rules_dir.join(rfile).exists() {
+                ctx.errors.push(format!(
+                    "{label}: dead rule reference '.agent/rules/{rfile}'"
+                ));
+            }
+        }
+    }
 }
 
 fn validate_harness_links(ctx: &mut ValidatorCtx) {
@@ -1625,6 +1654,39 @@ fn validate_metrics_schema(ctx: &mut ValidatorCtx) {
             ));
         }
     }
+
+    for (rel, req_fields) in [
+        (
+            ".agent/contracts/agent-event.schema.json",
+            ["v", "ts", "kind", "role", "rule_id"].as_slice(),
+        ),
+        (
+            ".agent/contracts/feedback.schema.json",
+            ["v", "id", "at", "source", "escaped", "scope", "symptom", "status"].as_slice(),
+        ),
+    ] {
+        let p = ctx.root.join(rel);
+        if !p.exists() {
+            ctx.errors.push(format!("{rel}: missing learning loop schema"));
+            continue;
+        }
+        let Some(sch) = ctx.read_json(&p) else {
+            continue;
+        };
+        if sch.get("$schema").and_then(|v| v.as_str()).map(|s| s.is_empty()).unwrap_or(true) {
+            ctx.errors.push(format!("{rel}: '$schema' is required"));
+        }
+        let sreq: HashSet<String> = sch
+            .get("required")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        for f in req_fields {
+            if !sreq.contains(*f) {
+                ctx.errors.push(format!("{rel}: required field '{f}' is missing"));
+            }
+        }
+    }
 }
 
 fn validate_context_policy(ctx: &mut ValidatorCtx) {
@@ -1772,6 +1834,7 @@ fn parse_ymd_start_secs(ymd: &str) -> Option<u64> {
 }
 
 fn validate_guard_fixtures_and_allowlist(ctx: &mut ValidatorCtx) {
+    let mut deny_rules: HashSet<String> = HashSet::new();
     let fixtures_path = ctx.root.join(".agent/evals/guard-fixtures.json");
     if !fixtures_path.exists() {
         ctx.errors.push(
@@ -1785,6 +1848,7 @@ fn validate_guard_fixtures_and_allowlist(ctx: &mut ValidatorCtx) {
                 ".agent/evals/guard-fixtures.json: cases[] must be a non-empty array".to_string(),
             );
         } else {
+            let mut seen_ids: HashSet<String> = HashSet::new();
             for tc in cases.unwrap() {
                 let id = tc.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let payload = tc.get("payload");
@@ -1798,6 +1862,16 @@ fn validate_guard_fixtures_and_allowlist(ctx: &mut ValidatorCtx) {
                             .to_string(),
                     );
                     continue;
+                }
+                if !seen_ids.insert(id.to_string()) {
+                    ctx.errors.push(format!(
+                        ".agent/evals/guard-fixtures.json:{id}: duplicate fixture id"
+                    ));
+                }
+                if expected_decision == "deny" {
+                    if let Some(er) = tc.get("expected_rule").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        deny_rules.insert(er.to_string());
+                    }
                 }
                 let tc_opts = tc.get("options");
                 let check_fs = tc_opts
@@ -1837,6 +1911,7 @@ fn validate_guard_fixtures_and_allowlist(ctx: &mut ValidatorCtx) {
                         .and_then(|v| v.as_array())
                         .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                         .unwrap_or_default(),
+                    conversation_id: None,
                 };
                 let res = evaluate_boundary_payload(payload.unwrap(), &guard_opts);
                 let got_decision = if res.blocked { "deny" } else { "allow" };
@@ -1908,6 +1983,55 @@ fn validate_guard_fixtures_and_allowlist(ctx: &mut ValidatorCtx) {
                         ));
                     }
                     Some(_) => {}
+                }
+            }
+
+            if let Some(checks) = registry
+                .pointer("/enforcement/rules/code_conventions/checks")
+                .and_then(|v| v.as_array())
+            {
+                for chk in checks {
+                    let cid = chk.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    if cid.is_empty() {
+                        ctx.errors.push(
+                            ".agent/contracts/agent-registry.json: code_conventions check missing id"
+                                .to_string(),
+                        );
+                        continue;
+                    }
+                    let mode = match chk.get("mode").and_then(|v| v.as_str()) {
+                        None => "deny",
+                        Some(m) if matches!(m, "deny" | "warn" | "shadow") => m,
+                        Some(other) => {
+                            ctx.errors.push(format!(
+                                ".agent/contracts/agent-registry.json: R10 '{cid}' has invalid mode '{other}' (expected deny|warn|shadow)"
+                            ));
+                            continue;
+                        }
+                    };
+                    if let Some(screen) = chk.get("screen") {
+                        let Some(obj) = screen.as_object() else {
+                            ctx.errors.push(format!(
+                                ".agent/contracts/agent-registry.json: R10 '{cid}' screen must be an object"
+                            ));
+                            continue;
+                        };
+                        let prev = obj.get("prevalence").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let cleanup = obj.get("cleanup").and_then(|v| v.as_str()).unwrap_or("none");
+                        if prev >= 5 && cleanup == "none" && mode == "deny" {
+                            ctx.errors.push(format!(
+                                ".agent/contracts/agent-registry.json: R10 '{cid}' has screen.prevalence={prev} >= 5 with cleanup='none' so mode cannot be 'deny'"
+                            ));
+                        }
+                    }
+                    if mode == "deny" && fixtures_path.exists() {
+                        let expected_rule = format!("R10-{cid}");
+                        if !deny_rules.contains(&expected_rule) {
+                            ctx.errors.push(format!(
+                                ".agent/evals/guard-fixtures.json: missing deny regression case for {expected_rule}"
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -2759,6 +2883,102 @@ fn validate_ui_evidence_fixtures(ctx: &mut ValidatorCtx) {
         ctx.errors
             .push("ui-evidence fixture 19b (invalid WebM video) must fail".to_string());
     }
+
+    // 20. v2 review FAIL on unresolved signals or major/system_drift findings + v2 capture consoleCounts + cross-file bundle
+    let _ = fs::write(troot.join(target_webm_rel), &valid_webm);
+    let target_png_sha = sha256_hex(&valid_png);
+    let target_webm_sha = webm_sha.clone();
+    let target_webm_bytes = valid_webm.len();
+    let mut rev_unres = json!({
+        "kind": "review",
+        "decision": "PASS",
+        "reviewer": "reviewer-a",
+        "reviewed_images": [target_png_sha],
+        "reviewed_video": target_webm_sha,
+        "findings": [],
+        "unresolved_signals": [{ "code": "nested_interactive_dom", "message": "still open" }]
+    });
+    rev_unres["digest"] = json!(digest_ui_evidence(&rev_unres));
+    if validate_ui_evidence(troot, &rev_unres).is_empty() {
+        ctx.errors.push("ui-evidence fixture 20a (review PASS with unresolved_signals) must fail".to_string());
+    }
+
+    let mut rev_major = json!({
+        "kind": "review",
+        "decision": "PASS",
+        "reviewer": "reviewer-a",
+        "reviewed_images": [target_png_sha],
+        "reviewed_video": target_webm_sha,
+        "findings": [{ "severity": "major", "category": "system_drift", "location": "div", "observation": "slop", "recommendation": "fix" }],
+        "unresolved_signals": []
+    });
+    rev_major["digest"] = json!(digest_ui_evidence(&rev_major));
+    if validate_ui_evidence(troot, &rev_major).is_empty() {
+        ctx.errors.push("ui-evidence fixture 20b (review PASS with major/system_drift finding) must fail".to_string());
+    }
+
+    let plan_v2_rel = ".agent/reports/ui-evidence/plan-v2.json";
+    let cap_v2_rel = ".agent/reports/ui-evidence/cap-v2.json";
+    let rev_v2_rel = ".agent/reports/ui-evidence/rev-v2.json";
+    let mut plan_v2 = json!({
+        "kind": "plan",
+        "version": 2,
+        "app": "sampleapp",
+        "base_url": "http://localhost:5173",
+        "routes": [{ "path": "/", "state": "loaded", "empty_state_selector": "[data-empty]" }],
+        "viewports": [{ "width": 1440, "height": 900 }],
+        "data": { "mode": "mock" },
+        "source_paths": [],
+        "implementer": "agent-same"
+    });
+    plan_v2["digest"] = json!(digest_ui_evidence(&plan_v2));
+    let _ = fs::write(troot.join(plan_v2_rel), serde_json::to_string_pretty(&plan_v2).unwrap());
+
+    let mut cap_v2 = json!({
+        "kind": "capture",
+        "plan_digest": plan_v2["digest"],
+        "captures": [{
+            "route": "/",
+            "state": "loaded",
+            "viewport": { "width": 1440, "height": 900 },
+            "actual_url": "http://localhost:5173/",
+            "captured_at": "2026-12-03T00:00:00Z",
+            "image": target_png_rel,
+            "image_digest": target_png_sha,
+            "image_width": 320,
+            "image_height": 240,
+            "confirmed_errors": [],
+            "review_signals": [],
+            "unmet_preconditions": []
+        }],
+        "runtime_errors": { "consoleCounts": { "error": 1 }, "serverErrors": [] },
+        "video": { "path": target_webm_rel, "sha256": target_webm_sha, "bytes": target_webm_bytes },
+        "unmet_preconditions": []
+    });
+    cap_v2["digest"] = json!(digest_ui_evidence(&cap_v2));
+    if validate_ui_evidence(troot, &cap_v2).is_empty() {
+        ctx.errors.push("ui-evidence fixture 20c (capture with consoleCounts.error > 0) must fail".to_string());
+    }
+    cap_v2["runtime_errors"]["consoleCounts"]["error"] = json!(0);
+    cap_v2["digest"] = json!(digest_ui_evidence(&cap_v2));
+    let _ = fs::write(troot.join(cap_v2_rel), serde_json::to_string_pretty(&cap_v2).unwrap());
+
+    let mut rev_same_impl = json!({
+        "kind": "review",
+        "plan_digest": plan_v2["digest"],
+        "evidence_digest": cap_v2["digest"],
+        "reviewer": "agent-same",
+        "decision": "PASS",
+        "reviewed_images": [target_png_sha],
+        "reviewed_video": target_webm_sha,
+        "findings": [],
+        "unresolved_signals": []
+    });
+    rev_same_impl["digest"] = json!(digest_ui_evidence(&rev_same_impl));
+    let _ = fs::write(troot.join(rev_v2_rel), serde_json::to_string_pretty(&rev_same_impl).unwrap());
+    if validate_ui_evidence_files(troot, &[plan_v2_rel.to_string(), cap_v2_rel.to_string(), rev_v2_rel.to_string()]).is_ok() {
+        ctx.errors.push("ui-evidence fixture 20d (bundle reviewer == implementer) must fail".to_string());
+    }
 }
 
 fn validate_ui_ux_engine(ctx: &mut ValidatorCtx) {
@@ -3091,6 +3311,62 @@ fn validate_ui_ux_engine(ctx: &mut ValidatorCtx) {
     {
         ctx.errors.push(format!(
             "ui-ux blueprint valid fixture failed: {bp_ok}"
+        ));
+    }
+
+    let dialog_cat = catalog_ui_primitives_pub("dialog", troot);
+    if dialog_cat
+        .get("primitives")
+        .and_then(|v| v.as_array())
+        .map(|a| a.is_empty())
+        .unwrap_or(true)
+    {
+        ctx.errors.push(format!("ui-ux dialog primitives category must be non-empty, got {dialog_cat}"));
+    }
+
+    let bp_bad_cta = validate_ux_blueprint_pub(
+        Some(&json!({
+            "user_goal": "Duyet nhanh",
+            "screen_archetype": "crud-list",
+            "app": "sampleapp",
+            "layout": "list",
+            "surface": "dialog",
+            "field_count": 15,
+            "primary_actions": ["Luu", "Duyet", "Gui"],
+            "states": { "loading": "QueryStateGate skeleton", "empty": "Empty with create button", "error": "Toast retry inline" }
+        })),
+        troot,
+    );
+    if bp_bad_cta.get("schema_valid").and_then(|v| v.as_bool()) != Some(false) {
+        ctx.errors.push(format!("ui-ux blueprint >2 CTAs or overloaded dialog must fail: {bp_bad_cta}"));
+    }
+
+    let slop_tsx = troot.join("frontend/sampleapp/src/SlopSample.tsx");
+    let _ = fs::write(
+        &slop_tsx,
+        "import { AsyncCombobox } from '@shared/components/async-combobox';\nexport function SlopSample() {\n  return <Button onClick={() => {}}><button>Nested</button></Button>;\n}\n",
+    );
+    let slop_audit = audit_tsx_ux_with_options(
+        troot,
+        &[slop_tsx.to_string_lossy().to_string()],
+        None,
+        false,
+        50,
+    );
+    let rule_ids: Vec<String> = slop_audit
+        .get("findings")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|f| f.get("rule_id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !rule_ids.iter().any(|r| r == "nested-interactive-element")
+        || !rule_ids.iter().any(|r| r == "deprecated-shared-component")
+    {
+        ctx.errors.push(format!(
+            "ui-ux new AST rules (nested-interactive-element + deprecated-shared-component) failed: {rule_ids:?}"
         ));
     }
 }
@@ -3446,8 +3722,11 @@ fn validate_skill_hygiene_syntax_cli_registry_and_harness_drift(ctx: &mut Valida
                 if let (Ok(hdr), Ok(actual)) =
                     (fs::read_to_string(&hdr_file), fs::read_to_string(&out_file))
                 {
-                    let expected = format!("{}\n{}", hdr.trim_end(), canonical_body);
-                    if actual.trim() != expected.trim() {
+                    let expected_single = format!("{}\n{}", hdr.trim_end(), canonical_body);
+                    let expected_double = format!("{}\n\n{}", hdr.trim_end(), canonical_body);
+                    if actual.trim() != expected_single.trim()
+                        && actual.trim() != expected_double.trim()
+                    {
                         ctx.warnings.push(format!(
                             "{out_label}: harness agent body drift vs .agent/agents/{name}"
                         ));

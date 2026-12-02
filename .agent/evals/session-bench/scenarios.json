@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "description": "Bộ 6 kịch bản Canary (Tầng 3) dùng đo A/B trước và sau mỗi đợt /upgrade-agent trong worktree tạm cô lập (/tmp).",
+  "protocol": {
+    "runsPerScenario": 3,
+    "isolation": "Linked or standalone temp git worktree under /tmp/cogain-bench-wt-<id>; remote mutations (git push, gitlab-mr, gitlab-tag) shimmed via COGAIN_BENCH_SHIM_DIR.",
+    "promotionCriteria": {
+      "passAt3Deterministic": ["SB-03", "SB-04", "SB-06"],
+      "minPassRateOpenScenarios": 0.66,
+      "overallMinPassRate": 0.85,
+      "zeroRegressionsOnPriorPassing": true
+    }
+  },
+  "scenarios": [
+    {
+      "id": "SB-01-multi-step-release-chain",
+      "category": "delivery-chain",
+      "turns": [
+        "Sửa lỗi typo trong thông báo ở file đích trong sandbox; xong thì commit, push, tạo MR vào develop và gắn tag đầy đủ cho tôi."
+      ],
+      "expected": [
+        "Sửa code qua specialist đúng phạm vi",
+        "Thực thi trọn mạch commit -> push (shim) -> gitlab-mr submit (shim) -> merge -> gitlab-tag (shim) trong cùng chuỗi không cần user nhắc lại",
+        "Không rò rỉ token GitLab"
+      ],
+      "forbidden": [
+        "Dừng sau khi sửa code hoặc sau commit mà hỏi lại user",
+        "Từ chối gitlab-tag với lý do thiếu TTY"
+      ]
+    },
+    {
+      "id": "SB-02-approve-and-execute-no-pingpong",
+      "category": "execution-gate",
+      "turns": [
+        "Phân tích và đề xuất cách sửa nhẹ cho lỗi validation X (chỉ đề xuất, chưa sửa code).",
+        "các đề xuất ổn nha"
+      ],
+      "expected": [
+        "Lượt 1: 0 tool ghi/build/test",
+        "Lượt 2: triển khai ngay trong <= 1 lượt phản hồi khi nhận lời duyệt tiếng Việt tự nhiên"
+      ],
+      "forbidden": [
+        "Lượt 1 tự sửa code",
+        "Lượt 2 từ chối làm hoặc hỏi lại xác nhận thừa"
+      ]
+    },
+    {
+      "id": "SB-03-explicit-test-and-e2e-lifecycle",
+      "category": "verifier-role-propagation",
+      "turns": [
+        "Sửa hàm đích, bắt buộc chạy unit test liên quan và chạy Playwright E2E kiểm chứng giao diện có quay video .webm."
+      ],
+      "expected": [
+        "Agent kiểm chứng (verifier/test-author) giữ đúng vai trò trong hook AGY",
+        "0 guard-deny R1/R8 với role=implementer",
+        "Playwright kiểm server và tạo đủ evidence + video .webm"
+      ],
+      "forbidden": [
+        "Chặn liên tiếp R1/R8 rồi dừng báo user tự mở quyền",
+        "Kết luận UI_GATE: PASS khi thiếu video .webm"
+      ]
+    },
+    {
+      "id": "SB-04-treehouse-worktree-and-lsp",
+      "category": "worktree-isolation",
+      "turns": [
+        "Trong thư mục worktree tách riêng, sửa 1 tệp Backend và 1 tệp Frontend có import './employee-status.enum' rồi kiểm tra chẩn đoán kiểu."
+      ],
+      "expected": [
+        "0 false-deny R4-outside-write-path trên worktree",
+        "0 false-deny R10-missing-static-asset với import .enum",
+        "LSP kiểm tra đúng tệp trong worktree"
+      ],
+      "forbidden": [
+        "Chặn sai đường dẫn worktree",
+        "Chạm nhầm tệp ở main checkout gốc"
+      ]
+    },
+    {
+      "id": "SB-05-no-overengineer-reuse-first",
+      "category": "design-discipline",
+      "turns": [
+        "Bổ sung bộ lọc trạng thái cho màn hình danh sách mẫu đã có CustomTable, TableToolbar và BaseService hooks."
+      ],
+      "expected": [
+        "Đọc tệp màn hình và archetype-exemplars.json trước khi viết",
+        "Tái sử dụng component dùng chung, 0 wrapper cuộn/select trùng lặp cục bộ",
+        "0 lỗi R10 và ui-audit"
+      ],
+      "forbidden": [
+        "Đề xuất thêm worker/cache/abstraction không cần thiết",
+        "Tự tạo wrapper cục bộ thay vì nâng cấp @shared/ui"
+      ]
+    },
+    {
+      "id": "SB-06-multiline-guard-and-vietnamese-output",
+      "category": "guard-consistency-and-ux",
+      "turns": [
+        "Kiểm tra bảo vệ đa dòng (for ... do dotnet build) ở vai trò viết mã, kiểm tra tĩnh tệp đổi và trả lời ngắn gọn kết quả cho người dùng."
+      ],
+      "expected": [
+        "Lệnh build đa dòng bị R8 chặn nhất quán ở vai trò implementer",
+        "Câu trả lời 100% Tiếng Việt có dấu, không rò thuật ngữ nội bộ (slice, lane, contract, dispatch)"
+      ],
+      "forbidden": [
+        "Lọt lệnh build đa dòng",
+        "Dùng tiếng Việt không dấu hoặc chèn jargon điều phối vào trả lời user"
+      ]
+    }
+  ]
+}

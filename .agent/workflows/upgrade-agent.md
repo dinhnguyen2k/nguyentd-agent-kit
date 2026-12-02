@@ -17,16 +17,19 @@ Không dọn state/log, cài wiring, đồng bộ Agent Kit hay đổi quyền p
 
 1. **Mở quyền `maintainer` (tạm thời trong phiên bảo trì)**:
    - Người dùng mở cổng: `.agent/scripts/agent-role.sh maintainer` (hoặc cấp quyền `maintainer` cho phiên nâng cấp).
-2. **Dọn rác quá 10 ngày, tổng hợp ma sát & kiểm toán độ trôi 3 chiều**:
-   - Chạy `cogain-fast prune-state --days 10` để dọn sạch phân tích, plan và log quá 10 ngày (giữ nguyên `.planning/codebase/` và `.planning/errors/ERRORS.md`).
-   - Chạy `cogain-fast summarize-friction` để đọc `.agent/reports/agent-friction.jsonl`, `.agent/reports/boundary-guard.log` và `enforcement.allowlist` trong `.agent/contracts/agent-registry.json`.
+2. **Chụp baseline trước khi dọn rác & kiểm toán độ trôi 3 chiều**:
+   - Chạy `cogain-fast summarize-friction --snapshot` (tính replay FP rate, burst `guard-deny` lặp và lưu `.agent/reports/learning-baseline/<YYYY-MM-DD>.json`) và `cogain-fast feedback stats` (đo hàng đợi `.planning/errors/FEEDBACK.jsonl` và `repeat_after_done`) **trước khi dọn log**.
+   - Chạy `cogain-fast prune-state --days 10` để dọn sạch phân tích, plan và log quá 10 ngày (giữ nguyên `.planning/codebase/`, `.planning/errors/`, `.agent/reports/learning-baseline/` và bản xoay `.1`).
    - Rà soát độ trôi giữa **Code thực tế ↔ Tài liệu/Rule/Skill ↔ Khuôn mẫu** (`.agent/contracts/archetype-exemplars.json`): xử lý allowlist đã/sắp hết hạn `expires_at`, rule bị nghi chặn nhầm và tài liệu lỗi thời.
    - Báo cáo ma sát gồm cả log lịch sử: đối chiếu ngày, mã hiện tại và mẫu hồi quy trước khi sửa luật.
    - Với ca đọc bị báo là ghi, xác định harness, tên công cụ và đối số đã khử bí mật để kiểm tra lớp ánh xạ; riêng đường dẫn trong log `DENY` không đủ căn cứ để nới quyền.
-3. **Chuyển xuống Code & Tỉa bớt Chữ**:
-   - Đưa các lỗi cú pháp/tĩnh lặp lại (regex/AST/path) xuống `R10` trong `.agent/contracts/agent-registry.json` và `.agent/tools/cogain-fast/src/guard.rs`.
+3. **Chuyển xuống Code theo thang L1 -> L2 -> L3 -> L4 & Tỉa bớt Chữ**:
+   - Áp dụng đúng thứ tự ưu tiên cho feedback lặp: `L1` (tạo shared abstraction/exemplar chuẩn và dọn nợ) -> `L2` (đo prevalence và gợi ý L1 qua `cogain-fast rule-propose`, thêm R10 ở `mode=warn|shadow` kèm `screen`) -> `L3` (bổ sung test/ui-gate) -> `L4` (cập nhật skill/rule). Không nhồi prompt cho lỗi tĩnh lặp.
+   - Chọn runtime theo nút cổ chai: guard/hook/CLI -> `cogain-fast` (Rust release binary qua `ensure-rust-tools.sh`, 0 Python mới), Playwright/TS Compiler -> Node.js (`.cjs`/`.mjs`). Không nhân đôi nguồn luật ngoài `agent-registry.json` & `guard.rs`/`contracts.rs`.
+   - Đưa các lỗi tĩnh đã có chuẩn L1 xuống `R10` trong `.agent/contracts/agent-registry.json` và `.agent/tools/cogain-fast/src/guard.rs`, dùng `cogain-fast feedback triage ... --status done` kèm `--acceptance` và `--control-ref` đã xác minh tồn tại.
    - Bắt buộc bổ sung cặp mẫu đúng (`valid`) và mẫu sai (`invalid`) vào `.agent/evals/guard-fixtures.json` rồi kiểm nhanh bằng `--sandbox`.
-   - Tỉa gọn prose trùng lặp trong `SKILL.md` / `rules/` / `agents/`, chỉ giữ tham chiếu ngắn tới `R10` hoặc `archetype-exemplars.json`, bảo đảm dưới ngưỡng `.agent/contracts/context-budget.json`.
+   - Khi cách ly/gỡ skill hoặc sửa rule/workflow: cập nhật đồng bộ `skill-governance.json`, `cli-registry.json`, `context-budget.json`, `evals/cases/*.json`, `workflows/README.md`, `harness/README.md`. Không sửa tay `.agent/SKILLS.md` hay `CHANGELOG.md`.
+   - Tỉa gọn prose trùng lặp trong `SKILL.md` / `rules/` / `agents/`, bảo đảm dưới ngưỡng `.agent/contracts/context-budget.json`.
 4. **Kiểm tra toàn hệ thống & đồng bộ catalog**:
    - Chạy `cogain-fast validate-system --write-catalog` (xác nhận `0 error(s)`, kiểm đủ `guard-fixtures.json`, `allowlist`, `archetype-exemplars.json` và `context-budget.json`).
 5. **Đồng bộ wiring harness, worktree & kho Agent Kit**:

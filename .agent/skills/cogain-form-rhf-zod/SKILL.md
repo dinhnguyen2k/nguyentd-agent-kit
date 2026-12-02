@@ -15,8 +15,9 @@ metadata:
 
 ## 2. Controls & Child `useFieldArray` Tables
 - Normalize multi-select/tree thành array trước `.map`; không truyền `""` cho Radix Select nếu không có empty option (dùng `undefined`); dùng `FormTitle` cho `SheetTitle`/`DialogTitle` và `NumericInput` thay `<input type="number">`.
-- **Child Tables (`ResizableWrapTable`)**: giữ `field.id` bằng `insert(idx, item, { shouldFocus: false })` và `remove(idx)` (chỉ dùng `replace([])` khi reset/xóa hết); dùng `useFieldRowActions` (ổn định qua `useCallback`), `useFirstErrorRowId` + `useFormState({ control, name: 'details' })`; cô lập `useWatch` xuống component lá `React.memo`; truyền `dropdownQuery.isLoading` (không `isFetching`) vào `Combobox`.
+- **Child Tables (`ResizableWrapTable`)**: giữ `field.id` bằng `insert(idx, item, { shouldFocus: false })` và `remove(idx)` (chỉ dùng `replace([])` khi reset/xóa hết); dùng `useFieldRowActions` (ổn định qua `useCallback`), `useFirstErrorRowId` + `useFormState({ control, name: 'details' })`; cô lập `useWatch` xuống component lá `React.memo`; với `Combobox` tải 1 lần có cache thì truyền `dropdownQuery.isLoading` (không `isFetching`), còn với `Combobox` cuộn vô hạn (`onBottomReached`) thì ưu tiên `LazyCombobox` hoặc truyền `isLoading || isFetchingNextPage` theo `cogain-ui-guide.md`.
 
-## 3. Watched Fields & Verification
-- Kiểm `form.getValues(field)` trước `setValue` trong effect; hoist watched value thay vì gọi `form.watch()` trong deps; không dùng `key` ép remount thay cho hydration chuẩn.
-- Không tự chạy lint/build/test khi chưa được yêu cầu (`AI_RULES.md` §2).
+## 3. Watched Fields, Edit Hydration & Verification
+- Kiểm `form.getValues(field)` trước `setValue` trong effect; hoist watched value thay vì gọi `form.watch()` trong deps hoặc gọi `form.watch()` không tham số.
+- Edit form hydration (thống nhất với `[skill:cogain-react-state-effects]`): khi sửa nhiều bản ghi liên tiếp trên trang chi tiết/sheet, ưu tiên tách `<FormBody key={recordId ?? 'create'} defaultValues={mapped} />` để remount sạch ngay khi `data` sẵn sàng; chỉ dùng `form.reset(mapped)` (hoặc `values + resetOptions: { keepDirtyValues: true }`) khi dialog cần giữ nguyên shell đang mở (tránh kết hợp cả `key` lẫn `reset()` trùng lặp).
+- Không tự chạy lint/build/test khi chưa được yêu cầu (`AI_RULES.md` §2); sau khi sửa TSX có thể kiểm AST qua `cogain-fast ui-audit`.

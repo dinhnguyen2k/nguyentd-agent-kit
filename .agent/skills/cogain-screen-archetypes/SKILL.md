@@ -8,7 +8,7 @@ metadata:
 
 # Cogain Screen Archetypes
 
-Nguồn chân lý máy đọc được: `.agent/contracts/archetype-exemplars.json` (gồm 4 archetype `crud-list`, `document-child-sync-form`, `payroll-period-report`, `hr-confirm` và 5 bất biến toàn cục).
+Nguồn chân lý máy đọc được: `.agent/contracts/archetype-exemplars.json` (gồm các archetype chính `crud-list`, `document-child-sync-form`, `payroll-period-report`, `hr-confirm`, `excel-import-export`, `hierarchical-tree-and-matrix`, `flat-tabbed-crud-list`, `workitem-detail-page`, `config-dialog-and-sheet-form` và 5 bất biến toàn cục).
 
 ## 1. CLI Kiểm Tra Archetype & UI Budget
 ```bash
@@ -19,10 +19,11 @@ cogain-fast audit-archetype info --archetype crud-list --json
 # Rà tĩnh 5 bất biến Cogain trên phạm vi file/thư mục sửa
 cogain-fast audit-archetype audit --paths frontend/bizdoc/src/routes/_app/foo/ --json
 
-# Quét AST UI-UX & khóa token / chiều ngang UI
-cogain-fast ui-audit frontend/bizdoc/src/routes/_app/foo/
-cogain-fast ui palette <app>
-cogain-fast ui budget --help
+# Quét AST UI-UX & khóa token / primitive / chiều ngang UI
+cogain-fast ui-audit --strict frontend/bizdoc/src/routes/_app/foo/
+cogain-fast ui palette --app bizdoc
+cogain-fast ui primitives --category dialog
+cogain-fast ui budget --layout list
 ```
 
 - Khi sửa hàng loạt `loading={*.isFetching}` trên `CustomTable`/`ReportDetailTable` hoặc `meta.sortKey` chết, gọi `[skill:codemod]` thay vì sửa tay.

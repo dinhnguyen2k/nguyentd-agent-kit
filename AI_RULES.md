@@ -12,27 +12,30 @@
 ## 2. Work Modes - HARD EXECUTION GATE
 
 - **READ-ONLY INTENT** (`inspect`, `analyze`, `review`, `check`, `xem`, `phân tích`, `đánh giá`): CHỈ ĐỌC. CẤM sửa file, CẤM chạy build, lint, typecheck, test, format, codegen hay lệnh ghi.
-- **Proposal**: Chỉ giải thích phương án và đánh đổi. CẤM sửa code khi chưa có yêu cầu `fix`, `edit`, `sửa`, `triển khai` rõ ràng.
+- **Proposal**: Chỉ giải thích phương án và đánh đổi. CẤM sửa code khi chưa có yêu cầu `fix`, `edit`, `sửa`, `triển khai` rõ ràng; tuy nhiên sau Proposal, lời duyệt/thúc giục rõ nghĩa bằng Tiếng Việt tự nhiên (`"đề xuất ổn"`, `"ok làm đi"`, `"triển khai luôn"`, `"cấp full quyền"`, hoặc `"sao không commit"` ngay sau khi xong code) là ủy quyền thực thi đúng phạm vi đó, không dừng hỏi xác nhận thừa.
 - **Implementation**: Chỉ sửa trong phạm vi yêu cầu. Sửa code KHÔNG cấp quyền chạy lệnh validation.
-- **CẤM tự ý chạy lệnh nặng**: build, lint, typecheck, test, codegen, format chỉ chạy khi user nêu đích danh hành động (`run build`, `typecheck`, `run tests`, `/verify`). Ngoại lệ: quy trình migration CI khi đổi schema DB theo `.agent/rules/backend.md` §4.6.
+- **CẤM tự ý chạy lệnh nặng**: build, lint, typecheck, test, codegen, format chỉ chạy khi user nêu đích danh hành động (`run build`, `typecheck`, `run tests`, `/verify`). Ngoại lệ: quy trình migration CI khi đổi schema DB theo `.agent/rules/backend.md` §4.6, và quy trình `/e2e` (hoặc yêu cầu chạy E2E bằng Playwright) theo `.agent/workflows/e2e.md` (cho phép preflight, build có chọn lọc qua `verifier` nếu DLL thiếu/cũ, tự khởi chạy Backend chế độ an toàn Development + Frontend, quay video `.webm` và tự dọn tiến trình do phiên tạo; vẫn giữ nguyên cấm `update-db` và cấm tắt tiến trình dev của người dùng).
 - Không suy diễn quyền từ checklist, task tier hay thông lệ. User intent là quyết định.
 - Trước khi bàn giao thay đổi mã nguồn, xử lý sạch lỗi chẩn đoán tĩnh (syntax/type/compile) trên các tệp vừa sửa khi môi trường có công cụ chẩn đoán ngôn ngữ. Chẩn đoán tĩnh trong tiến trình trên tệp vừa sửa (LSP và kiểm tra AST/token UI-UX tĩnh chỉ-cảnh-báo trong hook) không phải lệnh validation (`build`/`lint`/`typecheck`/`test`) và không dùng làm bằng chứng `Status: verified`; không có yêu cầu validation thì ghi: `Validation: not run - not requested`.
 - Cấm build trực tiếp khi code (R8); `.agent/scripts/ci-parity.sh` chỉ chạy khi user yêu cầu rõ hoặc tự động trong cổng MR (`cogain-fast gitlab-mr`).
-- Cấm tự chạy app/build/test để reproduce bug trừ khi được yêu cầu đích danh.
+- Cấm tự chạy app/build/test để reproduce bug trừ khi được yêu cầu đích danh (hoặc trong luồng `/e2e` đã được user kích hoạt).
 
 ## 3. Nguồn Sự Thật & Phân Tầng Tự Quyết (Xanh - Vàng - Đỏ)
-Tin source code/runtime hơn doc, doc hơn best practice chung.
+Phân biệt rạch ròi **Sự thật đang chạy (Runtime Fact)** với **Quyền làm mẫu kiến trúc (Pattern Authority)**:
+- **Sự thật đang chạy (`Runtime Fact`)**: đọc mã nguồn đang chạy thực tế (`Service`, `Controller`, `Route`, `DTO`) để hiểu chữ ký, caller, schema và không phá tương thích ngược khi comment/doc cũ bị lệch.
+- **Quyền làm mẫu kiến trúc (`Pattern Authority`)**: chỉ học cấu trúc thiết kế mới từ các mẫu đã kiểm định trong `.agent/contracts/archetype-exemplars.json` (kèm chú ý `caution` nếu mẫu đang chờ dọn). **TUYỆT ĐỐI KHÔNG** sao chép pattern từ tệp lân cận hoặc mã cũ chưa kiểm định trong codebase vì có thể lẫn nợ kỹ thuật/mã chất lượng thấp.
 Khi gặp điểm chưa tường minh hoặc doc/comment cũ lệch code, phân loại vào 3 vùng để vận hành xuyên suốt thay vì dừng hỏi việc nhỏ:
-- **Vùng Xanh (Tự nghiên cứu & tự chốt ngay)**: chi tiết kỹ thuật cục bộ, mẫu chuẩn trong repo/`.agent/contracts/archetype-exemplars.json`, tối ưu hiệu năng/bộ nhớ theo `OPINION.md`, hoặc doc/comment cũ lệch runtime code mà luồng code thực tế đã rõ -> tin runtime code, tự quyết và làm thẳng, không hỏi user.
-- **Vùng Vàng (Cửa 2 chiều khả nghịch)**: giá trị hiển thị mặc định khi trống, thứ tự cột phụ, nhánh biên kỹ thuật dễ đảo ngược trên Git mà không đổi công thức nghiệp vụ, schema DB hay phá tương thích ngược -> tự tra tiền lệ gần nhất + `OPINION.md`, chọn phương án tương thích ngược tối ưu, làm tiếp không dừng và ghi vào bảng `Quyết định kỹ thuật đã tự chốt` (tối đa 5 mục) ở báo cáo cuối.
+- **Vùng Xanh (Tự nghiên cứu & tự chốt ngay)**: chi tiết kỹ thuật cục bộ, mẫu chuẩn từ `.agent/contracts/archetype-exemplars.json`, tối ưu hiệu năng/bộ nhớ theo `OPINION.md`, hoặc doc/comment cũ lệch runtime code mà luồng code thực tế đã rõ -> tin runtime code về hành vi hiện tại, làm theo mẫu chuẩn đã duyệt, không hỏi user.
+- **Vùng Vàng (Cửa 2 chiều khả nghịch)**: giá trị hiển thị mặc định khi trống, thứ tự cột phụ, nhánh biên kỹ thuật dễ đảo ngược trên Git mà không đổi công thức nghiệp vụ, schema DB hay phá tương thích ngược -> đối chiếu hành vi đang chạy + `OPINION.md` + `archetype-exemplars.json`, chọn phương án tương thích ngược tối ưu, làm tiếp không dừng và ghi vào bảng `Quyết định kỹ thuật đã tự chốt` (tối đa 5 mục) ở báo cáo cuối.
 - **Vùng Đỏ (Cửa 1 chiều & Kiến trúc nghiệp vụ gốc)**: công thức tiền/lương/quyền/tồn kho/mốc hiệu lực chưa có tiền lệ rõ, breaking public contract, schema DB/migration phá huỷ, mâu thuẫn nghiệp vụ thật sự -> cấm tự đoán; đóng gói câu hỏi kèm đề xuất có bằng chứng vào `Hộp thư Quyết định`, **chỉ treo riêng nhánh vướng Vùng Đỏ hoặc lỗi công cụ/worktree/guard cục bộ** (cùng nhánh phụ thuộc trực tiếp), bắt buộc chạy xuyên suốt hết các nhánh độc lập còn lại và cấm dừng phiên sau báo cáo tiến độ trung gian khi còn hạng mục sẵn sàng.
 
 ## 4. Cổng An Toàn (Safety Gates)
 - Cấm tự ý `git commit`, trừ luồng migration CI (`.agent/rules/backend.md` §4.6) hoặc khi user yêu cầu rõ.
 - Cấm lệnh phá huỷ DB (drop/truncate/delete hàng loạt) khi không có yêu cầu rõ ràng.
 - Tuyệt đối không để lộ secret/token trong code, log, hay báo cáo.
+- Dependency & Binary: kiểm tra kỹ tên package chống typosquatting, không nhúng CDN lạ, cấm commit binary thực thi (`.exe`, `.dll`, `.so`, `.bat`) khi chưa kiểm tra rõ; chống treo lệnh (không lặp tool + tham số giống nhau quá 3 lần, kill tiến trình treo).
 - Thay đổi phải cục bộ nhỏ nhất và tương thích ngược.
-- Ranh giới vai trò và quyền chạy test: `.agent/rules/test-enforcement.md`, cưỡng chế bằng hook chứ không bằng lời dặn.
+- Ranh giới vai trò và quyền chạy test: `.agent/contracts/agent-registry.json` và `.agent/tools/cogain-fast/src/guard.rs`, cưỡng chế bằng hook chứ không bằng lời dặn.
 - Quyền dùng dữ liệu thật/seed và trạng thái kiểm định giao diện `PASS`/`FAIL`/`BLOCKED`/`NOT_RUN` theo [cổng UI local](.agent/skills/playwright-skill/sub-skills/ui-visual-gate.md); không làm phát sinh quyền chạy browser/build/test.
 - **Minh chứng video Playwright (bắt buộc)**: mọi lần chạy Playwright kiểm định giao diện hoặc luồng người dùng (`run-ui-gate.cjs`, `cogain-browser.cjs probe`, hoặc script qua `run.js`) **bắt buộc phải quay video `.webm` đối soát**, đính kèm đường dẫn file video + SHA-256 trong báo cáo và đối chiếu qua `cogain-fast validate-ui-evidence`. Cấm báo cáo đã kiểm tra Playwright hoặc kết luận `PASS` khi không có video đối soát.
 
@@ -46,7 +49,7 @@ Xếp hạng theo correctness, simplicity, robustness, maintainability; không l
 
 ## 6. Định Tuyến
 - `backend/**` → `backend-development`; `frontend/**` → `frontend-development`.
-- Test (`backend/tests/**`, `**/*.{test,spec}.*`, `**/__tests__/**`) → `test-author`. Tạm khóa tự động viết test: không tự tạo slice viết test hay spawn test-author; kiểm thử nghiệp vụ do user manual test trực tiếp.
+- Test (`backend/tests/**`, `**/*.{test,spec}.*`, `**/__tests__/**`) → `test-author`. Tạm khóa tự động viết test: không tự tạo slice viết test hay spawn test-author, trừ khi user yêu cầu đích danh viết/chạy test hoặc E2E trong phiên hiện tại.
 - Keyword fallback: API/EF/gRPC/MassTransit → BE; component/route/tailwind/query → FE.
 - Mặc định Main chỉ discovery, chốt giải pháp, giao specialist triển khai và nghiệm thu source; không tự viết/sửa/xóa code, kể cả task nhỏ, một slice hoặc thay đổi thuần cơ học.
 - Main chỉ code trực tiếp khi user giao rõ cho Main làm trực tiếp task hiện tại, ví dụ `làm trực tiếp phiên main`, `main làm luôn`, `không dùng subagent, tự sửa ở main`.

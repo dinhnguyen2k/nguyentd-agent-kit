@@ -13,7 +13,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const TASK_CONTRACT_REQUIRED_FIELDS: &[&str] = &[
+pub const TASK_CONTRACT_V1_REQUIRED_FIELDS: &[&str] = &[
     "contract_version",
     "task_id",
     "role",
@@ -23,6 +23,22 @@ pub const TASK_CONTRACT_REQUIRED_FIELDS: &[&str] = &[
     "expected_checks",
     "acceptance",
     "verification_mode",
+];
+
+pub const TASK_CONTRACT_V2_REQUIRED_FIELDS: &[&str] = &[
+    "contract_version",
+    "task_id",
+    "slice_id",
+    "lifecycle_ref",
+    "goal",
+    "mode",
+    "owner",
+    "allowed_paths",
+    "source_paths",
+    "acceptance",
+    "dependencies",
+    "permitted_checks",
+    "stop_conditions",
 ];
 
 fn normalize_slash(s: &str) -> String {
@@ -73,7 +89,16 @@ pub fn validate_contract_schema(contract: &Value) -> Vec<String> {
         errors.push("task-contract phải là JSON object".to_string());
         return errors;
     };
-    for field in TASK_CONTRACT_REQUIRED_FIELDS {
+    let is_v2 = obj.contains_key("owner")
+        || obj.contains_key("allowed_paths")
+        || obj.contains_key("lifecycle_ref")
+        || obj.contains_key("permitted_checks");
+    let required = if is_v2 {
+        TASK_CONTRACT_V2_REQUIRED_FIELDS
+    } else {
+        TASK_CONTRACT_V1_REQUIRED_FIELDS
+    };
+    for field in required {
         if !obj.contains_key(*field) {
             errors.push(format!("Thiếu trường bắt buộc `{field}` trong task-contract"));
         }
@@ -84,10 +109,27 @@ pub fn validate_contract_schema(contract: &Value) -> Vec<String> {
             errors.push("`contract_version` không hợp lệ".to_string());
         }
     }
-    for arr_field in ["scope_files", "shared_read_paths", "allowed_tools", "expected_checks"] {
+    for arr_field in [
+        "scope_files",
+        "shared_read_paths",
+        "allowed_tools",
+        "expected_checks",
+        "allowed_paths",
+        "source_paths",
+        "dependencies",
+        "permitted_checks",
+        "stop_conditions",
+    ] {
         if let Some(v) = obj.get(arr_field) {
             if !v.is_array() {
                 errors.push(format!("`{arr_field}` phải là mảng"));
+            }
+        }
+    }
+    if is_v2 {
+        if let Some(acc) = obj.get("acceptance") {
+            if !acc.is_array() && !acc.is_string() {
+                errors.push("`acceptance` phải là mảng hoặc chuỗi".to_string());
             }
         }
     }
@@ -111,7 +153,8 @@ fn extract_task_contract_json(raw_text: &str, trimmed_path: &str) -> Result<Valu
         return serde_json::from_str::<Value>(raw_text)
             .map_err(|e| format!("Lỗi parse JSON task-contract `{trimmed_path}`: {e}"));
     }
-    let fence_re = Regex::new(r"(?ms)^```(?:json[^\n]*)?\r?\n(.*?)^```[ \t]*\r?$").unwrap();
+    let fence_re =
+        Regex::new(r"(?ms)^```(?:json[^\n]*|task-contract)?\r?\n(.*?)^```[ \t]*\r?$").unwrap();
     for cap in fence_re.captures_iter(raw_text) {
         let block = cap.get(1).map(|m| m.as_str()).unwrap_or("");
         if !block.contains("contract_version") && !block.contains("task_id") {
@@ -199,17 +242,32 @@ pub fn read_task_contract(root: &Path, contract_path: &str) -> Result<TaskContra
                 .unwrap_or(&task_id)
                 .to_string()
         });
-    let role = val.get("role").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let role = val
+        .get("owner")
+        .or_else(|| val.get("role"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let verification_mode = val
         .get("verification_mode")
         .and_then(|v| v.as_str())
         .unwrap_or("verifier-subagent")
         .to_string();
     let contract_version = val.get("contract_version").cloned().unwrap_or(json!(1));
-    let scope_files = string_vec(val.get("scope_files"));
+    let allowed_paths_v = string_vec(val.get("allowed_paths"));
+    let scope_files = if !allowed_paths_v.is_empty() {
+        allowed_paths_v
+    } else {
+        string_vec(val.get("scope_files"))
+    };
     let shared_read_paths = string_vec(val.get("shared_read_paths"));
     let allowed_tools = string_vec(val.get("allowed_tools"));
-    let expected_checks = string_vec(val.get("expected_checks"));
+    let permitted_checks_v = string_vec(val.get("permitted_checks"));
+    let expected_checks = if !permitted_checks_v.is_empty() {
+        permitted_checks_v
+    } else {
+        string_vec(val.get("expected_checks"))
+    };
 
     let mut source_set: BTreeSet<String> = BTreeSet::new();
     for p in string_vec(val.get("source_paths")) {
@@ -1110,7 +1168,6 @@ fn ci_unbound_identity(root: &Path) -> Value {
             ".agent/scripts",
             ".agent/contracts",
             ".agent/harness/fastcheck",
-            "backend/.local-aspire/dev-run.slnf",
             "backend/Directory.Build.props",
             ".editorconfig",
             "backend/.editorconfig",
@@ -2020,6 +2077,41 @@ mod tests {
             &json!({ "contract_ref": "TASK-2.md", "extraNote": long_note }),
         );
         assert_eq!(bad["ok"], false);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn v2_contract_schema_is_supported_for_dispatch() {
+        let root = temp_repo("v2");
+        fs::write(
+            root.join("TASK-V2.md"),
+            r#"```json task-contract
+{
+  "task_id": "task-v2-sample",
+  "slice_id": "slice-1",
+  "contract_version": 1,
+  "lifecycle_ref": "00-OVERVIEW.md",
+  "goal": "Test v2 schema",
+  "mode": "implementation",
+  "owner": "backend-specialist",
+  "allowed_paths": ["backend/A.cs"],
+  "source_paths": ["backend/A.cs"],
+  "acceptance": ["Compiles cleanly"],
+  "dependencies": [],
+  "permitted_checks": [],
+  "stop_conditions": ["Stop on error"]
+}
+```"#,
+        )
+        .unwrap();
+        let c = read_task_contract(&root, "TASK-V2.md").expect("v2 contract should parse");
+        assert_eq!(c.role, "backend-specialist");
+        assert_eq!(c.scope_files, vec!["backend/A.cs".to_string()]);
+        let ok = prepare_dispatch_assignment(
+            &root,
+            &json!({ "contract_ref": "TASK-V2.md", "contract_version": 1 }),
+        );
+        assert_eq!(ok["ok"], true);
         let _ = fs::remove_dir_all(&root);
     }
 }

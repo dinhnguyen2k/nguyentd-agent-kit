@@ -1,8 +1,18 @@
 'use strict';
 
+const { execFileSync } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { auditUiSurface } = require('./lib/ui-visual-audit.js');
+const {
+  APP_PORTS,
+  isFrontendListening,
+  startFrontend,
+  stopOwnedProcess,
+  installSignalCleanup,
+} = require('./lib/fe-server.cjs');
+const { ensureBackend, stopOwnedBackend } = require('./lib/be-server.cjs');
 let cachedDriver = null;
 function getDriver() {
   return cachedDriver || (cachedDriver = require('./drivers/cogain-auth-driver.cjs'));
@@ -13,6 +23,7 @@ function redactFallback(text) {
 }
 const EVIDENCE_ROOT = '.agent/reports/ui-evidence';
 const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const SOURCE_EXCLUDED_DIRS = new Set(['.git', 'node_modules', 'dist', 'bin', 'obj', '.next', '.turbo']);
 
 function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
@@ -33,13 +44,110 @@ function digestUiEvidence(payload) {
   return sha(canonicalJson(payload));
 }
 
+function gitRepoAndWorktreeIds(root) {
+  let rootCanon = root;
+  try {
+    rootCanon = fs.realpathSync(root);
+  } catch {
+    rootCanon = path.resolve(root);
+  }
+  let commonRaw = '.git';
+  try {
+    const out = execFileSync('git', ['-C', rootCanon, 'rev-parse', '--git-common-dir'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (out) commonRaw = out;
+  } catch {
+    /* fallback */
+  }
+  const commonAbs = path.isAbsolute(commonRaw) ? commonRaw : path.resolve(rootCanon, commonRaw);
+  let commonCanon = commonAbs;
+  try {
+    commonCanon = fs.realpathSync(commonAbs);
+  } catch {
+    /* keep unresolved path */
+  }
+  let wtCanon = rootCanon;
+  try {
+    const wtOut = execFileSync('git', ['-C', rootCanon, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (wtOut) wtCanon = fs.realpathSync(wtOut);
+  } catch {
+    /* fallback */
+  }
+  return {
+    repo_id: sha(commonCanon),
+    worktree_id: sha(wtCanon),
+  };
+}
+
+function collectSourceFiles(root, absDir, relFiles) {
+  let entries;
+  try {
+    entries = fs.readdirSync(absDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (entry.isDirectory() && SOURCE_EXCLUDED_DIRS.has(entry.name)) continue;
+    const abs = path.join(absDir, entry.name);
+    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+      collectSourceFiles(root, abs, relFiles);
+    } else {
+      relFiles.add(path.relative(root, abs).replace(/\\/g, '/'));
+    }
+  }
+}
+
+function hashFileEntry(root, rel) {
+  const abs = path.resolve(root, rel);
+  let stat;
+  try {
+    stat = fs.lstatSync(abs);
+  } catch {
+    return { path: rel, kind: 'deleted' };
+  }
+  if (stat.isSymbolicLink()) {
+    let target = '';
+    try {
+      target = fs.readlinkSync(abs);
+    } catch {
+      target = '';
+    }
+    return { path: rel, kind: 'symlink', target };
+  }
+  if (stat.isFile()) {
+    const executable = (stat.mode & 0o111) !== 0;
+    const hash = sha(fs.readFileSync(abs));
+    return { path: rel, kind: 'file', executable, hash };
+  }
+  return { path: rel, kind: 'other' };
+}
+
 function computeUiSourceIdentity(root, sourcePaths) {
-  const unique = [...new Set((sourcePaths || []).map((p) => String(p || '').replace(/\\/g, '/').trim().replace(/^\.\//, '')).filter(Boolean))].sort();
-  const entries = unique.map((rel) => {
-    const abs = path.resolve(root, rel);
-    return { path: rel, sha256: fs.existsSync(abs) && fs.statSync(abs).isFile() ? sha(fs.readFileSync(abs)) : null };
-  });
-  return sha(canonicalJson(entries));
+  const spSorted = [...new Set((sourcePaths || []).map((p) => String(p || '').replace(/\\/g, '/').trim().replace(/^\.\//, '')).filter(Boolean))].sort();
+  const files = new Set();
+  for (const sp of spSorted) {
+    const abs = path.resolve(root, sp);
+    if (fs.existsSync(abs) && fs.lstatSync(abs).isDirectory()) {
+      collectSourceFiles(root, abs, files);
+    } else {
+      files.add(sp);
+    }
+  }
+  const entries = [...files].sort().map((rel) => hashFileEntry(root, rel));
+  const source_fingerprint = sha(canonicalJson({ source_paths: spSorted, entries }));
+  const { repo_id, worktree_id } = gitRepoAndWorktreeIds(root);
+  return {
+    repo_id,
+    worktree_id,
+    source_fingerprint,
+    source_paths: spSorted,
+  };
 }
 
 function validateUiEvidencePlan(plan, root) {
@@ -58,10 +166,11 @@ function validateUiEvidencePlan(plan, root) {
 }
 
 const api = () => Promise.resolve({ computeUiSourceIdentity, digestUiEvidence, validateUiEvidencePlan });
-const fail = (status, message) => Object.assign(new Error(message), { status });
+const fail = (status, message, diagnostics = null) => Object.assign(new Error(message), { status, ...(diagnostics ? { diagnostics } : {}) });
 const inside = (root, candidate) => candidate === root || candidate.startsWith(`${root}${path.sep}`);
-const sha = (value) => require('node:crypto').createHash('sha256').update(value).digest('hex');
+const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const localSourceIdentity = async (root, sourcePaths) => computeUiSourceIdentity(root, sourcePaths);
+const normalizePathname = (pathname) => String(pathname || '/').replace(/\/+$/, '') || '/';
 
 function safeLocal(root, value, label) {
   if (typeof value !== 'string' || path.isAbsolute(value) || value.includes('\\') || value.split(/[\\/]/).includes('..')) throw fail('BLOCKED', `Unsafe ${label} path`);
@@ -114,9 +223,17 @@ function verifyBaseline(root, artifactDir, baseline) {
   }
 }
 
+function isLoopbackApiGateway(url) {
+  return loopbackHosts.has(url.hostname) && (url.port === '5000' || (!url.port && url.protocol === 'http:'));
+}
+
 function fixturePathAllowed(fixture) {
   const url = new URL(fixture.path, 'http://fixture.invalid');
-  return url.origin === 'http://fixture.invalid' && url.pathname.startsWith('/api/') && !/auth|login|token|session/i.test(url.pathname);
+  return (
+    url.origin === 'http://fixture.invalid' &&
+    (url.pathname.startsWith('/api/') || url.pathname.startsWith('/v1/')) &&
+    !/auth|login|token|session/i.test(url.pathname)
+  );
 }
 
 async function installFixtures(page, plan, baseUrl) {
@@ -129,7 +246,10 @@ async function installFixtures(page, plan, baseUrl) {
     const request = route.request();
     const url = new URL(request.url());
     const fixture = plan.fixtures.find((item) => item.method === request.method() && item.path === `${url.pathname}${url.search}`);
-    if (!fixture || url.origin !== baseUrl.origin || !url.pathname.startsWith('/api/') || /auth|login|token|session/i.test(url.pathname)) return route.continue();
+    const allowedOrigin =
+      (url.origin === baseUrl.origin && url.pathname.startsWith('/api/')) ||
+      (isLoopbackApiGateway(url) && url.pathname.startsWith('/v1/'));
+    if (!fixture || !allowedOrigin || /auth|login|token|session/i.test(url.pathname)) return route.continue();
     stats.count += 1;
     return route.fulfill({ status: fixture.status, contentType: 'application/json', body: JSON.stringify(fixture.body) });
   });
@@ -147,19 +267,56 @@ function safeMonitorResult(monitors) {
   return { consoleCounts, serverErrors };
 }
 
-async function capture(root, planPath, outDir) {
+function buildDiagnostics(monitors, page = null) {
+  const driver = cachedDriver;
+  return {
+    ...(page ? { final_url: driver?.safeUrl ? driver.safeUrl(page.url()) : String(page.url()).split('?')[0] } : {}),
+    console_errors: (monitors?.consoleErrors || []).slice(0, 20).map((e) => ({
+      type: e.type,
+      text: redactFallback(e.text).slice(0, 500),
+    })),
+    http_errors: (monitors?.httpErrors || []).slice(0, 20),
+    request_failures: (monitors?.requestFailures || []).slice(0, 20),
+  };
+}
+
+function parseCaptureArguments(args) {
+  const opts = { plan: null, out: null, start: false, startBackend: false };
+  for (let index = 0; index < args.length; index += 1) {
+    const option = args[index];
+    if (option === '--start') opts.start = true;
+    else if (option === '--start-backend') opts.startBackend = true;
+    else if (option === '--ensure-stack') {
+      opts.start = true;
+      opts.startBackend = true;
+    } else if (option === '--plan' && args[index + 1] && !args[index + 1].startsWith('--')) {
+      opts.plan = args[++index];
+    } else if (option === '--out' && args[index + 1] && !args[index + 1].startsWith('--')) {
+      opts.out = args[++index];
+    } else {
+      throw fail('NOT_RUN', `Unsupported or incomplete capture option: ${option}`);
+    }
+  }
+  if (!opts.plan || !opts.out) {
+    throw fail('NOT_RUN', 'Capture requires --plan <plan.json> --out <directory> [--start] [--start-backend] [--ensure-stack]');
+  }
+  return opts;
+}
+
+async function capture(root, captureOpts) {
+  installSignalCleanup();
   const files = await api();
-  const planFile = safeLocal(root, planPath, 'plan');
+  const planFile = safeLocal(root, captureOpts.plan, 'plan');
   const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
   const planCheck = files.validateUiEvidencePlan(plan, root);
   if (planCheck.status !== 'PASS') throw fail('FAIL', planCheck.errors.join('; '));
-  const artifactDir = safeLocal(root, outDir, 'artifact directory');
+  const artifactDir = safeLocal(root, captureOpts.out, 'artifact directory');
   const evidenceFile = safeLocal(root, path.relative(root, path.join(artifactDir, 'evidence.json')), 'evidence');
   if (fs.existsSync(evidenceFile)) throw fail('BLOCKED', 'Evidence artifacts are write-once');
   fs.mkdirSync(artifactDir, { recursive: true, mode: 0o700 });
-  safeLocal(root, outDir, 'artifact directory');
+  safeLocal(root, captureOpts.out, 'artifact directory');
   fs.chmodSync(artifactDir, 0o700);
-  safeLocal(root, outDir, 'artifact directory');
+  safeLocal(root, captureOpts.out, 'artifact directory');
   verifyBaseline(root, artifactDir, plan.baseline);
   const baseUrl = ensureLoopback(plan.base_url);
   const before = await localSourceIdentity(root, plan.source_paths);
@@ -170,12 +327,46 @@ async function capture(root, planPath, outDir) {
   let monitors;
   let video;
   let videoInfo;
+  let ownedServer = null;
+  let ownedBackend = null;
   let fixtureStats = { count: 0 };
   const captures = [];
   const startedAt = new Date().toISOString();
   const os = require('node:os');
   const videoTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogain-ui-video-'));
   try {
+    if (captureOpts.startBackend) {
+      const beRes = await ensureBackend(root, { e2eSafeMode: true, redactText: redactFallback });
+      if (beRes.status === 'started') {
+        ownedBackend = beRes.owned;
+      } else if (beRes.status !== 'reused') {
+        const reasonMap = {
+          needs_build: `Backend chưa build hoặc DLL cũ (${[...(beRes.missingDlls || []), ...(beRes.staleDlls || [])].map((x) => x.name).join(', ') || 'LocalOrchestrator'})`,
+          stale_user_backend: `Backend người dùng đang chạy bản cũ (${(beRes.staleServices || beRes.staleDlls || []).map((x) => x.name).join(', ')}); không tự tắt phiên đang mở`,
+          partial_user_backend: 'Một phần Backend đang chạy sẵn; không tự khởi chạy đè',
+          unready_user_backend: 'Backend đang lắng nghe nhưng /health/ready chưa sẵn sàng',
+          failed: beRes.error || 'Không thể khởi chạy Backend E2E',
+        };
+        throw fail('BLOCKED', redactFallback(reasonMap[beRes.status] || `Backend chưa sẵn sàng (${beRes.status})`), { backend: beRes });
+      }
+    }
+
+    const portFromUrl = Number(baseUrl.port) || 80;
+    const appName = plan.app && APP_PORTS[plan.app] ? plan.app : Object.entries(APP_PORTS).find(([, p]) => p === portFromUrl)?.[0] || null;
+    const targetPort = appName ? APP_PORTS[appName] : portFromUrl;
+    const feListening = await isFrontendListening(targetPort);
+    if (!feListening) {
+      if (!captureOpts.start || !appName) {
+        throw fail(
+          'BLOCKED',
+          appName
+            ? `Frontend '${appName}' chưa chạy ở cổng ${targetPort}. Dùng --start hoặc --ensure-stack để tự khởi chạy.`
+            : `Frontend tại ${baseUrl.origin} chưa chạy.`,
+        );
+      }
+      ownedServer = await startFrontend(appName, root, { redactText: redactFallback });
+    }
+
     try {
       browser = await chromium.launch({ headless: true });
       context = await browser.newContext({
@@ -189,52 +380,67 @@ async function capture(root, planPath, outDir) {
     }
     fixtureStats = await installFixtures(page, plan, baseUrl);
     const driver = getDriver();
-    try { await driver.loginCogain(page, baseUrl.href, plan.routes[0].path); }
-    catch { throw fail('BLOCKED', 'Authentication precondition could not be completed'); }
     monitors = driver.attachMonitors(page);
+    try {
+      await driver.loginCogain(page, baseUrl.href, plan.routes[0].path);
+    } catch (error) {
+      throw fail(
+        'BLOCKED',
+        `Authentication precondition failed: ${redactFallback(error.message)}`,
+        buildDiagnostics(monitors, page),
+      );
+    }
     for (const route of plan.routes) for (const viewport of plan.viewports) {
       await page.setViewportSize(viewport);
       const expected = new URL(route.path, baseUrl);
       const caseIndex = { console: monitors.consoleErrors.length, http: monitors.httpErrors.length };
       let response;
       try { response = await page.goto(expected.href, { waitUntil: 'domcontentloaded', timeout: 30000 }); }
-      catch { throw fail('BLOCKED', `Navigation could not reach the planned route: ${route.path}`); }
-      if (!response || response.status() >= 400) throw fail('BLOCKED', `Route unavailable: ${route.path}`);
+      catch (error) {
+        throw fail('BLOCKED', `Navigation could not reach the planned route ${route.path}: ${redactFallback(error.message)}`, buildDiagnostics(monitors, page));
+      }
+      if (!response || response.status() >= 400) {
+        throw fail('BLOCKED', `Route unavailable (${response?.status() ?? 'no response'}): ${route.path}`, buildDiagnostics(monitors, page));
+      }
       const actual = new URL(page.url());
-      if (/authentik|login|sign-in/i.test(`${actual.hostname}${actual.pathname}`)) throw fail('BLOCKED', 'Navigation redirected to authentication');
-      if (actual.origin !== expected.origin || actual.pathname !== expected.pathname || actual.search !== expected.search) {
-        throw fail('FAIL', `Navigation did not reach the planned route: ${route.path}`);
+      if (/authentik|login|sign-in/i.test(`${actual.hostname}${actual.pathname}`)) {
+        throw fail('BLOCKED', 'Navigation redirected to authentication', buildDiagnostics(monitors, page));
+      }
+      if (actual.origin !== expected.origin || normalizePathname(actual.pathname) !== normalizePathname(expected.pathname) || actual.search !== expected.search) {
+        throw fail('FAIL', `Navigation did not reach the planned route: ${route.path}`, buildDiagnostics(monitors, page));
       }
       for (const action of route.actions || []) {
         const control = page.locator(action.selector);
-        await control.waitFor({ state: 'visible', timeout: 10000 }).catch(() => { throw fail('BLOCKED', 'Planned UI action precondition was not met'); });
-        if (await control.count() !== 1 || !await control.isVisible()) throw fail('BLOCKED', 'Planned UI action precondition was not met');
+        await control.waitFor({ state: 'visible', timeout: 10000 }).catch(() => { throw fail('BLOCKED', 'Planned UI action precondition was not met', buildDiagnostics(monitors, page)); });
+        if (await control.count() !== 1 || !await control.isVisible()) throw fail('BLOCKED', 'Planned UI action precondition was not met', buildDiagnostics(monitors, page));
         if (action.type === 'click') await control.click();
         else if (action.type === 'fill' && typeof action.value === 'string') await control.fill(action.value);
         else if (action.type === 'select' && typeof action.value === 'string') await control.selectOption(action.value);
-        else throw fail('FAIL', 'Unsupported planned UI action');
+        else throw fail('FAIL', 'Unsupported planned UI action', buildDiagnostics(monitors, page));
       }
       const ready = page.locator(route.ready_selector);
-      await ready.waitFor({ state: 'visible', timeout: 10000 }).catch(() => { throw fail('BLOCKED', 'UI ready condition was not met'); });
-      if (await ready.count() !== 1) throw fail('BLOCKED', 'UI ready selector must identify exactly one element');
-      if (route.state === 'empty' && !route.empty_state_selector) throw fail('BLOCKED', 'Empty-state route requires an empty-state selector');
+      await ready.waitFor({ state: 'visible', timeout: 10000 }).catch(() => { throw fail('BLOCKED', `UI ready condition was not met (${route.ready_selector})`, buildDiagnostics(monitors, page)); });
+      if (await ready.count() !== 1) throw fail('BLOCKED', `UI ready selector must identify exactly one element (${route.ready_selector})`, buildDiagnostics(monitors, page));
+      if (route.state === 'empty' && !route.empty_state_selector) throw fail('BLOCKED', 'Empty-state route requires an empty-state selector', buildDiagnostics(monitors, page));
       if (route.empty_state_selector) {
         const empty = page.locator(route.empty_state_selector);
-        await empty.waitFor({ state: route.state === 'empty' ? 'visible' : 'hidden', timeout: 10000 }).catch(() => { throw fail('BLOCKED', 'Planned UI state precondition was not met'); });
+        await empty.waitFor({ state: route.state === 'empty' ? 'visible' : 'hidden', timeout: 10000 }).catch(() => { throw fail('BLOCKED', 'Planned UI state precondition was not met', buildDiagnostics(monitors, page)); });
       }
       if (route.state !== 'empty') {
         const confirmation = page.locator(route.dataset_confirmation);
-        await confirmation.waitFor({ state: 'visible', timeout: 10000 }).catch(() => { throw fail('BLOCKED', 'Dataset confirmation was not visible'); });
-        if (await confirmation.count() !== 1) throw fail('BLOCKED', 'Dataset confirmation selector must identify exactly one element');
+        await confirmation.waitFor({ state: 'visible', timeout: 10000 }).catch(() => { throw fail('BLOCKED', `Dataset confirmation was not visible (${route.dataset_confirmation})`, buildDiagnostics(monitors, page)); });
+        if (await confirmation.count() !== 1) throw fail('BLOCKED', `Dataset confirmation selector must identify exactly one element (${route.dataset_confirmation})`, buildDiagnostics(monitors, page));
         await confirmation.scrollIntoViewIfNeeded();
         const box = await confirmation.boundingBox();
         const size = page.viewportSize();
         if (!box || !size || box.x >= size.width || box.y >= size.height || box.x + box.width <= 0 || box.y + box.height <= 0) {
-          throw fail('BLOCKED', 'Dataset confirmation is outside the captured viewport');
+          throw fail('BLOCKED', 'Dataset confirmation is outside the captured viewport', buildDiagnostics(monitors, page));
         }
       }
       const finalUrl = new URL(page.url());
-      if (finalUrl.origin !== expected.origin || finalUrl.pathname !== expected.pathname || finalUrl.search !== expected.search) throw fail('FAIL', 'Planned actions changed the route or query before capture');
+      if (finalUrl.origin !== expected.origin || normalizePathname(finalUrl.pathname) !== normalizePathname(expected.pathname) || finalUrl.search !== expected.search) {
+        throw fail('FAIL', 'Planned actions changed the route or query before capture', buildDiagnostics(monitors, page));
+      }
       const audit = await auditUiSurface(page);
       const captureTime = new Date().toISOString();
       const filename = `${sha(`${route.path}:${route.state}:${viewport.width}x${viewport.height}`).slice(0, 20)}.png`;
@@ -243,9 +449,9 @@ async function capture(root, planPath, outDir) {
       if (fs.existsSync(safeImage)) throw fail('BLOCKED', 'Image artifact already exists');
       const buffer = await page.screenshot({ type: 'png', fullPage: false });
       const capturedUrl = new URL(page.url());
-      if (capturedUrl.origin !== expected.origin || capturedUrl.pathname !== expected.pathname || capturedUrl.search !== expected.search ||
+      if (capturedUrl.origin !== expected.origin || normalizePathname(capturedUrl.pathname) !== normalizePathname(expected.pathname) || capturedUrl.search !== expected.search ||
           /authentik|login|sign-in/i.test(`${capturedUrl.hostname}${capturedUrl.pathname}`)) {
-        throw fail('FAIL', 'Navigation changed during screenshot capture');
+        throw fail('FAIL', 'Navigation changed during screenshot capture', buildDiagnostics(monitors, page));
       }
       if (route.state !== 'empty') {
         const confirmation = page.locator(route.dataset_confirmation);
@@ -279,6 +485,7 @@ async function capture(root, planPath, outDir) {
           ...audit.review_signals.map(({ code, message, category }) => ({ code, message, category, assessment: 'needs_follow_up' })),
           ...runtimeReviewSignals.map((signal) => ({ ...signal, category: 'system_drift' })),
         ],
+        ...(audit.dom_metrics ? { dom_metrics: audit.dom_metrics } : {}),
         unmet_preconditions: audit.unmet_preconditions,
       });
     }
@@ -307,6 +514,8 @@ async function capture(root, planPath, outDir) {
     monitors?.detach();
     await browser?.close().catch(() => {});
     fs.rmSync(videoTempDir, { recursive: true, force: true });
+    await stopOwnedProcess(ownedServer);
+    await stopOwnedBackend(ownedBackend);
   }
   if (['mock', 'mixed'].includes(plan.data.mode) && fixtureStats.count === 0) throw fail('BLOCKED', 'Mock mode did not fulfill any planned fixture request');
   const after = await localSourceIdentity(root, plan.source_paths);
@@ -394,7 +603,7 @@ function printHelp() {
   console.log(`Cogain UI Visual Evidence Gate
 
 Usage:
-  node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan <plan.json> --out <directory>
+  node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan <plan.json> --out <directory> [--start] [--start-backend] [--ensure-stack]
   node .agent/skills/playwright-skill/run-ui-gate.cjs review --evidence <capture.json> --output <review.json> --reviewer <name> --decision <PASS|FAIL> --image <sha256> --video <sha256> [--finding <category:severity:message>] [--signal <code=category:assessment>]
   node .agent/skills/playwright-skill/run-ui-gate.cjs --help`);
 }
@@ -407,13 +616,17 @@ async function main() {
   }
   const [command, ...args] = argv;
   const root = fs.realpathSync(process.cwd());
-  if (command === 'capture' && args.length === 4 && args[0] === '--plan' && args[2] === '--out') return capture(root, args[1], args[3]);
+  if (command === 'capture') return capture(root, parseCaptureArguments(args));
   if (command === 'review') return recordReview(root, args);
-  throw fail('NOT_RUN', 'Usage: run-ui-gate.cjs capture --plan <plan.json> --out <directory> | review --evidence <capture.json> --output <review.json> --reviewer <name> --decision <PASS|FAIL> --image <sha256> [--finding <category:severity:message>] [--signal <code=category:assessment>]');
+  throw fail('NOT_RUN', 'Usage: run-ui-gate.cjs capture --plan <plan.json> --out <directory> [--start] [--start-backend] [--ensure-stack] | review --evidence <capture.json> --output <review.json> --reviewer <name> --decision <PASS|FAIL> --image <sha256> --video <sha256> [--finding <category:severity:message>] [--signal <code=category:assessment>]');
 }
 
 main().catch((error) => {
   const status = error.status || (['MODULE_NOT_FOUND', 'ENOENT'].includes(error.code) ? 'NOT_RUN' : 'FAIL');
-  console.log(JSON.stringify({ status, errors: [redactFallback(error.message)] }));
+  console.log(JSON.stringify({
+    status,
+    errors: [redactFallback(error.message)],
+    ...(error.diagnostics ? { diagnostics: error.diagnostics } : {}),
+  }));
   process.exitCode = status === 'PASS' ? 0 : 1;
 });

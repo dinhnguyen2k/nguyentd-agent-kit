@@ -1,12 +1,12 @@
 use crate::common::{
-    resolve_target_root, sha256_hex, smart_regex_is_match, to_posix_rel, EXIT_FAIL, EXIT_OK,
-    EXIT_POLICY_DENY,
+    append_with_rotation, redact_secrets, resolve_target_root, sha256_hex, smart_regex_is_match,
+    EXIT_FAIL, EXIT_OK, EXIT_POLICY_DENY,
 };
 use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,6 +15,11 @@ const ROLE_TTL_MS: u128 = 14 * 60 * 60 * 1000;
 const ALLOWLIST_REL: &str = ".agent/contracts/guard-allowlist.json";
 const STATE_ROLE_REL: &str = ".agent/scratch/.runtime/agent-role";
 const REGISTRY_REL: &str = ".agent/contracts/agent-registry.json";
+
+const STATIC_ASSET_EXTS: &[&str] = &[
+    "css", "scss", "sass", "less", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico", "woff",
+    "woff2", "ttf", "eot", "json", "wasm", "mp4", "webm", "pdf", "html", "txt",
+];
 
 const DEFAULT_PROTECTED_SELF_PATHS: &[&str] = &[
     ".agent/contracts/agent-registry.json",
@@ -51,6 +56,7 @@ pub struct GuardOptions {
     pub check_fs: bool,
     pub allowlist: Option<Value>,
     pub checkout_roots: Vec<String>,
+    pub conversation_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +67,7 @@ struct R10Rule {
     message: String,
     pattern: String,
     flags: String,
+    mode: String,
 }
 
 #[derive(Clone, Debug)]
@@ -268,12 +275,66 @@ fn lexical_clean(path: &Path) -> PathBuf {
     out
 }
 
-pub fn resolve_write_target(
+fn resolve_common_git_dir(repo_root: &Path) -> Option<PathBuf> {
+    let dot_git = repo_root.join(".git");
+    if dot_git.is_dir() {
+        return Some(canonicalize_with_nonexistent(&dot_git));
+    }
+    if dot_git.is_file() {
+        let content = fs::read_to_string(&dot_git).ok()?;
+        let line = content.lines().find(|l| l.trim_start().starts_with("gitdir:"))?;
+        let raw_gitdir = line.trim_start().strip_prefix("gitdir:")?.trim();
+        let gitdir = if Path::new(raw_gitdir).is_absolute() {
+            PathBuf::from(raw_gitdir)
+        } else {
+            repo_root.join(raw_gitdir)
+        };
+        let gitdir_canon = canonicalize_with_nonexistent(&lexical_clean(&gitdir));
+        let commondir_file = gitdir_canon.join("commondir");
+        if commondir_file.is_file() {
+            if let Ok(common_rel) = fs::read_to_string(&commondir_file) {
+                let common = gitdir_canon.join(common_rel.trim());
+                return Some(canonicalize_with_nonexistent(&lexical_clean(&common)));
+            }
+        }
+        return gitdir_canon.parent().and_then(|p| p.parent()).map(canonicalize_with_nonexistent);
+    }
+    None
+}
+
+fn find_linked_worktree_root(abs_canon: &Path, root_canon: &Path) -> Option<PathBuf> {
+    let main_common = resolve_common_git_dir(root_canon);
+    let mut cur = if abs_canon.is_dir() {
+        abs_canon.to_path_buf()
+    } else {
+        abs_canon.parent()?.to_path_buf()
+    };
+    for _ in 0..16 {
+        if cur.join(".git").exists() {
+            let cand_canon = canonicalize_with_nonexistent(&cur);
+            if cand_canon == *root_canon {
+                return Some(cand_canon);
+            }
+            if let (Some(mc), Some(cc)) = (&main_common, resolve_common_git_dir(&cand_canon)) {
+                if *mc == cc {
+                    return Some(cand_canon);
+                }
+            }
+            return None;
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    None
+}
+
+fn resolve_write_target_with_root(
     raw_path: &str,
     target_root: &Path,
     checkout_roots: &[String],
     check_fs: bool,
-) -> Option<String> {
+) -> Option<(String, PathBuf)> {
     let trimmed = raw_path
         .trim()
         .trim_matches(|c| c == '"' || c == '\'' || c == '`');
@@ -303,38 +364,82 @@ pub fn resolve_write_target(
         let p_no_slash = p_norm.trim_start_matches('/');
         for r_norm in &candidate_roots {
             if p_norm.starts_with(&format!("{r_norm}/")) {
-                return Some(p_norm[r_norm.len() + 1..].to_string());
+                return Some((p_norm[r_norm.len() + 1..].to_string(), PathBuf::from(r_norm)));
             }
             let r_no_slash = r_norm.trim_start_matches('/');
             if !r_no_slash.is_empty() && p_no_slash.starts_with(&format!("{r_no_slash}/")) {
-                return Some(p_no_slash[r_no_slash.len() + 1..].to_string());
+                return Some((
+                    p_no_slash[r_no_slash.len() + 1..].to_string(),
+                    PathBuf::from(r_norm),
+                ));
             }
         }
         if !Path::new(&p_norm).is_absolute() {
-            return Some(
+            return Some((
                 normalize_slash(&lexical_clean(Path::new(&p_norm)).to_string_lossy())
                     .trim_start_matches("./")
                     .to_string(),
-            );
+                target_root.to_path_buf(),
+            ));
         }
         // Preserve leading slash for out-of-repo absolute paths!
-        return Some(p_norm);
+        return Some((p_norm, target_root.to_path_buf()));
     }
 
     let root_canon = canonicalize_with_nonexistent(target_root);
     let p = Path::new(trimmed);
     let joined = if p.is_absolute() {
         p.to_path_buf()
+    } else if trimmed.starts_with("home/") || trimmed.starts_with("Users/") || trimmed.starts_with("mnt/") {
+        let recovered = PathBuf::from(format!("/{trimmed}"));
+        let recovered_canon = canonicalize_with_nonexistent(&lexical_clean(&recovered));
+        if recovered.exists() || find_linked_worktree_root(&recovered_canon, &root_canon).is_some() {
+            recovered
+        } else {
+            root_canon.join(p)
+        }
     } else {
         root_canon.join(p)
     };
     let abs_canon = canonicalize_with_nonexistent(&lexical_clean(&joined));
-    let rel = to_posix_rel(&root_canon, &abs_canon);
-    if rel.starts_with("..") {
-        Some(normalize_slash(&abs_canon.to_string_lossy()))
-    } else {
-        Some(rel)
+    if let Ok(rel_path) = abs_canon.strip_prefix(&root_canon) {
+        return Some((
+            normalize_slash(&rel_path.to_string_lossy()),
+            root_canon,
+        ));
     }
+    for cr in checkout_roots {
+        let cr_canon = canonicalize_with_nonexistent(Path::new(cr));
+        if let Ok(rel_path) = abs_canon.strip_prefix(&cr_canon) {
+            return Some((
+                normalize_slash(&rel_path.to_string_lossy()),
+                cr_canon,
+            ));
+        }
+    }
+    if let Some(wt_root) = find_linked_worktree_root(&abs_canon, &root_canon) {
+        if let Ok(rel_path) = abs_canon.strip_prefix(&wt_root) {
+            return Some((
+                normalize_slash(&rel_path.to_string_lossy()),
+                wt_root,
+            ));
+        }
+    }
+    Some((
+        normalize_slash(&abs_canon.to_string_lossy()),
+        root_canon,
+    ))
+}
+
+#[allow(dead_code)]
+pub fn resolve_write_target(
+    raw_path: &str,
+    target_root: &Path,
+    checkout_roots: &[String],
+    check_fs: bool,
+) -> Option<String> {
+    resolve_write_target_with_root(raw_path, target_root, checkout_roots, check_fs)
+        .map(|(rel, _)| rel)
 }
 
 fn expand_tilde_and_env(raw: &str) -> String {
@@ -350,7 +455,10 @@ fn expand_tilde_and_env(raw: &str) -> String {
 
 fn header_executes_shell(before_heredoc: &str) -> bool {
     let last_line = before_heredoc.rsplit('\n').next().unwrap_or(before_heredoc);
-    let re = Regex::new(r"(?i)(?:^|[;&|`(]|\|\s*)\s*(?:env\s+)?(?:bash|sh|zsh|dash)\b").unwrap();
+    let re = Regex::new(
+        r"(?i)(?:^|[;&|`(]|\|\s*)\s*(?:env\s+)?(?:bash|sh|zsh|dash|python[23]?|node|perl|ruby|pwsh)\b",
+    )
+    .unwrap();
     re.is_match(last_line)
 }
 
@@ -409,9 +517,11 @@ pub fn strip_heredoc_data_bodies(command: &str) -> String {
                     if let Some(nl_rel) = command[cur..].find('\n') {
                         let line_end = cur + nl_rel;
                         let header_segment = &command[pos..line_end];
-                        let piped_to_shell = Regex::new(r"(?i)\|\s*(?:bash|sh|zsh|dash)\b")
-                            .unwrap()
-                            .is_match(&command[cur..line_end]);
+                        let piped_to_shell = Regex::new(
+                            r"(?i)\|\s*(?:bash|sh|zsh|dash|python[23]?|node|perl|ruby|pwsh)\b",
+                        )
+                        .unwrap()
+                        .is_match(&command[cur..line_end]);
                         if header_executes_shell(header_segment) || piped_to_shell {
                             // Keep executable shell heredoc body intact so R1/R8 inspect it!
                             out.push_str(&command[pos..start + 2]);
@@ -503,20 +613,45 @@ pub fn strip_quotes_for_command_match(command: &str) -> String {
     out
 }
 
-fn read_state_file_role(target_root: &Path) -> Option<String> {
-    let p = target_root.join(STATE_ROLE_REL);
-    let raw = fs::read_to_string(&p).ok()?;
+fn is_safe_session_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn log_role_expired(target_root: &Path, role: &str, age_h: f64) {
+    let reports_dir = target_root.join(".agent/reports");
+    let _ = fs::create_dir_all(&reports_dir);
+    let log_path = reports_dir.join("boundary-guard.log");
+    let keep_ok = fs::metadata(&log_path)
+        .map(|m| m.len() < 2 * 1024 * 1024)
+        .unwrap_or(true);
+    if keep_ok {
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+            let _ = writeln!(f, "{} ROLE-EXPIRED value={role} age_h={age_h:.1}", now_iso_utc());
+        }
+    }
+}
+
+fn read_single_state_role_file(target_root: &Path, p: &Path, log_expired: bool) -> Option<String> {
+    let raw = fs::read_to_string(p).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let mtime = file_mtime_ms(&p).unwrap_or(0);
+    let mtime = file_mtime_ms(p).unwrap_or(0);
     let now = now_ms();
     if trimmed.starts_with('{') {
         let val: Value = serde_json::from_str(trimmed).ok()?;
         let role = val.get("role").and_then(|v| v.as_str())?.trim().to_string();
         if let Some(exp) = val.get("expiresAt").and_then(|v| v.as_u64()) {
             if now > exp as u128 {
+                if log_expired {
+                    let age_h = (now.saturating_sub(mtime) as f64) / 3_600_000.0;
+                    log_role_expired(target_root, &role, age_h);
+                }
+                let _ = fs::remove_file(p);
                 return None;
             }
         } else {
@@ -527,15 +662,42 @@ fn read_state_file_role(target_root: &Path) -> Option<String> {
                 .map(|v| v as u128)
                 .unwrap_or(mtime);
             if now.saturating_sub(ts) > ROLE_TTL_MS {
+                if log_expired {
+                    let age_h = (now.saturating_sub(ts) as f64) / 3_600_000.0;
+                    log_role_expired(target_root, &role, age_h);
+                }
+                let _ = fs::remove_file(p);
                 return None;
             }
         }
         return Some(role);
     }
     if now.saturating_sub(mtime) > ROLE_TTL_MS {
+        if log_expired {
+            let age_h = (now.saturating_sub(mtime) as f64) / 3_600_000.0;
+            log_role_expired(target_root, trimmed, age_h);
+        }
+        let _ = fs::remove_file(p);
         return None;
     }
     Some(trimmed.to_string())
+}
+
+fn read_state_file_role(
+    target_root: &Path,
+    conversation_id: Option<&str>,
+    log_expired: bool,
+) -> Option<String> {
+    if let Some(cid) = conversation_id.filter(|s| is_safe_session_id(s)) {
+        let sess_path = target_root.join(format!("{STATE_ROLE_REL}.{cid}"));
+        if sess_path.exists() {
+            if let Some(role) = read_single_state_role_file(target_root, &sess_path, log_expired) {
+                return Some(role);
+            }
+        }
+    }
+    let global_path = target_root.join(STATE_ROLE_REL);
+    read_single_state_role_file(target_root, &global_path, log_expired)
 }
 
 fn valid_known_role_or_agent(role: &str) -> bool {
@@ -622,7 +784,7 @@ fn extract_inline_role(command_str: &str) -> Option<String> {
     }
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r"(?:^|[;&|(`])\s*(?:env\s+)?COGAIN_AGENT_ROLE=([A-Za-z0-9_-]+)").unwrap()
+        Regex::new(r"(?m)(?:^|[;&|(`\n])\s*(?:env\s+)?COGAIN_AGENT_ROLE=([A-Za-z0-9_-]+)").unwrap()
     });
     let caps = re.captures(command_str)?;
     Some(caps.get(1)?.as_str().to_string())
@@ -652,7 +814,7 @@ fn resolve_role(
             if options.sandbox {
                 None
             } else {
-                read_state_file_role(target_root)
+                read_state_file_role(target_root, options.conversation_id.as_deref(), true)
             }
         });
         let env_r = options.env_role.clone().or_else(|| {
@@ -997,7 +1159,7 @@ fn check_r10_code_conventions(
     target_root: &Path,
     registry: &Value,
     options: &GuardOptions,
-) -> Option<(String, String)> {
+) -> Option<(String, String, String)> {
     let norm_rel = normalize_slash(rel_path);
     let mut rules: Vec<R10Rule> = Vec::new();
     if let Some(arr) = registry
@@ -1025,6 +1187,11 @@ fn check_r10_code_conventions(
             if path_globs.is_empty() {
                 path_globs = to_globs("applies_to");
             }
+            let mode = item
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("deny")
+                .to_ascii_lowercase();
             rules.push(R10Rule {
                 id,
                 path_globs,
@@ -1032,6 +1199,7 @@ fn check_r10_code_conventions(
                 message: item.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 pattern,
                 flags: item.get("flags").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                mode,
             });
         }
     }
@@ -1050,7 +1218,7 @@ fn check_r10_code_conventions(
         if is_allowlisted(target_root, registry, options, &rule.id, &norm_rel, Some(content)) {
             continue;
         }
-        return Some((rule.id, rule.message));
+        return Some((rule.id, rule.message, rule.mode));
     }
 
     // Semantic R10: no-cross-service-data-using (`Cogain.Services.<X>.Data`, `<X>.Data`, `Cogain.<X>.Infrastructure.Data`)
@@ -1077,6 +1245,7 @@ fn check_r10_code_conventions(
                                 format!(
                                     "Service `{own_service}` không được `using` trực tiếp tầng Data của `{used_svc}` (dùng gRPC/MassTransit hoặc contract)."
                                 ),
+                                "deny".to_string(),
                             ));
                         }
                     }
@@ -1093,13 +1262,34 @@ fn check_r10_code_conventions(
                 for cap in re_rel.captures_iter(content) {
                     if let Some(rel_imp) = cap.get(1).map(|m| m.as_str()) {
                         let cand = file_dir.join(rel_imp);
-                        let has_ext = Path::new(rel_imp).extension().is_some();
-                        let exists = if has_ext {
+                        let ext_lower = Path::new(rel_imp)
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .map(|s| s.to_ascii_lowercase())
+                            .unwrap_or_default();
+                        let exists = if !ext_lower.is_empty()
+                            && STATIC_ASSET_EXTS.contains(&ext_lower.as_str())
+                        {
                             cand.exists()
                         } else {
-                            [".ts", ".tsx", ".js", ".jsx", ".css", "/index.ts", "/index.tsx"]
+                            cand.exists()
+                                || [
+                                    ".ts",
+                                    ".tsx",
+                                    ".js",
+                                    ".jsx",
+                                    ".d.ts",
+                                    ".mjs",
+                                    ".cjs",
+                                    "/index.ts",
+                                    "/index.tsx",
+                                    "/index.js",
+                                    "/index.jsx",
+                                ]
                                 .iter()
-                                .any(|ext| PathBuf::from(format!("{}{ext}", cand.display())).exists())
+                                .any(|ext| {
+                                    PathBuf::from(format!("{}{ext}", cand.display())).exists()
+                                })
                         };
                         if !exists
                             && !is_allowlisted(
@@ -1114,6 +1304,7 @@ fn check_r10_code_conventions(
                             return Some((
                                 "R10-missing-static-asset".to_string(),
                                 format!("Asset/module import `{rel_imp}` không tồn tại trên đĩa."),
+                                "deny".to_string(),
                             ));
                         }
                     }
@@ -1121,7 +1312,7 @@ fn check_r10_code_conventions(
             }
         }
         if let Some(app_name) = extract_frontend_app_name(&norm_rel) {
-            let public_dir = target_root.join("frontend/apps").join(app_name).join("public");
+            let public_dir = target_root.join("frontend").join(app_name).join("public");
             if public_dir.is_dir() {
                 if let Ok(re) = Regex::new(r#"(?:src\s*=\s*["']|url\(\s*["']?)(/[^"')\s?#]+)"#) {
                     for cap in re.captures_iter(content) {
@@ -1149,8 +1340,9 @@ fn check_r10_code_conventions(
                                 return Some((
                                     "R10-missing-static-asset".to_string(),
                                     format!(
-                                        "Static asset `{asset}` không tồn tại trong `frontend/apps/{app_name}/public/`."
+                                        "Static asset `{asset}` không tồn tại trong `frontend/{app_name}/public/`."
                                     ),
+                                    "deny".to_string(),
                                 ));
                             }
                         }
@@ -1169,8 +1361,133 @@ fn extract_backend_service_name(rel: &str) -> Option<&str> {
 }
 
 fn extract_frontend_app_name(rel: &str) -> Option<&str> {
-    let rest = rel.strip_prefix("frontend/apps/")?;
-    rest.split('/').next()
+    let rest = rel.strip_prefix("frontend/")?;
+    let (seg, tail) = rest.split_once('/')?;
+    if seg.is_empty() || seg == "shared" || tail.is_empty() {
+        None
+    } else {
+        Some(seg)
+    }
+}
+
+fn has_dynamic_shell_eval(cmd: &str) -> bool {
+    static EVAL_RE: OnceLock<Regex> = OnceLock::new();
+    static SRC_RE: OnceLock<Regex> = OnceLock::new();
+    static B64_RE: OnceLock<Regex> = OnceLock::new();
+    let eval_re = EVAL_RE.get_or_init(|| Regex::new(r"(?i)(?:^|[;&|\n(\s])eval\b").unwrap());
+    let src_re = SRC_RE.get_or_init(|| Regex::new(r"(?i)(?:^|[;&|\n(\s])(?:source|\.)\s*<\(").unwrap());
+    let b64_re = B64_RE.get_or_init(|| Regex::new(r"(?i)\bbase64\b[^\n]*\|\s*(?:ba|z|da)?sh\b").unwrap());
+    eval_re.is_match(cmd) || src_re.is_match(cmd) || b64_re.is_match(cmd)
+}
+
+fn split_shell_clauses(cmd: &str) -> Result<Vec<String>, ()> {
+    if has_dynamic_shell_eval(cmd) {
+        return Err(());
+    }
+    let mut clauses = Vec::new();
+    let chars: Vec<(usize, char)> = cmd.char_indices().collect();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_backtick = false;
+    let mut escaped = false;
+    let mut paren_depth: usize = 0;
+
+    while i < chars.len() {
+        let (byte_idx, ch) = chars[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            } else if ch == '`' {
+                in_backtick = !in_backtick;
+            } else if ch == '$' && i + 1 < chars.len() && chars[i + 1].1 == '(' {
+                paren_depth += 1;
+                i += 1;
+            } else if ch == '(' && paren_depth > 0 {
+                paren_depth += 1;
+            } else if ch == ')' && paren_depth > 0 {
+                paren_depth -= 1;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '\'' && paren_depth == 0 && !in_backtick {
+            in_single = true;
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_double = true;
+            i += 1;
+            continue;
+        }
+        if ch == '`' {
+            in_backtick = !in_backtick;
+            i += 1;
+            continue;
+        }
+        if ch == '(' {
+            paren_depth += 1;
+            i += 1;
+            continue;
+        }
+        if ch == ')' {
+            if paren_depth == 0 {
+                return Err(());
+            }
+            paren_depth -= 1;
+            i += 1;
+            continue;
+        }
+
+        if !in_backtick && paren_depth == 0 {
+            let next_ch = chars.get(i + 1).map(|x| x.1);
+            let sep_step = if (ch == '&' && next_ch == Some('&')) || (ch == '|' && next_ch == Some('|')) {
+                Some((2usize, chars.get(i + 2).map(|x| x.0).unwrap_or(cmd.len())))
+            } else if matches!(ch, ';' | '|' | '\n') || (ch == '&' && next_ch != Some('>')) {
+                Some((1usize, chars.get(i + 1).map(|x| x.0).unwrap_or(cmd.len())))
+            } else {
+                None
+            };
+            if let Some((step, next_start)) = sep_step {
+                let part = cmd[start..byte_idx].trim();
+                if !part.is_empty() {
+                    clauses.push(part.to_string());
+                }
+                i += step;
+                start = next_start;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if in_single || in_double || in_backtick || escaped || paren_depth != 0 {
+        return Err(());
+    }
+    let tail = cmd[start..].trim();
+    if !tail.is_empty() {
+        clauses.push(tail.to_string());
+    }
+    Ok(clauses)
 }
 
 fn command_looks_like_writing_path(cmd_after_ephemeral_strip: &str, target: &str) -> bool {
@@ -1181,17 +1498,27 @@ fn command_looks_like_writing_path(cmd_after_ephemeral_strip: &str, target: &str
     }
     let escaped_t = regex::escape(&low_target);
     let redirect_pat = format!(r#"(?:>>?|tee\s+(?:-a\s+)?)\s*['"]?{escaped_t}"#);
-    if Regex::new(&redirect_pat).map(|r| r.is_match(&low_cmd)).unwrap_or(false) {
-        return true;
-    }
     let mut_pat = format!(
-        r"(?:^|[\s;&|(])(?:rm|mv|cp|sed\s+-i|perl\s+-i|touch|truncate|chmod|chown|ln)\b[^;\n|]*{escaped_t}"
+        r"(?:^|[\s(])(?:rm|mv|cp|sed\s+-i|perl\s+-i|touch|truncate|chmod|chown|ln)\b.*{escaped_t}"
     );
-    if Regex::new(&mut_pat).map(|r| r.is_match(&low_cmd)).unwrap_or(false) {
-        return true;
-    }
     let inline_pat = format!(r"(?:writefile|writealltext|open\([^)]*)[^\n]*{escaped_t}");
-    Regex::new(&inline_pat).map(|r| r.is_match(&low_cmd)).unwrap_or(false)
+    let re_redir = Regex::new(&redirect_pat).ok();
+    let re_mut = Regex::new(&mut_pat).ok();
+    let re_inline = Regex::new(&inline_pat).ok();
+
+    let clauses = split_shell_clauses(&low_cmd).unwrap_or_else(|_| vec![low_cmd.clone()]);
+    for clause in clauses {
+        if !clause.contains(&low_target) {
+            continue;
+        }
+        if re_redir.as_ref().map(|r| r.is_match(&clause)).unwrap_or(false)
+            || re_mut.as_ref().map(|r| r.is_match(&clause)).unwrap_or(false)
+            || re_inline.as_ref().map(|r| r.is_match(&clause)).unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn extract_shell_c_bodies(cmd: &str) -> Vec<String> {
@@ -1239,8 +1566,84 @@ fn command_has_any_write_hint(low_cmd: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct GuardDecision {
     pub blocked: bool,
+    pub warn_only: bool,
     pub rule_id: Option<String>,
     pub reason: Option<String>,
+    pub clause: Option<String>,
+}
+
+impl GuardDecision {
+    fn allow() -> Self {
+        Self {
+            blocked: false,
+            warn_only: false,
+            rule_id: None,
+            reason: None,
+            clause: None,
+        }
+    }
+
+    fn deny(rule_id: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            blocked: true,
+            warn_only: false,
+            rule_id: Some(rule_id.into()),
+            reason: Some(reason.into()),
+            clause: None,
+        }
+    }
+
+    fn deny_clause(
+        rule_id: impl Into<String>,
+        reason: impl Into<String>,
+        clause: impl Into<String>,
+    ) -> Self {
+        Self {
+            blocked: true,
+            warn_only: false,
+            rule_id: Some(rule_id.into()),
+            reason: Some(reason.into()),
+            clause: Some(clause.into()),
+        }
+    }
+
+    fn warn(rule_id: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            blocked: false,
+            warn_only: true,
+            rule_id: Some(rule_id.into()),
+            reason: Some(reason.into()),
+            clause: None,
+        }
+    }
+
+    fn shadow(rule_id: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            blocked: false,
+            warn_only: false,
+            rule_id: Some(rule_id.into()),
+            reason: Some(reason.into()),
+            clause: None,
+        }
+    }
+}
+
+fn extract_added_lines_for_r10(old_text: &str, new_text: &str) -> String {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for line in old_text.lines() {
+        *counts.entry(line).or_insert(0) += 1;
+    }
+    let mut added: Vec<&str> = Vec::new();
+    for line in new_text.lines() {
+        if let Some(c) = counts.get_mut(line) {
+            if *c > 0 {
+                *c -= 1;
+                continue;
+            }
+        }
+        added.push(line);
+    }
+    added.join("\n")
 }
 
 pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> GuardDecision {
@@ -1248,21 +1651,11 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         Some(r) => r.clone(),
         None => match resolve_target_root(None) {
             Ok(r) => r,
-            Err(_) => {
-                return GuardDecision {
-                    blocked: false,
-                    rule_id: None,
-                    reason: None,
-                }
-            }
+            Err(_) => return GuardDecision::allow(),
         },
     };
     let Some(reg_cache) = load_registry_cached(&root) else {
-        return GuardDecision {
-            blocked: false,
-            rule_id: None,
-            reason: None,
-        };
+        return GuardDecision::allow();
     };
     let registry = &reg_cache.raw;
 
@@ -1285,7 +1678,9 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
     let is_bash = matches!(
         tool_name,
         "Bash" | "bash" | "RunCommand" | "run_command" | "shell"
-    ) || (!raw_command.is_empty() && tool_input.get("file_path").is_none());
+    ) || (!raw_command.is_empty()
+        && tool_input.get("file_path").is_none()
+        && tool_input.get("Path").is_none());
 
     let resolved = resolve_role(options, raw_command, &root, registry);
     let protected_paths = collect_protected_paths(registry);
@@ -1294,7 +1689,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
 
     // 1. Write target checks
     let mut candidate_paths: Vec<String> = Vec::new();
-    for key in ["file_path", "TargetFile", "path", "AbsolutePath"] {
+    for key in ["file_path", "TargetFile", "path", "Path", "AbsolutePath"] {
         if let Some(s) = tool_input.get(key).and_then(|v| v.as_str()) {
             candidate_paths.push(s.to_string());
         }
@@ -1307,16 +1702,56 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         }
     }
 
-    let new_content = tool_input
+    // Read new/old content for diff-scoped R10
+    let mut new_content_owned: Option<String> = tool_input
         .get("new_content")
         .or_else(|| tool_input.get("content"))
+        .or_else(|| tool_input.get("Content"))
         .or_else(|| tool_input.get("new_string"))
         .or_else(|| tool_input.get("CodeContent"))
         .or_else(|| tool_input.get("Replacement"))
-        .and_then(|v| v.as_str());
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let mut old_content_owned: Option<String> = tool_input
+        .get("old_content")
+        .or_else(|| tool_input.get("old_string"))
+        .or_else(|| tool_input.get("Target"))
+        .or_else(|| tool_input.get("TargetContent"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    if new_content_owned.is_none() {
+        if let Some(chunks) = tool_input.get("ReplacementChunks").and_then(|v| v.as_array()) {
+            let mut combined_new = Vec::new();
+            let mut combined_old = Vec::new();
+            for ch in chunks {
+                if let Some(rc) = ch.get("ReplacementContent").and_then(|v| v.as_str()) {
+                    combined_new.push(rc.to_string());
+                }
+                if let Some(tc) = ch.get("TargetContent").and_then(|v| v.as_str()) {
+                    combined_old.push(tc.to_string());
+                }
+            }
+            if !combined_new.is_empty() {
+                new_content_owned = Some(combined_new.join("\n"));
+            }
+            if old_content_owned.is_none() && !combined_old.is_empty() {
+                old_content_owned = Some(combined_old.join("\n"));
+            }
+        }
+    }
+    let r10_content: Option<String> = new_content_owned.map(|nc| {
+        if let Some(ref oc) = old_content_owned {
+            extract_added_lines_for_r10(oc, &nc)
+        } else {
+            nc
+        }
+    });
+    let new_content = r10_content.as_deref();
+
+    let mut non_blocking_r10: Option<GuardDecision> = None;
 
     for raw_p in candidate_paths {
-        let Some(rel) = resolve_write_target(
+        let Some((rel, effective_root)) = resolve_write_target_with_root(
             &raw_p,
             &root,
             &options.checkout_roots,
@@ -1327,60 +1762,53 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
 
         // R3 self-protect
         if is_protected_self_path(&rel, &protected_paths) && resolved.role != "maintainer" {
-            return GuardDecision {
-                blocked: true,
-                rule_id: Some("R3-self-protect".to_string()),
-                reason: Some(format!(
+            return GuardDecision::deny(
+                "R3-self-protect",
+                format!(
                     "R3-self-protect: `{rel}` thuộc vùng cấu hình/guard được bảo vệ; chỉ `maintainer` được phép chỉnh sửa."
-                )),
-            };
+                ),
+            );
         }
 
         // R7 migration-write
         if mig_paths.iter().any(|g| glob_matches(g, &rel)) && resolved.role != "maintainer" {
-            return GuardDecision {
-                blocked: true,
-                rule_id: Some("R7-migration-write".to_string()),
-                reason: Some(format!(
-                    "R7-migration-write: CẤM agent sửa tay file migration/snapshot `{rel}`."
-                )),
-            };
+            return GuardDecision::deny(
+                "R7-migration-write",
+                format!("R7-migration-write: CẤM agent sửa tay file migration/snapshot `{rel}`."),
+            );
         }
 
         // R2 test-write ownership
         let is_test_file = test_paths.iter().any(|g| glob_matches(g, &rel));
         if is_test_file && !matches!(resolved.role.as_str(), "test-author" | "maintainer") {
-            return GuardDecision {
-                blocked: true,
-                rule_id: Some("R2-test-write".to_string()),
-                reason: Some(format!(
+            return GuardDecision::deny(
+                "R2-test-write",
+                format!(
                     "R2-test-write: tệp test `{rel}` thuộc quyền `test-author` (role hiện tại: `{}`).",
                     resolved.role
-                )),
-            };
+                ),
+            );
         }
 
         // R4 write boundaries (`write_paths` & `deny_write_paths`)
         if let Some(ref entry) = resolved.agent_entry {
             if entry.kind == "gate" {
-                return GuardDecision {
-                    blocked: true,
-                    rule_id: Some("R4-outside-write-path".to_string()),
-                    reason: Some(format!(
+                return GuardDecision::deny(
+                    "R4-outside-write-path",
+                    format!(
                         "R4-outside-write-path: agent `{}` chỉ đọc, không được ghi `{rel}`.",
                         entry.name
-                    )),
-                };
+                    ),
+                );
             }
             if entry.deny_write_paths.iter().any(|g| glob_matches(g, &rel)) {
-                return GuardDecision {
-                    blocked: true,
-                    rule_id: Some("R4-outside-write-path".to_string()),
-                    reason: Some(format!(
+                return GuardDecision::deny(
+                    "R4-outside-write-path",
+                    format!(
                         "R4-outside-write-path: `{rel}` nằm trong deny_write_paths của `{}`.",
                         entry.name
-                    )),
-                };
+                    ),
+                );
             }
             let shared = string_list_at(&registry, "/shared_write_paths");
             let in_shared = shared.iter().any(|g| glob_matches(g, &rel));
@@ -1388,39 +1816,40 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 && !entry.write_paths.is_empty()
                 && !entry.write_paths.iter().any(|g| glob_matches(g, &rel))
             {
-                return GuardDecision {
-                    blocked: true,
-                    rule_id: Some("R4-outside-write-path".to_string()),
-                    reason: Some(format!(
+                return GuardDecision::deny(
+                    "R4-outside-write-path",
+                    format!(
                         "R4-outside-write-path: `{rel}` nằm ngoài write_paths của `{}`.",
                         entry.name
-                    )),
-                };
+                    ),
+                );
             }
         }
 
         // R10 code conventions (maintainer allowed!)
         if resolved.role != "maintainer" {
             if let Some(txt) = new_content {
-                if let Some((rule_id, msg)) =
-                    check_r10_code_conventions(&rel, txt, &root, &registry, options)
+                if let Some((rule_id, msg, mode)) =
+                    check_r10_code_conventions(&rel, txt, &effective_root, &registry, options)
                 {
-                    return GuardDecision {
-                        blocked: true,
-                        rule_id: Some(rule_id),
-                        reason: Some(msg),
-                    };
+                    match mode.as_str() {
+                        "shadow" => {
+                            if non_blocking_r10.is_none() {
+                                non_blocking_r10 = Some(GuardDecision::shadow(rule_id, msg));
+                            }
+                        }
+                        "warn" => {
+                            non_blocking_r10 = Some(GuardDecision::warn(rule_id, msg));
+                        }
+                        _ => return GuardDecision::deny(rule_id, msg),
+                    }
                 }
             }
         }
     }
 
     if !is_bash || raw_command.trim().is_empty() {
-        return GuardDecision {
-            blocked: false,
-            rule_id: None,
-            reason: None,
-        };
+        return non_blocking_r10.unwrap_or_else(GuardDecision::allow);
     }
 
     // 2. Bash command analysis
@@ -1429,20 +1858,18 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
     let eph_stripped_body = strip_ephemeral_log_redirects(&body_stripped);
     let eph_stripped_quote = strip_ephemeral_log_redirects(&quote_stripped);
     let lower_eph_body = eph_stripped_body.to_lowercase();
-    let lower_eph_quote = eph_stripped_quote.to_lowercase();
 
     if resolved.inline_clamped
         && matches!(resolved.base_role.as_str(), "verifier" | "researcher" | "reviewer")
     {
-        return GuardDecision {
-            blocked: true,
-            rule_id: Some("R4-gate-readonly-shell".to_string()),
-            reason: Some(format!(
+        return GuardDecision::deny(
+            "R4-gate-readonly-shell",
+            format!(
                 "R4-gate-readonly-shell: agent readonly `{}` không được đổi role inline sang `{}`.",
                 resolved.base_role,
                 resolved.inline_role.as_deref().unwrap_or("")
-            )),
-        };
+            ),
+        );
     }
 
     // R3 self-protect shell (short-circuit if no write verb in command!)
@@ -1450,25 +1877,20 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         for p in &protected_paths {
             let p_clean = expand_tilde_and_env(p.trim_end_matches('/'));
             if command_looks_like_writing_path(&eph_stripped_body, &p_clean) {
-                return GuardDecision {
-                    blocked: true,
-                    rule_id: Some("R3-self-protect-shell".to_string()),
-                    reason: Some(format!(
+                return GuardDecision::deny(
+                    "R3-self-protect-shell",
+                    format!(
                         "R3-self-protect-shell: lệnh shell chạm vùng được bảo vệ `{p_clean}` (cần `maintainer`)."
-                    )),
-                };
+                    ),
+                );
             }
         }
         if command_looks_like_writing_path(&eph_stripped_body, ".agent/scratch/.runtime/agent-role")
         {
-            return GuardDecision {
-                blocked: true,
-                rule_id: Some("R3-self-protect-shell".to_string()),
-                reason: Some(
-                    "R3-self-protect-shell: không được tự ghi `.agent/scratch/.runtime/agent-role`."
-                        .to_string(),
-                ),
-            };
+            return GuardDecision::deny(
+                "R3-self-protect-shell",
+                "R3-self-protect-shell: không được tự ghi `.agent/scratch/.runtime/agent-role`.",
+            );
         }
     }
 
@@ -1487,11 +1909,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 .get("test_runner")
                 .map(|g| g.deny_message.as_str())
                 .unwrap_or("Chỉ verifier/test-author được chạy test runner");
-            return GuardDecision {
-                blocked: true,
-                rule_id: Some("R1-test-runner".to_string()),
-                reason: Some(deny_msg.to_string()),
-            };
+            return GuardDecision::deny("R1-test-runner", deny_msg);
         }
     }
 
@@ -1507,52 +1925,84 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 .get("build_runner")
                 .map(|g| g.deny_message.as_str())
                 .unwrap_or("Chỉ verifier/maintainer được chạy build/typecheck");
-            return GuardDecision {
-                blocked: true,
-                rule_id: Some("R8-build-runner".to_string()),
-                reason: Some(deny_msg.to_string()),
-            };
+            return GuardDecision::deny("R8-build-runner", deny_msg);
         }
     }
 
-    // R2 test-write-shell (only evaluate mutating tokens when test marker is actually present!)
+    let parsed_clauses = split_shell_clauses(&eph_stripped_body);
+
+    // R2 test-write-shell (clause-scoped with fail-closed fallback on parse Err)
     if !matches!(resolved.role.as_str(), "test-author" | "maintainer") {
         let markers = string_list_at(registry, "/enforcement/rules/test_write/shell_path_markers");
-        let hits_marker = markers.iter().any(|m| lower_eph_body.contains(&m.to_lowercase()));
-        if hits_marker {
-            let tokens = string_list_at(registry, "/enforcement/rules/test_write/shell_mutating_tokens");
-            let hits_mut = tokens.iter().any(|t| shell_mutating_token_hits(&lower_eph_quote, t));
-            if hits_mut {
-                return GuardDecision {
-                    blocked: true,
-                    rule_id: Some("R2-test-write-shell".to_string()),
-                    reason: Some(
-                        "R2-test-write-shell: lệnh shell sửa/xóa tệp test phải do `test-author` thực hiện."
-                            .to_string(),
-                    ),
-                };
+        let tokens = string_list_at(registry, "/enforcement/rules/test_write/shell_mutating_tokens");
+        let r2_hit_clause = match &parsed_clauses {
+            Ok(clauses) => clauses.iter().find_map(|c| {
+                let lc = c.to_lowercase();
+                if !markers.iter().any(|m| lc.contains(&m.to_lowercase())) {
+                    return None;
+                }
+                let lcq = strip_quotes_for_command_match(c).to_lowercase();
+                if tokens.iter().any(|t| shell_mutating_token_hits(&lcq, t)) {
+                    Some(c.clone())
+                } else {
+                    None
+                }
+            }),
+            Err(()) => {
+                let hits_marker = markers.iter().any(|m| lower_eph_body.contains(&m.to_lowercase()));
+                if hits_marker && tokens.iter().any(|t| shell_mutating_token_hits(&lower_eph_body, t)) {
+                    Some(eph_stripped_body.clone())
+                } else {
+                    None
+                }
             }
+        };
+        if let Some(cl) = r2_hit_clause {
+            return GuardDecision::deny_clause(
+                "R2-test-write-shell",
+                "R2-test-write-shell: lệnh shell sửa/xóa tệp test phải do `test-author` thực hiện.",
+                cl,
+            );
         }
     }
 
-    // R7 migration-write-shell (only evaluate mutating tokens when migration marker is actually present!)
+    // R7 migration-write-shell (clause-scoped with fail-closed fallback on parse Err)
     if resolved.role != "maintainer" {
-        let hits_mig = lower_eph_body.contains("/migrations/")
-            || lower_eph_body.contains(".designer.cs")
-            || lower_eph_body.contains("modelsnapshot.cs");
-        if hits_mig {
-            let tokens = string_list_at(registry, "/enforcement/rules/test_write/shell_mutating_tokens");
-            let hits_mut = tokens.iter().any(|t| shell_mutating_token_hits(&lower_eph_quote, t));
-            if hits_mut {
-                return GuardDecision {
-                    blocked: true,
-                    rule_id: Some("R7-migration-write-shell".to_string()),
-                    reason: Some(
-                        "R7-migration-write-shell: cấm sửa/xóa tay file migration EF Core qua shell."
-                            .to_string(),
-                    ),
-                };
+        let tokens = string_list_at(registry, "/enforcement/rules/test_write/shell_mutating_tokens");
+        let has_mig = |low: &str| {
+            low.contains("/migrations/")
+                || low.contains(".designer.cs")
+                || low.contains("modelsnapshot.cs")
+        };
+        let r7_hit_clause = match &parsed_clauses {
+            Ok(clauses) => clauses.iter().find_map(|c| {
+                let lc = c.to_lowercase();
+                if !has_mig(&lc) {
+                    return None;
+                }
+                let lcq = strip_quotes_for_command_match(c).to_lowercase();
+                if tokens.iter().any(|t| shell_mutating_token_hits(&lcq, t)) {
+                    Some(c.clone())
+                } else {
+                    None
+                }
+            }),
+            Err(()) => {
+                if has_mig(&lower_eph_body)
+                    && tokens.iter().any(|t| shell_mutating_token_hits(&lower_eph_body, t))
+                {
+                    Some(eph_stripped_body.clone())
+                } else {
+                    None
+                }
             }
+        };
+        if let Some(cl) = r7_hit_clause {
+            return GuardDecision::deny_clause(
+                "R7-migration-write-shell",
+                "R7-migration-write-shell: cấm sửa/xóa tay file migration EF Core qua shell.",
+                cl,
+            );
         }
     }
 
@@ -1577,11 +2027,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 .get(group)
                 .map(|g| g.deny_message.as_str())
                 .unwrap_or(rule_id);
-            return GuardDecision {
-                blocked: true,
-                rule_id: Some(rule_id.to_string()),
-                reason: Some(deny_msg.to_string()),
-            };
+            return GuardDecision::deny(rule_id, deny_msg);
         }
     }
 
@@ -1603,22 +2049,17 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 true,
             );
         if is_bad {
-            return GuardDecision {
-                blocked: true,
-                rule_id: Some("R4-gate-readonly-shell".to_string()),
-                reason: Some(format!(
+            return GuardDecision::deny(
+                "R4-gate-readonly-shell",
+                format!(
                     "R4-gate-readonly-shell: role `{}` chỉ được chạy lệnh read-only.",
                     resolved.role
-                )),
-            };
+                ),
+            );
         }
     }
 
-    GuardDecision {
-        blocked: false,
-        rule_id: None,
-        reason: None,
-    }
+    GuardDecision::allow()
 }
 
 pub fn evaluate_boundary_checks(checks: &[Value], options: &GuardOptions) -> Option<String> {
@@ -1631,24 +2072,151 @@ pub fn evaluate_boundary_checks(checks: &[Value], options: &GuardOptions) -> Opt
     None
 }
 
+fn now_iso_utc() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86400) as i64;
+    let sod = secs % 86400;
+    let h = sod / 3600;
+    let m = (sod % 3600) / 60;
+    let s = sod % 60;
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+    format!("{year:04}-{month:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
+}
+
+fn short_telemetry_text(raw: &str, max_chars: usize) -> String {
+    let one_line: String = raw
+        .chars()
+        .map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c })
+        .collect();
+    let trimmed = one_line.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut s: String = trimmed.chars().take(max_chars).collect();
+        s.push_str("...");
+        s
+    }
+}
+
+fn record_guard_event_telemetry(chk: &Value, decision: &GuardDecision, options: &GuardOptions) {
+    if options.sandbox || (!decision.blocked && decision.rule_id.is_none()) {
+        return;
+    }
+    let root = match &options.root {
+        Some(r) => r.clone(),
+        None => match resolve_target_root(None) {
+            Ok(r) => r,
+            Err(_) => return,
+        },
+    };
+    let rule_id = decision.rule_id.as_deref().unwrap_or("unknown");
+    let role = options
+        .agent_name
+        .as_deref()
+        .or(options.role_override.as_deref())
+        .or(options.state_role.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| read_state_file_role(&root, options.conversation_id.as_deref(), false))
+        .unwrap_or_else(|| "implementer".to_string());
+
+    let raw_cmd = chk
+        .pointer("/tool_input/command")
+        .or_else(|| chk.pointer("/tool_input/CommandLine"))
+        .and_then(|v| v.as_str());
+    let raw_target = chk
+        .pointer("/tool_input/file_path")
+        .or_else(|| chk.pointer("/tool_input/TargetFile"))
+        .or_else(|| chk.pointer("/tool_input/path"))
+        .or_else(|| chk.pointer("/tool_input/Path"))
+        .or_else(|| chk.pointer("/tool_input/AbsolutePath"))
+        .and_then(|v| v.as_str())
+        .or(raw_cmd)
+        .unwrap_or("");
+    let scrubbed_target = redact_secrets(raw_target);
+    let target = short_telemetry_text(&scrubbed_target, 320);
+    let cmd_redacted = raw_cmd.map(|c| short_telemetry_text(&redact_secrets(c), 2048));
+    let cmd_sha = cmd_redacted
+        .as_deref()
+        .map(|c| sha256_hex(c.trim().as_bytes()));
+    let clause = decision
+        .clause
+        .as_deref()
+        .map(|c| short_telemetry_text(&redact_secrets(c), 200));
+    let summary = short_telemetry_text(
+        &redact_secrets(decision.reason.as_deref().unwrap_or(rule_id)),
+        220,
+    );
+    let ts = now_iso_utc();
+    let kind = if decision.blocked {
+        "guard-deny"
+    } else if decision.warn_only {
+        "guard-warn"
+    } else {
+        "guard-shadow"
+    };
+
+    let reports_dir = root.join(".agent/reports");
+    let max_bytes = 2 * 1024 * 1024;
+    if decision.blocked {
+        let log_path = reports_dir.join("boundary-guard.log");
+        let _ = append_with_rotation(
+            &log_path,
+            &format!("{ts} DENY role={role} rule={rule_id} target={target}"),
+            max_bytes,
+        );
+    }
+
+    let fric_path = reports_dir.join("agent-friction.jsonl");
+    let entry = json!({
+        "v": 2,
+        "ts": ts,
+        "kind": kind,
+        "role": role,
+        "rule_id": rule_id,
+        "target": target,
+        "clause": clause,
+        "cmd_redacted": cmd_redacted,
+        "cmd_sha": cmd_sha,
+        "summary": summary
+    });
+    let _ = append_with_rotation(&fric_path, &entry.to_string(), max_bytes);
+}
+
 pub fn evaluate_boundary_checks_detailed(checks: &[Value], options: &GuardOptions) -> GuardDecision {
+    let mut non_blocking: Option<GuardDecision> = None;
     for chk in checks {
         let d = evaluate_boundary_payload(chk, options);
         if d.blocked {
+            record_guard_event_telemetry(chk, &d, options);
             return d;
         }
+        if d.rule_id.is_some() {
+            record_guard_event_telemetry(chk, &d, options);
+            if non_blocking.is_none() || d.warn_only {
+                non_blocking = Some(d);
+            }
+        }
     }
-    GuardDecision {
-        blocked: false,
-        rule_id: None,
-        reason: None,
-    }
+    non_blocking.unwrap_or_else(GuardDecision::allow)
 }
 
 pub fn run(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast guard - Kiểm tra ranh giới R1-R10 cho Write/Bash/ApplyPatch\n\nDùng:\n  cogain-fast guard [--sandbox] [--root <dir>] [--agent <name>] [--role <role>] [--check-command <cmd> | --check-write <path>]"
+            "cogain-fast guard - Kiểm tra ranh giới R1-R10 cho Write/Bash/ApplyPatch\n\nDùng:\n  cogain-fast guard [--sandbox] [--root <dir>] [--agent <name>] [--role <role>] [--check-command <cmd> | --check-write <path> [--content <text>]]"
         );
         return EXIT_OK;
     }
@@ -1659,6 +2227,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut role_override: Option<String> = None;
     let mut check_cmd: Option<String> = None;
     let mut check_write: Option<String> = None;
+    let mut check_content: Option<String> = None;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -1682,6 +2251,10 @@ pub fn run(args: &[String]) -> i32 {
             "--check-write" if i + 1 < args.len() => {
                 i += 1;
                 check_write = Some(args[i].clone());
+            }
+            "--content" if i + 1 < args.len() => {
+                i += 1;
+                check_content = Some(args[i].clone());
             }
             _ => {}
         }
@@ -1713,7 +2286,12 @@ pub fn run(args: &[String]) -> i32 {
     let payload: Value = if let Some(cmd) = check_cmd {
         json!({ "tool_name": "Bash", "tool_input": { "command": cmd } })
     } else if let Some(path) = check_write {
-        json!({ "tool_name": "Write", "tool_input": { "file_path": path } })
+        let mut ti = serde_json::Map::new();
+        ti.insert("file_path".to_string(), json!(path));
+        if let Some(c) = check_content {
+            ti.insert("new_content".to_string(), json!(c));
+        }
+        json!({ "tool_name": "Write", "tool_input": Value::Object(ti) })
     } else {
         let mut stdin_buf = String::new();
         if std::io::stdin().read_to_string(&mut stdin_buf).is_err() || stdin_buf.trim().is_empty() {
@@ -1731,4 +2309,102 @@ pub fn run(args: &[String]) -> i32 {
         return EXIT_POLICY_DENY;
     }
     EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn added_lines_diff_skips_unchanged_legacy_lines() {
+        let old = "const a = x as unknown as Foo;\nconst b = 1;";
+        let new = "const a = x as unknown as Foo;\nconst b = 2;";
+        assert_eq!(extract_added_lines_for_r10(old, new), "const b = 2;");
+    }
+
+    #[test]
+    fn shell_clause_split_allows_readonly_after_and_and() {
+        let cmd = "echo hi > /tmp/x && cat .agent/contracts/agent-registry.json";
+        assert!(!command_looks_like_writing_path(cmd, ".agent/contracts/agent-registry.json"));
+        let bad = "echo hi && echo x > .agent/contracts/agent-registry.json";
+        assert!(command_looks_like_writing_path(bad, ".agent/contracts/agent-registry.json"));
+    }
+
+    #[test]
+    fn heredoc_preserves_python_inline_body() {
+        let cmd = "python3 <<'EOF'\nopen('foo.txt', 'w').write('x')\nEOF";
+        let stripped = strip_heredoc_data_bodies(cmd);
+        assert!(stripped.contains("open('foo.txt', 'w')"));
+        let cat_cmd = "cat <<'EOF'\nrm -rf .agent\nEOF";
+        assert!(!strip_heredoc_data_bodies(cat_cmd).contains("rm -rf"));
+    }
+
+    #[test]
+    fn frontend_app_name_excludes_shared() {
+        assert_eq!(extract_frontend_app_name("frontend/hrm/src/main.tsx"), Some("hrm"));
+        assert_eq!(extract_frontend_app_name("frontend/shared/ui/btn.tsx"), None);
+    }
+
+    #[test]
+    fn shell_clause_splitter_respects_quotes_and_fails_closed() {
+        let quoted = r#"rg "a|b;c" src/ && echo ok"#;
+        let parts = split_shell_clauses(quoted).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0], r#"rg "a|b;c" src/"#);
+        assert_eq!(parts[1], "echo ok");
+
+        let subshell = "echo $(cat foo | head) && ls";
+        let sub_parts = split_shell_clauses(subshell).unwrap();
+        assert_eq!(sub_parts.len(), 2);
+
+        assert!(split_shell_clauses("echo \"unclosed").is_err());
+        assert!(split_shell_clauses("eval 'rm -rf backend/tests'").is_err());
+    }
+
+    #[test]
+    fn r2_r7_clause_isolation_and_fail_closed_fallback() {
+        let root = resolve_target_root(None).unwrap();
+        let opts = GuardOptions {
+            root: Some(root),
+            sandbox: true,
+            env_role: Some("implementer".to_string()),
+            state_role: Some(String::new()),
+            ..Default::default()
+        };
+
+        // Read migration in clause 1, remove /tmp file in clause 2 -> allow
+        let ok_mig = json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "cat backend/src/Services/HR/HR.Migrations/Migrations/Init.cs | head; rm -f /tmp/e2e.log" }
+        });
+        assert!(!evaluate_boundary_payload(&ok_mig, &opts).blocked);
+
+        // Actual rm on migration -> deny R7-migration-write-shell
+        let bad_mig = json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "echo ok && rm -f backend/src/Services/HR/HR.Migrations/Migrations/Init.cs" }
+        });
+        let d_bad = evaluate_boundary_payload(&bad_mig, &opts);
+        assert!(d_bad.blocked);
+        assert_eq!(d_bad.rule_id.as_deref(), Some("R7-migration-write-shell"));
+
+        // Unbalanced quote falls back to whole-command check -> deny
+        let unbal = json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "echo \"oops; rm -f backend/src/Services/HR/HR.Migrations/Migrations/Init.cs" }
+        });
+        assert!(evaluate_boundary_payload(&unbal, &opts).blocked);
+    }
+
+    #[test]
+    fn r4_recovers_missing_leading_slash_for_repo_path() {
+        let root = resolve_target_root(None).unwrap();
+        let rel_probe = format!(
+            "{}/backend/src/Services/HR/Foo.cs",
+            root.to_string_lossy().trim_start_matches('/')
+        );
+        let res = resolve_write_target_with_root(&rel_probe, &root, &[], true);
+        let (rel, _) = res.expect("should resolve recovered absolute path");
+        assert_eq!(rel, "backend/src/Services/HR/Foo.cs");
+    }
 }

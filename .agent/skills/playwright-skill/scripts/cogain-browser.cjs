@@ -9,21 +9,25 @@
 
 const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const {
+  APP_PORTS,
+  isFrontendListening,
+  detectFrontendServers,
+  startFrontend,
+  stopOwnedProcess,
+  installSignalCleanup,
+} = require('../lib/fe-server.cjs');
+const {
+  probeBackendServers,
+  checkBackendFreshness,
+  ensureBackend,
+  stopOwnedBackend,
+} = require('../lib/be-server.cjs');
 
 const SCHEMA_VERSION = 1;
 const SKILL_DIR = path.resolve(__dirname, '..');
-const APP_PORTS = Object.freeze({
-  interactive: 3001,
-  helpdesk: 3002,
-  bizdoc: 3003,
-  hrm: 3004,
-  erp: 3005,
-  crm: 3006,
-  workflow: 3007,
-});
 
 const EXIT = {
   OK: 0,
@@ -40,7 +44,7 @@ Cách dùng:
   node .agent/skills/playwright-skill/scripts/cogain-browser.cjs <subcommand> [options]
 
 Subcommands:
-  detect-servers   Dò các dev server frontend Cogain đang chạy (3001..3007)
+  detect-servers   Dò các dev server frontend (3001..3007), thêm --all để kiểm luôn 7 backend hosts + freshness
   probe            Đăng nhập nếu có auth driver cục bộ, mở route, chạy auditUiSurface + console/HTTP + optional screenshot
   cdp-perf         Mở route qua Playwright + Chrome DevTools Protocol (Performance.getMetrics + Resource Timing)
   draft-plan       Sinh khung plan.json chuẩn .agent/contracts/ui-evidence.schema.json cho run-ui-gate.cjs
@@ -51,6 +55,11 @@ Options:
   --viewport <WxH>       Kích thước viewport (mặc định: 1440x900)
   --out <file>           Đường dẫn lưu PNG (probe) hoặc plan.json (draft-plan)
   --video <file.webm>    Đường dẫn lưu video đối soát (.webm; probe tự động ghi nếu bỏ trống)
+  --start                Tự khởi chạy frontend bằng pnpm dev nếu cổng đích chưa có server (probe/cdp-perf)
+  --start-backend        Tự khởi chạy backend Aspire ở chế độ an toàn E2E nếu chưa chạy (probe/cdp-perf)
+  --ensure-stack         Bật cả --start và --start-backend để tự chuẩn bị trọn stack local (probe/cdp-perf)
+  --all                  Dò cả frontend, backend (/health, /health/ready) và freshness (detect-servers)
+  --ready-selector <css> Chờ phần tử này hiển thị trước khi xác nhận route (probe/cdp-perf)
   --source <csv>         Danh sách source_paths (cho draft-plan)
   --implementer <name>   Tên implementer (mặc định: frontend-specialist, cho draft-plan)
   --root <dir>           Thư mục gốc checkout đích (mặc định: git toplevel hoặc cwd)
@@ -82,7 +91,7 @@ function redactText(val) {
     .replace(/(https?:\/\/[^\s"'<>?#]+)\?[^\s"'<>#]*/gi, '$1?[REDACTED]')
     .replace(/([?&](?:code|state|access_token|id_token|refresh_token|token|client_secret)=)[^&#\s"'<>]*/gi, '$1[REDACTED]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
-    .replace(/(["']?(?:password|secret|token|authorization|access_token|refresh_token|id_token)["']?\s*[:=]\s*["']?)[^"'\s,;]+/gi, '$1[REDACTED]');
+    .replace(/(["']?(?:password|secret|token|authorization|access_token|refresh_token|id_token|code)["']?\s*[:=]\s*["']?)[^"'\s,;]+/gi, '$1[REDACTED]');
 }
 
 function parseArgs(argv) {
@@ -104,11 +113,21 @@ function parseArgs(argv) {
     source: [],
     implementer: 'frontend-specialist',
     root: null,
+    start: false,
+    startBackend: false,
+    all: false,
+    readySelector: null,
     json: false,
   };
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--json') opts.json = true;
+    else if (arg === '--start') opts.start = true;
+    else if (arg === '--start-backend') opts.startBackend = true;
+    else if (arg === '--ensure-stack') {
+      opts.start = true;
+      opts.startBackend = true;
+    } else if (arg === '--all') opts.all = true;
     else if (arg === '--app' && argv[i + 1]) opts.app = argv[++i];
     else if (arg === '--route' && argv[i + 1]) opts.route = argv[++i];
     else if (arg === '--viewport' && argv[i + 1]) opts.viewport = argv[++i];
@@ -116,11 +135,21 @@ function parseArgs(argv) {
     else if (arg === '--video' && argv[i + 1]) opts.video = argv[++i];
     else if (arg === '--implementer' && argv[i + 1]) opts.implementer = argv[++i];
     else if (arg === '--root' && argv[i + 1]) opts.root = argv[++i];
+    else if (arg === '--ready-selector' && argv[i + 1]) opts.readySelector = argv[++i];
     else if (arg === '--source' && argv[i + 1]) {
       opts.source.push(...argv[++i].split(',').map((s) => s.trim()).filter(Boolean));
     } else {
       return { error: `Tham số không hợp lệ hoặc thiếu giá trị: ${arg}`, code: EXIT.INVALID_ARGS };
     }
+  }
+  if ((opts.start || opts.startBackend) && !['probe', 'cdp-perf'].includes(command)) {
+    return { error: '--start / --start-backend / --ensure-stack chỉ dùng với probe hoặc cdp-perf.', code: EXIT.INVALID_ARGS };
+  }
+  if (opts.all && command !== 'detect-servers') {
+    return { error: '--all chỉ dùng với detect-servers.', code: EXIT.INVALID_ARGS };
+  }
+  if (opts.readySelector && !['probe', 'cdp-perf'].includes(command)) {
+    return { error: '--ready-selector chỉ dùng với probe hoặc cdp-perf.', code: EXIT.INVALID_ARGS };
   }
   if (command !== 'detect-servers') {
     if (!opts.app || !APP_PORTS[opts.app]) {
@@ -138,32 +167,12 @@ function parseArgs(argv) {
   return { opts };
 }
 
-function probePort(port, host = '127.0.0.1', timeoutMs = 350) {
-  return new Promise((resolve) => {
-    const socket = new net.Socket();
-    let settled = false;
-    const finish = (open) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve(open);
-    };
-    socket.setTimeout(timeoutMs);
-    socket.once('connect', () => finish(true));
-    socket.once('timeout', () => finish(false));
-    socket.once('error', () => finish(false));
-    socket.connect(port, host);
-  });
-}
-
-async function detectServers() {
-  const checks = await Promise.all(
-    Object.entries(APP_PORTS).map(async ([app, port]) => {
-      const up = await probePort(port);
-      return up ? { app, port, url: `http://127.0.0.1:${port}`, status: 'listening' } : null;
-    }),
-  );
-  return checks.filter(Boolean);
+async function detectServers(allMode = false, targetRoot = null) {
+  const frontend = await detectFrontendServers();
+  if (!allMode) return frontend;
+  const backend = await probeBackendServers();
+  const freshness = targetRoot ? checkBackendFreshness(targetRoot) : null;
+  return { frontend, backend, freshness };
 }
 
 function emit(opts, payload, exitCode) {
@@ -211,43 +220,49 @@ async function runProbeOrPerf(opts, targetRoot) {
     };
   }
 
-  const baseUrl = `http://127.0.0.1:${APP_PORTS[opts.app]}`;
-  const isListening = await probePort(APP_PORTS[opts.app]);
-  if (!isListening) {
-    return {
-      code: EXIT.DEGRADED,
-      payload: {
-        schema_version: SCHEMA_VERSION,
-        status: 'degraded',
-        error: `Dev server cho '${opts.app}' chưa chạy ở cổng ${APP_PORTS[opts.app]}.`,
-        scope: { command: opts.command, app: opts.app, base_url: baseUrl },
-        findings: [],
-        changes: [],
-        skipped: [],
-        verification: { status: 'blocked' },
-      },
-    };
-  }
+  installSignalCleanup();
+  const baseUrl = driver.resolveBaseUrl({ app: opts.app });
+  let ownedServer = null;
+  let ownedBackend = null;
+  let videoTempDir = null;
+  try {
+    if (opts.startBackend) {
+      const beRes = await ensureBackend(targetRoot, { e2eSafeMode: true, redactText });
+      if (beRes.status === 'started') {
+        ownedBackend = beRes.owned;
+      } else if (beRes.status !== 'reused') {
+        const reasonMap = {
+          needs_build: `Backend chưa build hoặc DLL đang cũ (${[...(beRes.missingDlls || []), ...(beRes.staleDlls || [])].map((x) => x.name).join(', ') || 'LocalOrchestrator'}). Cần build targeted qua verifier trước khi chạy E2E.`,
+          stale_user_backend: `Backend người dùng đang chạy nhưng mã nguồn đã thay đổi (${(beRes.staleServices || beRes.staleDlls || []).map((x) => x.name).join(', ')}). Không tự tắt phiên dev của bạn; hãy restart hoặc cho phép restart.`,
+          partial_user_backend: 'Một phần Backend đang chạy sẵn; không tự khởi chạy đè lên phiên dev đang mở.',
+          unready_user_backend: 'Backend đang lắng nghe nhưng /health/ready chưa sẵn sàng (kiểm tra kết nối PostgreSQL/VPN).',
+          failed: beRes.error || 'Không thể khởi chạy Backend E2E.',
+        };
+        return {
+          code: EXIT.DEGRADED,
+          payload: {
+            schema_version: SCHEMA_VERSION,
+            status: 'degraded',
+            error: redactText(reasonMap[beRes.status] || `Backend chưa sẵn sàng (${beRes.status}).`),
+            scope: { command: opts.command, app: opts.app, base_url: baseUrl },
+            findings: [beRes],
+            changes: [],
+            skipped: [],
+            verification: { status: 'blocked' },
+          },
+        };
+      }
+    }
 
-  const { auditUiSurface } = require(path.join(SKILL_DIR, 'lib', 'ui-visual-audit.js'));
-  const crypto = require('node:crypto');
-  const shouldRecordVideo = opts.command === 'probe' || Boolean(opts.video);
-  let videoOutAbs = null;
-  if (shouldRecordVideo) {
-    const defaultRel = opts.out
-      ? opts.out.replace(/\.[a-z0-9]+$/i, '.webm')
-      : path.join('.agent', 'scratch', 'playwright-videos', `${opts.app}-${Date.now()}.webm`);
-    videoOutAbs = path.resolve(targetRoot, opts.video || defaultRel);
-    fs.mkdirSync(path.dirname(videoOutAbs), { recursive: true });
-    const realParent = fs.realpathSync(path.dirname(videoOutAbs));
-    if (realParent !== targetRoot && !realParent.startsWith(`${targetRoot}${path.sep}`)) {
+    let isListening = await isFrontendListening(APP_PORTS[opts.app]);
+    if (!isListening && !opts.start) {
       return {
-        code: EXIT.POLICY_DENY,
+        code: EXIT.DEGRADED,
         payload: {
           schema_version: SCHEMA_VERSION,
-          status: 'blocked',
-          error: 'Đường dẫn --video thoát ra ngoài checkout đích.',
-          scope: { command: opts.command },
+          status: 'degraded',
+          error: `Dev server cho '${opts.app}' chưa chạy ở cổng ${APP_PORTS[opts.app]}. Dùng --start (hoặc --ensure-stack) để runner tự chạy pnpm dev.`,
+          scope: { command: opts.command, app: opts.app, base_url: baseUrl },
           findings: [],
           changes: [],
           skipped: [],
@@ -255,41 +270,206 @@ async function runProbeOrPerf(opts, targetRoot) {
         },
       };
     }
-  }
-  const videoTempDir = shouldRecordVideo ? fs.mkdtempSync(path.join(os.tmpdir(), 'cogain-browser-video-')) : null;
+
+    const { auditUiSurface } = require(path.join(SKILL_DIR, 'lib', 'ui-visual-audit.js'));
+    const crypto = require('node:crypto');
+    const shouldRecordVideo = opts.command === 'probe' || opts.command === 'cdp-perf';
+    let videoOutAbs = null;
+    if (shouldRecordVideo) {
+      const defaultRel = opts.out
+        ? opts.out.replace(/\.[a-z0-9]+$/i, '.webm')
+        : path.join('.agent', 'scratch', 'playwright-videos', `${opts.app}-${Date.now()}.webm`);
+      videoOutAbs = path.resolve(targetRoot, opts.video || defaultRel);
+      fs.mkdirSync(path.dirname(videoOutAbs), { recursive: true });
+      const realParent = fs.realpathSync(path.dirname(videoOutAbs));
+      if (realParent !== targetRoot && !realParent.startsWith(`${targetRoot}${path.sep}`)) {
+        return {
+          code: EXIT.POLICY_DENY,
+          payload: {
+            schema_version: SCHEMA_VERSION,
+            status: 'blocked',
+            error: 'Đường dẫn --video thoát ra ngoài checkout đích.',
+            scope: { command: opts.command },
+            findings: [],
+            changes: [],
+            skipped: [],
+            verification: { status: 'blocked' },
+          },
+        };
+      }
+    }
+    videoTempDir = shouldRecordVideo ? fs.mkdtempSync(path.join(os.tmpdir(), 'cogain-browser-video-')) : null;
+    if (!isListening) {
+      try {
+        ownedServer = await startFrontend(opts.app, targetRoot, { redactText });
+        isListening = true;
+      } catch (error) {
+        return {
+          code: EXIT.DEGRADED,
+          payload: {
+            schema_version: SCHEMA_VERSION,
+            status: 'degraded',
+            error: redactText(error.message),
+            scope: { command: opts.command, app: opts.app, base_url: baseUrl },
+            findings: [],
+            changes: [],
+            skipped: [],
+            verification: { status: 'blocked' },
+          },
+        };
+      }
+    }
   let browser;
   let context;
+  let page;
   let monitors;
+  let pageVideo = null;
+  let failureResult = null;
+  const saveVideo = async () => {
+    if (!shouldRecordVideo || !pageVideo || !videoOutAbs) return null;
+    const rawVid = await pageVideo.path().catch(() => null);
+    if (!rawVid || !fs.existsSync(rawVid)) return null;
+    const vbuf = fs.readFileSync(rawVid);
+    if (vbuf.length < 4 || vbuf[0] !== 0x1a || vbuf[1] !== 0x45 || vbuf[2] !== 0xdf || vbuf[3] !== 0xa3) return null;
+    fs.writeFileSync(videoOutAbs, vbuf);
+    return {
+      path: path.relative(targetRoot, videoOutAbs),
+      sha256: crypto.createHash('sha256').update(vbuf).digest('hex'),
+      bytes: vbuf.length,
+    };
+  };
   try {
     browser = await pw.chromium.launch({ headless: true });
     context = await browser.newContext({
       viewport: opts.vp,
       ...(shouldRecordVideo ? { recordVideo: { dir: videoTempDir, size: opts.vp } } : {}),
     });
-    const page = await context.newPage();
-    const pageVideo = shouldRecordVideo ? page.video() : null;
+    page = await context.newPage();
+    pageVideo = shouldRecordVideo ? page.video() : null;
+    monitors = driver.attachMonitors(page);
+    const runStartedAt = Date.now();
+    const authResult = await driver.loginCogain(page, baseUrl, opts.route, {
+      readySelector: opts.readySelector,
+      readyTimeoutMs: opts.readySelector ? 60000 : undefined,
+    });
+    if (!authResult.authenticated) throw new Error('Không xác nhận được trạng thái đăng nhập hoặc trang công khai.');
+    const routeStartedAt = Date.now();
     let cdp = null;
     if (opts.command === 'cdp-perf') {
       cdp = await context.newCDPSession(page);
       await cdp.send('Performance.enable');
     }
 
-    await driver.loginCogain(page, baseUrl, opts.route);
-    monitors = driver.attachMonitors(page);
     const targetUrl = new URL(opts.route, baseUrl).href;
-    const t0 = Date.now();
-    await page.goto(targetUrl, { waitUntil: 'networkidle', timeout: 30000 }).catch(() =>
-      page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }),
-    );
-    const navElapsedMs = Date.now() - t0;
+    let response = null;
+    if (opts.command === 'cdp-perf') {
+      response = await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+    }
+    const navElapsedMs = Date.now() - (opts.command === 'probe' ? runStartedAt : routeStartedAt);
+    const expected = new URL(targetUrl);
+    const actual = new URL(page.url());
+    const normalizePath = (pathname) => pathname.replace(/\/+$/, '') || '/';
+    let routeFailure = null;
+    if (actual.origin !== expected.origin || normalizePath(actual.pathname) !== normalizePath(expected.pathname) || actual.search !== expected.search) {
+      routeFailure = `Điều hướng sai đích: mong đợi ${driver.safeUrl(targetUrl)}, nhận ${driver.safeUrl(page.url())}.`;
+    } else if (response && response.status() >= 400) {
+      routeFailure = `Route trả HTTP ${response.status()}.`;
+    }
+    let selectorFailure = null;
+    if (!routeFailure && opts.readySelector) {
+      try {
+        await page.locator(opts.readySelector).first().waitFor({ state: 'visible', timeout: 60000 });
+      } catch {
+        selectorFailure = `Không thấy phần tử sẵn sàng --ready-selector '${redactText(opts.readySelector)}'.`;
+      }
+    }
+    const visibleAppError = await page.evaluate(() => {
+      const visible = (element) => {
+        const style = window.getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+      };
+      const errorPattern = /error|failed|failure|cannot|unable|unauthorized|forbidden|denied|unavailable|lỗi|không thể|thất bại|không kết nối|đã xảy ra lỗi|timeout/i;
+      const alerts = [...document.querySelectorAll('[role="alert"], [aria-live="assertive"]')]
+        .filter(visible)
+        .map((element) => element.innerText || element.textContent || '')
+        .filter((text) => errorPattern.test(text));
+      const body = document.body?.innerText || '';
+      const knownErrorMatch = body.match(/không thể vào hệ thống|network error|application error|something went wrong|internal server error|unable to connect|failed to fetch/i);
+      return {
+        detected: Boolean(knownErrorMatch) || alerts.some((text) => text.trim().length > 0),
+        text: alerts.filter((text) => text.trim()).join(' ').slice(0, 1000) || knownErrorMatch?.[0] || '',
+      };
+    });
+    if (!routeFailure && visibleAppError.detected) routeFailure = 'Trang hiển thị lỗi ứng dụng hoặc xác thực.';
+    if (!routeFailure && monitors.httpErrors.length > 0) routeFailure = 'Có yêu cầu HTTP lỗi trong quá trình tải route.';
+    if (!routeFailure && selectorFailure) routeFailure = selectorFailure;
+    if (routeFailure) {
+      monitors?.detach();
+      await context.close().catch(() => {});
+      context = null;
+      await browser.close().catch(() => {});
+      browser = null;
+      const savedVideo = await saveVideo();
+      const result = {
+        code: EXIT.FAIL,
+        payload: {
+          schema_version: SCHEMA_VERSION,
+          status: 'failed',
+          error: routeFailure,
+          scope: { command: opts.command, app: opts.app, route: opts.route, viewport: opts.vp },
+          findings: [{
+            final_url: driver.safeUrl(page.url()),
+            ...(savedVideo ? { video: savedVideo } : {}),
+            visible_app_error: redactText(visibleAppError.text),
+            console_errors: monitors.consoleErrors.map((e) => ({ type: e.type, text: redactText(e.text) })),
+            http_errors: monitors.httpErrors,
+            request_failures: (monitors.requestFailures || []).slice(0, 20),
+          }],
+          changes: [],
+          skipped: [],
+          verification: { status: 'failed' },
+        },
+      };
+      return result;
+    }
 
     if (opts.command === 'probe') {
       const audit = await auditUiSurface(page);
+      if (audit.confirmed_errors?.length) {
+        monitors?.detach();
+        await context.close().catch(() => {});
+        context = null;
+        await browser.close().catch(() => {});
+        browser = null;
+        const savedVideo = await saveVideo();
+        return {
+          code: EXIT.FAIL,
+          payload: {
+            schema_version: SCHEMA_VERSION,
+            status: 'failed',
+            error: 'DOM audit xác nhận trang có lỗi ứng dụng.',
+            scope: { command: opts.command, app: opts.app, route: opts.route, viewport: opts.vp },
+            findings: [{
+              final_url: driver.safeUrl(page.url()),
+              ...(savedVideo ? { video: savedVideo } : {}),
+              confirmed_errors: audit.confirmed_errors,
+              console_errors: monitors.consoleErrors.map((e) => ({ type: e.type, text: redactText(e.text) })),
+              http_errors: monitors.httpErrors,
+              request_failures: (monitors.requestFailures || []).slice(0, 20),
+            }],
+            changes: [],
+            skipped: [],
+            verification: { status: 'failed' },
+          },
+        };
+      }
       let savedShot = null;
       if (opts.out) {
         const outAbs = path.resolve(targetRoot, opts.out);
         const realParent = fs.realpathSync(path.dirname(outAbs));
-        if (!realParent.startsWith(targetRoot)) {
+        if (realParent !== targetRoot && !realParent.startsWith(`${targetRoot}${path.sep}`)) {
           return {
             code: EXIT.POLICY_DENY,
             payload: {
@@ -308,26 +488,12 @@ async function runProbeOrPerf(opts, targetRoot) {
         await page.screenshot({ path: outAbs, fullPage: false });
         savedShot = path.relative(targetRoot, outAbs);
       }
-      let savedVideo = null;
       monitors?.detach();
       await page.close().catch(() => {});
       await context.close().catch(() => {});
       await browser.close().catch(() => {});
       browser = null;
-      if (shouldRecordVideo && pageVideo && videoOutAbs) {
-        const rawVid = await pageVideo.path().catch(() => null);
-        if (rawVid && fs.existsSync(rawVid)) {
-          const vbuf = fs.readFileSync(rawVid);
-          if (vbuf.length >= 4 && vbuf[0] === 0x1a && vbuf[1] === 0x45 && vbuf[2] === 0xdf && vbuf[3] === 0xa3) {
-            fs.writeFileSync(videoOutAbs, vbuf);
-            savedVideo = {
-              path: path.relative(targetRoot, videoOutAbs),
-              sha256: crypto.createHash('sha256').update(vbuf).digest('hex'),
-              bytes: vbuf.length,
-            };
-          }
-        }
-      }
+      const savedVideo = await saveVideo();
       if (!savedVideo) {
         return {
           code: EXIT.FAIL,
@@ -343,7 +509,7 @@ async function runProbeOrPerf(opts, targetRoot) {
           },
         };
       }
-      return {
+      const result = {
         code: EXIT.OK,
         payload: {
           schema_version: SCHEMA_VERSION,
@@ -365,6 +531,7 @@ async function runProbeOrPerf(opts, targetRoot) {
           verification: { status: 'verified_probe' },
         },
       };
+      return result;
     }
 
     // cdp-perf
@@ -390,6 +557,28 @@ async function runProbeOrPerf(opts, targetRoot) {
       };
     });
 
+    monitors?.detach();
+    await page.close().catch(() => {});
+    await context.close().catch(() => {});
+    context = null;
+    await browser.close().catch(() => {});
+    browser = null;
+    const savedVideo = await saveVideo();
+    if (!savedVideo) {
+      return {
+        code: EXIT.FAIL,
+        payload: {
+          schema_version: SCHEMA_VERSION,
+          status: 'failed',
+          error: 'CDP benchmark bắt buộc quay video đối soát (.webm) nhưng không ghi được video hợp lệ.',
+          scope: { command: 'cdp-perf', app: opts.app, route: opts.route },
+          findings: [],
+          changes: [],
+          skipped: [],
+          verification: { status: 'failed' },
+        },
+      };
+    }
     return {
       code: EXIT.OK,
       payload: {
@@ -408,6 +597,7 @@ async function runProbeOrPerf(opts, targetRoot) {
               TaskDuration: metricsMap.TaskDuration ?? null,
             },
             navigation_timing: timing,
+            video: savedVideo,
             console_errors: monitors.consoleErrors.length,
             http_errors: monitors.httpErrors.length,
           },
@@ -418,23 +608,55 @@ async function runProbeOrPerf(opts, targetRoot) {
       },
     };
   } catch (err) {
-    return {
+    let diagnostics = null;
+    if (shouldRecordVideo && browser) {
+      monitors?.detach();
+      await context?.close().catch(() => {});
+      context = null;
+      await browser.close().catch(() => {});
+      browser = null;
+      const savedVideo = await saveVideo();
+      failureResult = savedVideo;
+    }
+    if (page) {
+      diagnostics = {
+        final_url: driver.safeUrl(page.url()),
+        console_errors: (monitors?.consoleErrors || []).slice(0, 20).map((entry) => ({
+          type: entry.type,
+          text: redactText(entry.text).slice(0, 500),
+        })),
+        http_errors: (monitors?.httpErrors || []).slice(0, 20),
+        request_failures: (monitors?.requestFailures || []).slice(0, 20),
+      };
+    }
+    const payload = {
       code: EXIT.FAIL,
       payload: {
         schema_version: SCHEMA_VERSION,
         status: 'failed',
-        error: redactText(err.message),
+        error: redactText(err.message).slice(0, 1000),
         scope: { command: opts.command, app: opts.app, route: opts.route },
-        findings: [],
+        findings: [{
+          ...(diagnostics || {}),
+          ...(failureResult ? { video: failureResult } : {}),
+        }],
         changes: [],
         skipped: [],
         verification: { status: 'failed' },
       },
     };
+    return payload;
   } finally {
     monitors?.detach();
     await browser?.close().catch(() => {});
     if (videoTempDir) fs.rmSync(videoTempDir, { recursive: true, force: true });
+    await stopOwnedProcess(ownedServer);
+    await stopOwnedBackend(ownedBackend);
+  }
+  } finally {
+    if (videoTempDir) fs.rmSync(videoTempDir, { recursive: true, force: true });
+    await stopOwnedProcess(ownedServer);
+    await stopOwnedBackend(ownedBackend);
   }
 }
 
@@ -443,13 +665,13 @@ function buildDraftPlan(opts, targetRoot) {
     kind: 'plan',
     version: 2,
     app: opts.app,
-    base_url: `http://127.0.0.1:${APP_PORTS[opts.app]}`,
+    base_url: require(path.join(SKILL_DIR, 'drivers', 'cogain-auth-driver.cjs')).resolveBaseUrl({ app: opts.app }),
     routes: [
       {
         path: opts.route,
         state: 'populated',
         ready_selector: 'main',
-        dataset_confirmation: 'table tbody tr',
+        dataset_confirmation: 'table tbody tr >> nth=0',
       },
     ],
     viewports: [opts.vp],
@@ -498,7 +720,11 @@ function buildDraftPlan(opts, targetRoot) {
 }
 
 async function main() {
-  if (process.argv[2] === 'detect-servers' && process.env.COGAIN_DISABLE_RUST !== '1') {
+  if (
+    process.argv[2] === 'detect-servers' &&
+    !process.argv.includes('--all') &&
+    process.env.COGAIN_DISABLE_RUST !== '1'
+  ) {
     const explicit = process.env.COGAIN_FAST_BIN ? process.env.COGAIN_FAST_BIN.trim() : '';
     const rustBin = explicit
       ? path.resolve(explicit)
@@ -534,22 +760,6 @@ async function main() {
     );
   }
   const { opts } = parsed;
-  if (opts.command === 'detect-servers') {
-    const servers = await detectServers();
-    emit(
-      opts,
-      {
-        schema_version: SCHEMA_VERSION,
-        status: 'ok',
-        scope: { command: 'detect-servers', ports: Object.values(APP_PORTS) },
-        findings: servers,
-        changes: [],
-        skipped: [],
-        verification: { status: 'verified_port_probe' },
-      },
-      EXIT.OK,
-    );
-  }
   const rootRes = resolveTargetRoot(opts.root);
   if (rootRes.error) {
     emit(
@@ -565,6 +775,26 @@ async function main() {
         verification: { status: 'not_run' },
       },
       rootRes.code,
+    );
+  }
+  if (opts.command === 'detect-servers') {
+    const result = await detectServers(opts.all, rootRes.root);
+    emit(
+      opts,
+      {
+        schema_version: SCHEMA_VERSION,
+        status: 'ok',
+        scope: {
+          command: 'detect-servers',
+          all: opts.all,
+          ports: Object.values(APP_PORTS),
+        },
+        findings: Array.isArray(result) ? result : [result],
+        changes: [],
+        skipped: [],
+        verification: { status: 'verified_port_probe' },
+      },
+      EXIT.OK,
     );
   }
   if (opts.command === 'draft-plan') {

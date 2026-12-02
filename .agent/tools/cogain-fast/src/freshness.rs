@@ -26,11 +26,12 @@ Options:
     );
 }
 
-fn find_latest_dll(dir: &Path) -> Option<(PathBuf, u64)> {
+fn find_service_dll(dir: &Path, preferred_dll_name: &str) -> Option<(PathBuf, u64)> {
     if !dir.exists() {
         return None;
     }
-    let mut best: Option<(PathBuf, u64)> = None;
+    let mut best_preferred: Option<(PathBuf, u64)> = None;
+    let mut best_any: Option<(PathBuf, u64)> = None;
     let walker = WalkBuilder::new(dir)
         .hidden(false)
         .git_ignore(false)
@@ -60,10 +61,112 @@ fn find_latest_dll(dir: &Path) -> Option<(PathBuf, u64)> {
         if let Ok(md) = fs::metadata(&p) {
             if let Ok(mtime) = md.modified() {
                 let ms = mtime.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-                if best.as_ref().map(|(_, bm)| ms > *bm).unwrap_or(true) {
-                    best = Some((p, ms));
+                let is_preferred = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.eq_ignore_ascii_case(preferred_dll_name))
+                    .unwrap_or(false);
+                if is_preferred {
+                    if best_preferred.as_ref().map(|(_, bm)| ms > *bm).unwrap_or(true) {
+                        best_preferred = Some((p, ms));
+                    }
+                } else if best_any.as_ref().map(|(_, bm)| ms > *bm).unwrap_or(true) {
+                    best_any = Some((p, ms));
                 }
             }
+        }
+    }
+    best_preferred.or(best_any)
+}
+
+fn max_source_mtime_ms(dir: &Path) -> u64 {
+    if !dir.exists() {
+        return 0;
+    }
+    let mut max_ms = 0u64;
+    let walker = WalkBuilder::new(dir)
+        .hidden(false)
+        .git_ignore(false)
+        .git_global(false)
+        .git_exclude(false)
+        .filter_entry(|e| {
+            if e.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+                let n = e.file_name().to_str().unwrap_or("");
+                return !matches!(n, "bin" | "obj" | "node_modules" | ".git" | "logs" | "Logs");
+            }
+            true
+        })
+        .build();
+
+    for entry in walker.flatten() {
+        if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let p = entry.into_path();
+        let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
+        if !matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "cs" | "csproj" | "json" | "jsonc" | "proto"
+        ) {
+            continue;
+        }
+        if let Ok(md) = fs::metadata(&p) {
+            if let Ok(mtime) = md.modified() {
+                let ms = mtime.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                if ms > max_ms {
+                    max_ms = ms;
+                }
+            }
+        }
+    }
+    max_ms
+}
+
+fn find_running_process_start_ms(dll_name: &str) -> Option<(u32, u64)> {
+    let proc_dir = Path::new("/proc");
+    if !proc_dir.exists() {
+        return None;
+    }
+    let btime_sec: u64 = fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("btime ").and_then(|v| v.trim().parse::<u64>().ok()))?;
+    let clk_tck: u64 = Command::new("getconf")
+        .arg("CLK_TCK")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(100);
+
+    let mut best: Option<(u32, u64)> = None;
+    let rd = fs::read_dir(proc_dir).ok()?;
+    for ent in rd.flatten() {
+        let name = ent.file_name();
+        let Ok(pid) = name.to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(cmd_bytes) = fs::read(ent.path().join("cmdline")) else {
+            continue;
+        };
+        let cmdline = String::from_utf8_lossy(&cmd_bytes).replace('\0', " ");
+        if !cmdline.contains(dll_name) {
+            continue;
+        }
+        let Ok(stat_raw) = fs::read_to_string(ent.path().join("stat")) else {
+            continue;
+        };
+        let Some(rparen) = stat_raw.rfind(')') else {
+            continue;
+        };
+        let fields: Vec<&str> = stat_raw[rparen + 2..].split_whitespace().collect();
+        let Some(start_ticks) = fields.get(19).and_then(|s| s.parse::<u64>().ok()) else {
+            continue;
+        };
+        let start_ms = btime_sec.saturating_mul(1000) + (start_ticks.saturating_mul(1000) / clk_tck);
+        if best.as_ref().map(|(_, bs)| start_ms > *bs).unwrap_or(true) {
+            best = Some((pid, start_ms));
         }
     }
     best
@@ -151,21 +254,57 @@ fn run_check(root: &Path, service: Option<&str>, port: Option<u16>) -> Value {
 
     let backend_status = match service {
         None => json!({ "status": "unknown", "note": "Chưa truyền --service" }),
-        Some(svc) => {
-            let svc_dir = root.join("backend/src/Services").join(svc);
+        Some(raw_svc) => {
+            let trimmed = raw_svc.trim();
+            let norm = trimmed
+                .strip_suffix(".API")
+                .or_else(|| trimmed.strip_suffix(".api"))
+                .unwrap_or(trimmed);
+            let (svc_dir, preferred_dll) = if norm.eq_ignore_ascii_case("OcelotApiGw")
+                || norm.eq_ignore_ascii_case("Ocelot")
+            {
+                (
+                    root.join("backend/src/ApiGateways/OcelotApiGw"),
+                    "OcelotApiGw.dll".to_string(),
+                )
+            } else {
+                (
+                    root.join("backend/src/Services").join(norm),
+                    format!("{norm}.API.dll"),
+                )
+            };
             if !svc_dir.exists() {
-                json!({ "status": "unknown", "reason": format!("Không tìm thấy thư mục {svc}") })
-            } else if let Some((dll_path, dll_ms)) = find_latest_dll(&svc_dir) {
+                json!({ "status": "unknown", "reason": format!("Không tìm thấy thư mục cho {trimmed}") })
+            } else if let Some((dll_path, dll_ms)) = find_service_dll(&svc_dir, &preferred_dll) {
+                let bb_ms = max_source_mtime_ms(&root.join("backend/src/BuildingBlocks"));
+                let props_ms = fs::metadata(root.join("backend/Directory.Build.props"))
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let svc_src_ms = max_source_mtime_ms(&svc_dir);
+                let newest_source_ms = svc_src_ms.max(bb_ms).max(props_ms);
+                let running = find_running_process_start_ms(&preferred_dll);
                 let dll_sec = (dll_ms / 1000) as i64;
-                let state = match head_epoch_sec {
-                    Some(hs) if dll_sec < hs => "stale",
-                    _ => "fresh_against_head",
+                let target_fresh_ms = dll_ms.max(newest_source_ms);
+                let state = if newest_source_ms > dll_ms.saturating_add(500) {
+                    "stale_dll"
+                } else if matches!(head_epoch_sec, Some(hs) if dll_sec < hs) {
+                    "stale"
+                } else if matches!(running, Some((_, proc_ms)) if proc_ms.saturating_add(1500) < target_fresh_ms) {
+                    "stale_running_process"
+                } else {
+                    "fresh"
                 };
                 json!({
                     "status": state,
                     "latest_dll": to_posix_rel(root, &dll_path),
                     "dll_mtime": format_epoch_iso(dll_ms),
-                    "head_epoch": head_epoch_sec
+                    "newest_source_mtime": if newest_source_ms > 0 { json!(format_epoch_iso(newest_source_ms)) } else { Value::Null },
+                    "head_epoch": head_epoch_sec,
+                    "running_pid": running.map(|(pid, _)| pid),
+                    "process_start_time": running.map(|(_, ms)| format_epoch_iso(ms))
                 })
             } else {
                 json!({ "status": "unknown", "reason": "Chưa tìm thấy DLL biên dịch trong bin/" })

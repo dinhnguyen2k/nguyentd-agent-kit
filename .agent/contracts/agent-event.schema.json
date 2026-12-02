@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cogain.local/agent/agent-event.schema.json",
+  "title": "Cogain Agent Telemetry Event v2",
+  "description": "Chuẩn sự kiện ghi vào .agent/reports/agent-friction.jsonl cho guard telemetry và friction có cấu trúc.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "ts", "kind", "role", "rule_id"],
+  "properties": {
+    "v": { "const": 2 },
+    "ts": { "type": "string", "minLength": 10 },
+    "kind": {
+      "enum": ["guard-deny", "guard-warn", "guard-shadow", "guard-deny-repeat", "harness-error", "tool-error", "guard-fp"]
+    },
+    "role": { "type": "string", "minLength": 1 },
+    "rule_id": { "type": "string", "minLength": 1 },
+    "target": { "type": "string" },
+    "clause": { "type": ["string", "null"] },
+    "cmd_redacted": { "type": ["string", "null"] },
+    "cmd_sha": { "type": ["string", "null"] },
+    "summary": { "type": "string" }
+  }
+}

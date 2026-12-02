@@ -4,8 +4,7 @@
   "base_files": [
     "AGENTS.md",
     "AI_RULES.md",
-    ".agent/rules/GEMINI.md",
-    ".agent/rules/execution-safety.md"
+    ".agent/rules/GEMINI.md"
   ],
   "profiles": {
     "backend-specialist": {
@@ -14,7 +13,6 @@
       "auto_glob_rules": [
         ".agent/rules/backend.md",
         ".agent/rules/business.md",
-        ".agent/rules/backend-pragmatic-solid.md",
         ".agent/rules/code-style-concise.md"
       ]
     },
@@ -34,9 +32,8 @@
     },
     "test-author": {
       "file": ".agent/agents/test-author.md",
-      "domain_rule": ".agent/rules/testing-standard.md",
+      "domain_rule": null,
       "auto_glob_rules": [
-        ".agent/rules/testing-standard.md",
         ".agent/rules/code-style-concise.md"
       ]
     },

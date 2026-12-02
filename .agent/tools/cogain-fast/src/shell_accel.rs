@@ -1261,13 +1261,12 @@ struct HealthTarget {
 }
 
 // Giữ nguyên 127.0.0.2:5004 cho ServiceDesk.API (workaround WSL2 mirrored networking trong AppHost.cs)
-const HEALTH_TARGETS: [HealthTarget; 8] = [
+const HEALTH_TARGETS: [HealthTarget; 7] = [
     HealthTarget { name: "OcelotApiGw", host: "127.0.0.1", port: 5000 },
     HealthTarget { name: "HR.API", host: "127.0.0.1", port: 5001 },
     HealthTarget { name: "WorkFlow.API", host: "127.0.0.1", port: 5002 },
     HealthTarget { name: "MasterData.API", host: "127.0.0.1", port: 5003 },
     HealthTarget { name: "ServiceDesk.API", host: "127.0.0.2", port: 5004 },
-    HealthTarget { name: "BusinessDocument.API", host: "127.0.0.1", port: 5005 },
     HealthTarget { name: "ERP.API", host: "127.0.0.1", port: 5006 },
     HealthTarget { name: "CRM.API", host: "127.0.0.1", port: 5007 },
 ];
@@ -1356,7 +1355,7 @@ fn run_health_watch(args: &[String]) -> i32 {
         }
     }
 
-    let mut ready = [false; 8];
+    let mut ready = [false; 7];
     let mut ready_count = 0usize;
     let total = HEALTH_TARGETS.len();
     let t0 = Instant::now();
@@ -1446,13 +1445,12 @@ struct ProcRaw {
 }
 
 fn resolve_service_name(cmd: &str) -> String {
-    const KNOWN: [(&str, &str); 12] = [
+    const KNOWN: [(&str, &str); 11] = [
         ("LocalOrchestrator", "Aspire Orchestrator"),
         ("HR.API", "HR.API"),
         ("WorkFlow.API", "WorkFlow.API"),
         ("MasterData.API", "MasterData.API"),
         ("ServiceDesk.API", "ServiceDesk.API"),
-        ("BusinessDocument.API", "BusinessDocument.API"),
         ("ERP.API", "ERP.API"),
         ("CRM.API", "CRM.API"),
         ("OcelotApiGw", "OcelotApiGw"),

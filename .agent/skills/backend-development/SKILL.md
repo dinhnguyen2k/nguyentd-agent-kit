@@ -19,12 +19,12 @@ metadata:
 | ClosedXML, import/export, Excel template | `[skill:cogain-excel-import-export]` |
 | `AggregateShape`, child collections, `BuildIncomingGraph` | `[skill:cogain-child-sync]` |
 | PostgreSQL schema/index/query plan/read-only DB probe | `[skill:postgresql]` |
-| Measured C# or LINQ performance | `[skill:backend-csharp-optimization]` |
+| Measured C# or LINQ performance | `[skill:performance-profiling]` |
 | API shape, `.proto` compatibility, GET probe, enum parity | `[skill:api-patterns]` |
 | Unit/integration test strategy | `[skill:testing-patterns]` |
-| Recurring repo failure / cross-service architecture | `[skill:cogain-agent-gotchas]` / `[skill:dotnet-architect]` |
+| Recurring repo failure / cross-service architecture | `[skill:cogain-agent-gotchas]` |
 
 ## Execution Discipline
-- Load the smallest skill set satisfying mandatory triggers; inspect affected source, nearest pattern/tests, and callers (`cogain-fast inventory --mode callers`) according to risk.
+- Load the smallest skill set satisfying mandatory triggers; inspect affected source, callers (`cogain-fast inventory --mode callers`), and verified `archetype-exemplars.json` (`AI_RULES.md` §3: distinguish Runtime Fact from Pattern Authority; never blindly copy unvetted neighbor patterns).
 - Workers implement settled recipes within `allowed_paths`; return `file:line`, expected/actual, and open decision to Main on missing design or source mismatch.
 - Never invent endpoints/hooks/contracts, never assume local rollback reverses remote writes, never auto-run build/format/restore/tests (`Validation: not run - not requested` when unrequested, `AI_RULES.md` §2, §6).

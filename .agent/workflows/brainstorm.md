@@ -15,6 +15,7 @@ $ARGUMENTS
 
 - Inspect only the source/docs needed to identify current behavior, constraints, and affected boundaries.
 - Use an explorer subagent only when codebase discovery is substantial, independently scoped, and delegation is available/authorized.
+- **Nếu topic chạm UI-UX / Frontend**: đọc `.agent/skills/frontend-development/references/ux-design-brief.md` và chạy `ui-ux` MCP (`inspect_app_palette`, `catalog_ui_primitives`, `calculate_viewport_budget`) hoặc `cogain-fast ui` trước khi đề xuất Option để khóa token app đích, surface-fit và primitive tái sử dụng.
 
 ## 🟠 RESEARCH MODE GATE
 
@@ -51,7 +52,7 @@ Mỗi câu 1-2 dòng, không có thì ghi `n/a` kèm lý do.
 
 - Câu 5 bị chặn trần bởi `.agent/rules/solution-complexity.md`: kiểm tra thiết kế **không khoá đường mở rộng**, không phải dựng sẵn abstraction cho nhu cầu chưa tồn tại.
 Một option ghi điểm ở câu 5 bằng cách thêm generic layer là dấu hiệu over-engineering, phải bị bắt ở lens 1.
-- Option chạm risk surface production (transaction, external call, broker, job, bảng lớn, endpoint public, migration) thì soi thêm bằng mục tương ứng trong `.agent/rules/architecture-review.md`.
+- Option chạm risk surface production (transaction, external call, broker, job, bảng lớn, endpoint public, migration) thì soi thêm bằng `.agent/rules/business.md` và `.agent/rules/solution-complexity.md`.
 
 ## 🔵 PHASE 4: Synthesis
 

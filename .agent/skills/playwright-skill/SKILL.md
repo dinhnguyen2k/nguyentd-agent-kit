@@ -21,23 +21,27 @@ Every Playwright verification run MUST record a real `.webm` session video for i
 
 ### A. Quick Probe, Server Discovery & Chrome DevTools Performance (`scripts/cogain-browser.cjs`)
 ```bash
-# Detect running dev servers (ports 3001-3007)
-node .agent/skills/playwright-skill/scripts/cogain-browser.cjs detect-servers --json
+# Detect running frontend (3001-3007) + backend (/health, /health/ready, freshness)
+node .agent/skills/playwright-skill/scripts/cogain-browser.cjs detect-servers --all --json
 
-# Authenticated probe + mandatory video (.webm) + DOM audit + console/HTTP capture
-node .agent/skills/playwright-skill/scripts/cogain-browser.cjs probe --app bizdoc --route /sales-order --out .agent/scratch/probe.png --video .agent/scratch/probe.webm --json
+# Authenticated probe; --ensure-stack starts missing safe-mode BE + FE and cleans up afterward
+node .agent/skills/playwright-skill/scripts/cogain-browser.cjs probe --app bizdoc --route /sales-order --ensure-stack --ready-selector main --out .agent/scratch/probe.png --video .agent/scratch/probe.webm --json
 
-# Chrome DevTools Protocol (CDP) metrics + resource waterfall
-node .agent/skills/playwright-skill/scripts/cogain-browser.cjs cdp-perf --app bizdoc --route /sales-order --video .agent/scratch/perf.webm --json
+# Chrome DevTools Protocol (CDP) metrics + resource waterfall; --start starts FE only
+node .agent/skills/playwright-skill/scripts/cogain-browser.cjs cdp-perf --app bizdoc --route /sales-order --start --ready-selector main --video .agent/scratch/perf.webm --json
 
 # Generate a schema-valid UI gate plan.json skeleton
 node .agent/skills/playwright-skill/scripts/cogain-browser.cjs draft-plan --app bizdoc --route /sales-order --source frontend/bizdoc/src/routes/_app/sales-order/index.tsx --out .agent/reports/ui-evidence/my-task/plan.json
 ```
 
+`--start` / `--start-backend` / `--ensure-stack` are opt-in: FE starts via `pnpm dev --host localhost --port <port> --strictPort`, and BE starts via Aspire `LocalOrchestrator` in `COGAIN_E2E_SAFE_MODE=1` (disables background side-effect workers and local rate limiting) only when no BE host is already listening. The runner never kills user-owned Aspire or Vite servers and cleans up only its own process groups afterward.
+Browser and UI-gate origins use `http://localhost:<port>`; `detect-servers` probes loopback TCP/HTTP health endpoints.
+Use `--ready-selector` for screen checks and benchmarks so a successful result requires the route's actual content to be visible; wrong destinations, HTTP failures, and visible application/authentication errors fail closed.
+
 ### B. Formal UI Evidence Gate (`run-ui-gate.cjs`)
 Follow [UI Visual Gate](./sub-skills/ui-visual-gate.md) for formal evidence capture (screenshots + `session.webm` video) and independent review:
 ```bash
-node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan .agent/reports/ui-evidence/<task>/plan.json --out .agent/reports/ui-evidence/<task>
+node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan .agent/reports/ui-evidence/<task>/plan.json --out .agent/reports/ui-evidence/<task> --ensure-stack
 node .agent/skills/playwright-skill/run-ui-gate.cjs review --evidence ... --output ... --reviewer <name> --decision PASS --image <sha256> --video <video-sha256> --signal ...
 ```
 

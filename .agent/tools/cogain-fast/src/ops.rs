@@ -1,9 +1,15 @@
-use crate::common::{resolve_target_root, EXIT_FAIL, EXIT_OK};
+use crate::common::{
+    append_with_rotation, redact_secrets, resolve_target_root, EXIT_FAIL, EXIT_INVALID_ARGS,
+    EXIT_OK, SCHEMA_VERSION,
+};
+use crate::error_log::read_and_summarize_feedback;
+use crate::guard::{evaluate_boundary_payload, GuardOptions};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -79,30 +85,51 @@ fn flag_val<'a>(args: &'a [String], prefix: &str) -> Option<&'a str> {
 pub fn run_summarize_friction(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast summarize-friction\n\nDùng:\n  cogain-fast summarize-friction [--json] [--warn-days=14] [--friction=<p>] [--guard-log=<p>] [--registry=<p>]"
+            "cogain-fast summarize-friction\n\nDùng:\n  cogain-fast summarize-friction [--json] [--snapshot] [--root=<dir>] [--warn-days=14] [--friction=<p>] [--guard-log=<p>] [--registry=<p>]"
         );
         return EXIT_OK;
     }
 
     let json_output = args.iter().any(|a| a == "--json");
+    let emit_snapshot = args.iter().any(|a| a == "--snapshot");
     let warn_days: u64 = flag_val(args, "--warn-days=")
         .and_then(|s| s.parse().ok())
         .unwrap_or(14)
         .max(1);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let friction_path = cwd.join(flag_val(args, "--friction=").unwrap_or(".agent/reports/agent-friction.jsonl"));
-    let guard_log_path = cwd.join(flag_val(args, "--guard-log=").unwrap_or(".agent/reports/boundary-guard.log"));
-    let registry_path = cwd.join(flag_val(args, "--registry=").unwrap_or(".agent/contracts/agent-registry.json"));
+    let root = flag_val(args, "--root=")
+        .or_else(|| {
+            args.windows(2)
+                .find(|w| w[0] == "--root")
+                .map(|w| w[1].as_str())
+        })
+        .map(PathBuf::from)
+        .unwrap_or_else(|| resolve_target_root(None).unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))));
+    let friction_path = root.join(flag_val(args, "--friction=").unwrap_or(".agent/reports/agent-friction.jsonl"));
+    let guard_log_path = root.join(flag_val(args, "--guard-log=").unwrap_or(".agent/reports/boundary-guard.log"));
+    let registry_path = root.join(flag_val(args, "--registry=").unwrap_or(".agent/contracts/agent-registry.json"));
 
-    // 1. Friction
+    // 1. Friction + v2 telemetry
     struct FrGroup {
         key: String,
         count: u64,
         samples: Vec<String>,
     }
+    #[derive(Default)]
+    struct TelemetryRuleStat {
+        denies: u64,
+        warns: u64,
+        shadows: u64,
+        labeled_fp: u64,
+        replayed_now_allowed: u64,
+    }
     let mut fr_total = 0usize;
     let mut fr_malformed = 0usize;
     let mut fr_groups: HashMap<String, FrGroup> = HashMap::new();
+    let mut kind_counts: BTreeMap<String, u64> = BTreeMap::new();
+    let mut rule_health: BTreeMap<String, TelemetryRuleStat> = BTreeMap::new();
+    let mut repeat_map: HashMap<(String, String, String), (u64, String)> = HashMap::new();
+    let mut replay_candidates: HashMap<(String, String, String), (String, String, String, u64)> = HashMap::new();
+
     if let Ok(raw) = fs::read_to_string(&friction_path) {
         let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
         for line in &lines {
@@ -110,7 +137,36 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
                 fr_malformed += 1;
                 continue;
             };
-            let key = ["rule_id", "category", "type", "skill"]
+            let is_v2 = entry.get("v").and_then(|v| v.as_u64()) == Some(2);
+            let kind_str = entry.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            if is_v2 && !kind_str.is_empty() {
+                *kind_counts.entry(kind_str.to_string()).or_insert(0) += 1;
+                let rule_id = entry.get("rule_id").and_then(|v| v.as_str()).unwrap_or("unknown");
+                let role = entry.get("role").and_then(|v| v.as_str()).unwrap_or("unknown");
+                let st = rule_health.entry(rule_id.to_string()).or_default();
+                match kind_str {
+                    "guard-deny" => {
+                        st.denies += 1;
+                        if let (Some(cmd), Some(sha)) = (
+                            entry.get("cmd_redacted").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
+                            entry.get("cmd_sha").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
+                        ) {
+                            let rkey = (role.to_string(), rule_id.to_string(), sha.to_string());
+                            let rep_e = repeat_map.entry(rkey.clone()).or_insert_with(|| (0, cmd.chars().take(140).collect()));
+                            rep_e.0 += 1;
+                            let cand = replay_candidates
+                                .entry(rkey)
+                                .or_insert_with(|| (role.to_string(), rule_id.to_string(), cmd.to_string(), 0));
+                            cand.3 += 1;
+                        }
+                    }
+                    "guard-warn" => st.warns += 1,
+                    "guard-shadow" => st.shadows += 1,
+                    "guard-fp" => st.labeled_fp += 1,
+                    _ => {}
+                }
+            }
+            let key = ["rule_id", "category", "type", "kind", "skill"]
                 .iter()
                 .find_map(|k| entry.get(*k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
                 .unwrap_or("uncategorized")
@@ -142,11 +198,77 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
         .map(|g| json!({ "key": g.key, "count": g.count, "samples": g.samples }))
         .collect();
 
+    let mut repeat_bursts: Vec<(u64, Value)> = repeat_map
+        .into_iter()
+        .filter(|(_, (cnt, _))| *cnt >= 3)
+        .map(|((role, rule, cmd_sha), (cnt, sample))| {
+            (
+                cnt,
+                json!({ "role": role, "rule_id": rule, "cmd_sha": cmd_sha, "count": cnt, "sample": sample }),
+            )
+        })
+        .collect();
+    repeat_bursts.sort_by(|a, b| b.0.cmp(&a.0));
+    repeat_bursts.truncate(10);
+    let repeat_deny_bursts: Vec<Value> = repeat_bursts.into_iter().map(|(_, v)| v).collect();
+
+    let mut replayed_now_allowed: Vec<Value> = Vec::new();
+    let mut replay_opts = GuardOptions {
+        root: Some(root.clone()),
+        sandbox: true,
+        state_role: Some(String::new()),
+        ..Default::default()
+    };
+    for ((_role, _rule, cmd_sha), (role, rule_id, cmd_redacted, count)) in replay_candidates {
+        replay_opts.env_role = Some(role.clone());
+        let payload = json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": cmd_redacted }
+        });
+        let dec = evaluate_boundary_payload(&payload, &replay_opts);
+        if !dec.blocked {
+            if let Some(st) = rule_health.get_mut(&rule_id) {
+                st.replayed_now_allowed += count;
+            }
+            if replayed_now_allowed.len() < 20 {
+                replayed_now_allowed.push(json!({
+                    "role": role,
+                    "rule_id": rule_id,
+                    "cmd_sha": cmd_sha,
+                    "count": count,
+                    "snippet": cmd_redacted.chars().take(120).collect::<String>()
+                }));
+            }
+        }
+    }
+
+    let rule_health_json: BTreeMap<String, Value> = rule_health
+        .into_iter()
+        .map(|(rule_id, st)| {
+            let denom = (st.denies + st.warns + st.shadows + st.labeled_fp).max(1) as f64;
+            let fp_num = (st.labeled_fp + st.replayed_now_allowed) as f64;
+            let fp_rate = ((fp_num / denom) * 1000.0).round() / 1000.0;
+            (
+                rule_id,
+                json!({
+                    "denies": st.denies,
+                    "warns": st.warns,
+                    "shadows": st.shadows,
+                    "labeled_fp": st.labeled_fp,
+                    "replayed_now_allowed": st.replayed_now_allowed,
+                    "fp_rate": fp_rate
+                }),
+            )
+        })
+        .collect();
+
     // 2. Guard log
     static DENY_RE: OnceLock<Regex> = OnceLock::new();
+    static DENY_NEW_RE: OnceLock<Regex> = OnceLock::new();
     static BLOCKED_CMD_RE: OnceLock<Regex> = OnceLock::new();
     static RO_CMD_RE: OnceLock<Regex> = OnceLock::new();
     let deny_re = DENY_RE.get_or_init(|| Regex::new(r"^\S+\s+DENY\s+rule=(\S+)\s+role=(\S+)\s+::\s*(.*)$").unwrap());
+    let deny_new_re = DENY_NEW_RE.get_or_init(|| Regex::new(r"^\S+\s+DENY\s+role=(\S+)\s+rule=(\S+)\s+(?:target=)?(.*)$").unwrap());
     let blocked_re = BLOCKED_CMD_RE.get_or_init(|| Regex::new(r"(?i)Lệnh bị chặn:\s*(.*)$").unwrap());
     let ro_re = RO_CMD_RE.get_or_init(|| Regex::new(r"(?i)^(?:git\s+(?:log|diff|show|grep)|rg|grep|echo|cat|head|tail|sed\s+-n)\b").unwrap());
 
@@ -171,11 +293,15 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
                 guard_errors += 1;
                 continue;
             }
-            let Some(cap) = deny_re.captures(line) else { continue };
+            let (rule, role, reason) = if let Some(cap) = deny_re.captures(line) {
+                (cap[1].to_string(), cap[2].to_string(), cap[3].to_string())
+            } else if let Some(cap) = deny_new_re.captures(line) {
+                (cap[2].to_string(), cap[1].to_string(), cap[3].to_string())
+            } else {
+                continue;
+            };
+            let reason = reason.as_str();
             total_denies += 1;
-            let rule = cap[1].to_string();
-            let role = cap[2].to_string();
-            let reason = &cap[3];
             let entry = rule_map.entry(rule.clone()).or_insert_with(|| RuleStat {
                 rule: rule.clone(),
                 count: 0,
@@ -188,12 +314,17 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
                 entry.sample = reason.chars().take(140).collect();
             }
             if rule.starts_with("R8") && suspect_fp.len() < 10 {
-                if let Some(bc) = blocked_re.captures(reason) {
-                    let cmd_trim = bc[1].trim();
-                    if ro_re.is_match(cmd_trim) {
-                        let snip: String = cmd_trim.chars().take(140).collect();
-                        suspect_fp.push(json!({ "rule": rule, "role": role, "snippet": snip }));
-                    }
+                let cmd_trim = blocked_re
+                    .captures(reason)
+                    .and_then(|bc| bc.get(1).map(|m| m.as_str().trim()))
+                    .unwrap_or_else(|| reason.trim());
+                static COMPOUND_BUILD_RE: OnceLock<Regex> = OnceLock::new();
+                let cb_re = COMPOUND_BUILD_RE.get_or_init(|| {
+                    Regex::new(r"(?i)(?:&&|;|\n)\s*(?:[^\n;&]*\s)?(?:dotnet\s+(?:build|publish|msbuild)|tsc\b|fast-build\.sh|fast-check\.sh|ci-parity\.sh|vite\s+build)\b").unwrap()
+                });
+                if ro_re.is_match(cmd_trim) && !cb_re.is_match(cmd_trim) {
+                    let snip: String = cmd_trim.chars().take(140).collect();
+                    suspect_fp.push(json!({ "rule": rule, "role": role, "snippet": snip }));
                 }
             }
         }
@@ -253,11 +384,43 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
         allow_obj["error"] = Value::String(e);
     }
 
-    let report = json!({
-        "friction": { "total": fr_total, "malformed": fr_malformed, "topGroups": top_groups },
-        "guard": { "totalDenies": total_denies, "roleExpired": role_expired, "guardErrors": guard_errors, "topRules": top_rules, "suspectFalsePositives": suspect_fp },
+    let feedback_stats = read_and_summarize_feedback(&root);
+    let mut report = json!({
+        "friction": {
+            "total": fr_total,
+            "malformed": fr_malformed,
+            "kindCounts": kind_counts,
+            "topGroups": top_groups
+        },
+        "guard": {
+            "totalDenies": total_denies,
+            "roleExpired": role_expired,
+            "guardErrors": guard_errors,
+            "topRules": top_rules,
+            "suspectFalsePositives": suspect_fp,
+            "replayedNowAllowed": replayed_now_allowed,
+            "repeatDenyBursts": repeat_deny_bursts,
+            "ruleHealth": rule_health_json
+        },
+        "feedback": feedback_stats,
         "allowlist": allow_obj
     });
+
+    if emit_snapshot {
+        let ymd = Command::new("date")
+            .args(["-u", "+%Y-%m-%d"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "snapshot".to_string());
+        let snap_dir = root.join(".agent/reports/learning-baseline");
+        let _ = fs::create_dir_all(&snap_dir);
+        let snap_path = snap_dir.join(format!("{ymd}.json"));
+        let _ = fs::write(&snap_path, serde_json::to_string_pretty(&report).unwrap());
+        report["snapshotPath"] = Value::String(format!(".agent/reports/learning-baseline/{ymd}.json"));
+    }
 
     if json_output {
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
@@ -271,6 +434,31 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
         let suffix = smp.map(|s| format!(" | sample: {s}")).unwrap_or_default();
         println!("  - {}: {}{}", g["key"].as_str().unwrap(), g["count"], suffix);
     }
+    if !repeat_deny_bursts.is_empty() {
+        println!("\nRepeat deny bursts (>= 3x same role+rule+cmd):");
+        for b in &repeat_deny_bursts {
+            println!(
+                "  - [{}|{}] {}x {}",
+                b["rule_id"].as_str().unwrap_or("?"),
+                b["role"].as_str().unwrap_or("?"),
+                b["count"],
+                b["sample"].as_str().unwrap_or("")
+            );
+        }
+    }
+    if !report["guard"]["replayedNowAllowed"].as_array().unwrap().is_empty() {
+        println!(
+            "\nReplayed historical denies now ALLOWED: {}",
+            report["guard"]["replayedNowAllowed"].as_array().unwrap().len()
+        );
+    }
+    println!(
+        "\nFeedback queue: total={} open={} done={} repeat_after_done={}",
+        report["feedback"]["total"],
+        report["feedback"]["by_status"]["open"].as_u64().unwrap_or(0),
+        report["feedback"]["by_status"]["done"].as_u64().unwrap_or(0),
+        report["feedback"]["repeat_after_done"]
+    );
     println!("\nGuard denies: {total_denies} | ROLE-EXPIRED: {role_expired} | GUARD-ERROR: {guard_errors}");
     for r in report["guard"]["topRules"].as_array().unwrap() {
         let roles_str = r["roles"]
@@ -507,4 +695,189 @@ pub fn run_report_context(args: &[String]) -> i32 {
     }
 
     if any_over { EXIT_FAIL } else { EXIT_OK }
+}
+
+pub fn run_friction(args: &[String]) -> i32 {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "cogain-fast friction add --kind <harness-error|tool-error|guard-fp> --summary <text> [--rule <id>] [--role <r>] [--target <t>] [--root <dir>] [--json]"
+        );
+        return EXIT_OK;
+    }
+    let want_json = args.iter().any(|a| a == "--json");
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("");
+    if sub != "add" {
+        eprintln!("✖ Subcommand friction không hợp lệ '{sub}'. Cần: add");
+        return EXIT_INVALID_ARGS;
+    }
+    let mut kind: Option<String> = None;
+    let mut summary: Option<String> = None;
+    let mut rule_id = "none".to_string();
+    let mut role = std::env::var("COGAIN_AGENT_ROLE").unwrap_or_else(|_| "unknown".to_string());
+    let mut target: Option<String> = None;
+    let mut root_arg: Option<String> = None;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {}
+            "--kind" if i + 1 < args.len() => {
+                i += 1;
+                kind = Some(args[i].clone());
+            }
+            "--summary" if i + 1 < args.len() => {
+                i += 1;
+                summary = Some(args[i].clone());
+            }
+            "--rule" if i + 1 < args.len() => {
+                i += 1;
+                rule_id = args[i].clone();
+            }
+            "--role" if i + 1 < args.len() => {
+                i += 1;
+                role = args[i].clone();
+            }
+            "--target" if i + 1 < args.len() => {
+                i += 1;
+                target = Some(args[i].clone());
+            }
+            "--root" if i + 1 < args.len() => {
+                i += 1;
+                root_arg = Some(args[i].clone());
+            }
+            other => {
+                eprintln!("✖ Tham số không hợp lệ: {other}");
+                return EXIT_INVALID_ARGS;
+            }
+        }
+        i += 1;
+    }
+
+    let Some(k) = kind.filter(|s| matches!(s.as_str(), "harness-error" | "tool-error" | "guard-fp")) else {
+        eprintln!("✖ --kind chỉ nhận: harness-error | tool-error | guard-fp");
+        return EXIT_INVALID_ARGS;
+    };
+    let Some(sum_raw) = summary.filter(|s| !s.trim().is_empty()) else {
+        eprintln!("✖ Yêu cầu --summary <mô tả>.");
+        return EXIT_INVALID_ARGS;
+    };
+    let root = match resolve_target_root(root_arg.as_deref()) {
+        Ok(r) => r,
+        Err((msg, _)) => {
+            eprintln!("✖ {msg}");
+            return EXIT_FAIL;
+        }
+    };
+    let ts = Command::new("date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            format!("1970-01-01T00:00:{}Z", secs % 60)
+        });
+    let ev = json!({
+        "v": 2,
+        "ts": ts,
+        "kind": k,
+        "role": if role.trim().is_empty() { "unknown" } else { role.trim() },
+        "rule_id": rule_id,
+        "target": target.unwrap_or_default(),
+        "clause": Value::Null,
+        "cmd_redacted": Value::Null,
+        "cmd_sha": Value::Null,
+        "summary": redact_secrets(sum_raw.trim())
+    });
+    let friction_path = root.join(".agent/reports/agent-friction.jsonl");
+    if let Err(e) = append_with_rotation(&friction_path, &serde_json::to_string(&ev).unwrap(), 2 * 1024 * 1024) {
+        eprintln!("✖ Lỗi ghi agent-friction.jsonl: {e}");
+        return EXIT_FAIL;
+    }
+    if want_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "schema_version": SCHEMA_VERSION,
+                "status": "added",
+                "event": ev
+            }))
+            .unwrap()
+        );
+    } else {
+        println!("✔ Đã ghi friction event ({k}) -> {}", friction_path.display());
+    }
+    EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::sha256_hex;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn friction_add_and_summarize_replay_detects_fixed_fp_and_bursts() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let tmp = std::env::temp_dir().join(format!("cogain-ops-test-{uniq}"));
+        fs::create_dir_all(tmp.join(".agent/reports")).unwrap();
+        let root_str = tmp.to_string_lossy().to_string();
+
+        assert_eq!(
+            run_friction(&s(&[
+                "add",
+                "--kind", "tool-error",
+                "--rule", "R8",
+                "--role", "implementer",
+                "--summary", "Fake failure Bearer topsecret_123",
+                "--root", &root_str
+            ])),
+            EXIT_OK
+        );
+
+        // Append 3 repeated v2 guard-deny events for a now-allowed read-only command (`rg` with quoted write-word)
+        let cmd = "rg -n \"Update\\(\" backend/src/";
+        let sha = sha256_hex(cmd.as_bytes());
+        let fr_path = tmp.join(".agent/reports/agent-friction.jsonl");
+        for _ in 0..3 {
+            let line = serde_json::to_string(&json!({
+                "v": 2,
+                "ts": "2026-12-03T00:00:00Z",
+                "kind": "guard-deny",
+                "role": "coordinator",
+                "rule_id": "R8",
+                "target": "Bash",
+                "clause": cmd,
+                "cmd_redacted": cmd,
+                "cmd_sha": sha,
+                "summary": "historical deny"
+            }))
+            .unwrap();
+            append_with_rotation(&fr_path, &line, 2 * 1024 * 1024).unwrap();
+        }
+        let raw = fs::read_to_string(&fr_path).unwrap();
+        assert!(!raw.contains("topsecret_123"));
+
+        // Run summarize-friction with --snapshot and verify snapshot file exists and records replay + burst
+        let root_flag = format!("--root={root_str}");
+        assert_eq!(run_summarize_friction(&s(&[&root_flag, "--snapshot", "--json"])), EXIT_OK);
+        let snap_dir = tmp.join(".agent/reports/learning-baseline");
+        let snap_file = fs::read_dir(&snap_dir)
+            .unwrap()
+            .flatten()
+            .next()
+            .expect("snapshot json created")
+            .path();
+        let snap: Value = serde_json::from_str(&fs::read_to_string(snap_file).unwrap()).unwrap();
+        assert_eq!(snap["guard"]["replayedNowAllowed"].as_array().unwrap().len(), 1);
+        assert_eq!(snap["guard"]["repeatDenyBursts"].as_array().unwrap().len(), 1);
+        assert_eq!(snap["guard"]["ruleHealth"]["R8"]["replayed_now_allowed"], 3);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

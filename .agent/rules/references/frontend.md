@@ -3,14 +3,18 @@
 Chỉ đọc mục được router `.agent/rules/frontend.md` chỉ định trước khi sửa file.
 
 ## Chung
+- Trước khi tạo hoặc tái thiết kế màn hình/form/dialog: đọc [UX Design Brief](../../skills/frontend-development/references/ux-design-brief.md), [Cogain UI Guide](../../skills/frontend-development/references/cogain-ui-guide.md) và [UI Review Taxonomy](../../skills/code-reviewer/references/ui-review-taxonomy.md); kiểm tra token app đích, primitive `@shared` và viewport budget qua `ui-ux` MCP (`inspect_app_palette`, `catalog_ui_primitives`, `calculate_viewport_budget`, `validate_ux_blueprint`) hoặc `cogain-fast ui`, rồi quét `cogain-fast ui-audit` sau khi sửa TSX.
 - Mỗi khai báo `import` bắt buộc một dòng, kể cả `import type` và nhiều symbol.
-- Bắt buộc reuse `frontend/shared/components/` và `frontend/shared/ui/`; không dựng UI inline thay component shared.
+- Bắt buộc reuse `frontend/shared/components/` và `frontend/shared/ui/`; không dựng UI inline thay component shared, không dùng component deprecated (`async-combobox`, `@shared/ui/radio`, `filter-field`, `action-confirm` cũ).
 - Đọc props/contract shared trước khi dùng; thiếu capability thì báo Main, không tự tạo implementation riêng.
-- Không dùng `font-mono`; radius khối con phải nhỏ hơn khối cha.
+- Không dùng `font-mono` (ngoài `CodeWithCopy`); radius khối con phải nhỏ hơn khối cha.
+- `frontend/shared/ui/**` cấm import ngược `@shared/components/` (giữ phân lớp nguyên thủy -> tổ hợp).
 - Quyền dùng `@shared/permission` và `useHasPermission`; `X-Employee-Id` do interceptor gán.
-- Text dùng locale key đủ `vi`/`en`, không hardcode hoặc fallback text.
-- Không tự chạy validation; tuân thủ `AI_RULES.md` §2 và `.agent/rules/frontend-fastcheck.md`.
-- CẤM tách file quá nhỏ làm loãng source: không bóc tách sub-component, hook, helper chỉ dùng một lần sang file riêng; ưu tiên co-location (đặt chung trong cùng file hoặc module cha) để dễ tìm và bảo trì logic. Chỉ tách file khi có nhu cầu tái sử dụng thực tế (từ 2 nơi trở lên) hoặc khi file quá lớn và có ranh giới nghiệp vụ độc lập, rõ ràng.
+- Text dùng locale key đủ `vi`/`en`, không hardcode hoặc fallback text; nhãn nghiệp vụ tiếng Việt tự nhiên, không rò tên kỹ thuật nội bộ.
+- Không tự chạy validation; tuân thủ `AI_RULES.md` §2 (khi được cấp quyền, `verifier` chọn `./frontend/fast-check.sh <app> --quick` hoặc `./frontend/fast-check.sh <app>`).
+- Co-location vs tách tệp theo ngân sách rõ ràng:
+  - Giữ gọn cùng file (`< 350` dòng) nếu logic gắn kết chỉ phục vụ một màn hình đơn giản; CẤM tách vụn helper 3-5 dòng dùng một lần.
+  - BẮT BUỘC tách sub-component, dialog con, trình dựng công thức, columns hoặc pure schema/mapper sang `_components/` hoặc `_schema/` khi tệp vượt `450-500` dòng, có `> 10 useState`, hoặc tái sử dụng từ 2 nơi trở lên.
 - Code trong `frontend/shared/**` cấm import `@/...` của app; dùng đường dẫn tương đối hoặc `@shared/...`.
 - Package mà `frontend/shared/**` import phải khai trong `frontend/shared/package.json` (`dependencies`, hoặc `peerDependencies` nếu app cung cấp instance), không dựa vào `package.json` gốc.
 - Đổi bất kỳ `package.json` nào thì commit phải kèm `pnpm-lock.yaml` đã cập nhật; agent không ghi lockfile, user chạy `pnpm install` trước. Lockfile chưa khớp thì không push.

@@ -255,7 +255,7 @@ async function auditUiSurface(page, options = {}) {
         if (possibleOcclusions.length >= 5 && overlaps.length >= 5) break;
       }
       if (possibleOcclusions.length) addSignal('possible_interaction_occlusion', 'Có thể có lớp phủ lên mục tiêu tương tác; cần kiểm tra trực quan.', possibleOcclusions, 'system_drift');
-      if (overlaps.length) addSignal('overlapping_interactive_controls', 'Hai phần tử tương tác chồng diện tích >= 6px²; kiểm tra lại khoảng trống và kích thước cột.', overlaps, 'warning');
+      if (overlaps.length) addSignal('overlapping_interactive_controls', 'Hai phần tử tương tác chồng diện tích >= 6px²; kiểm tra lại khoảng trống và kích thước cột.', overlaps, 'system_drift');
 
       const cellBleeds = [];
       for (const cell of Array.from(rootEl.querySelectorAll('table th, table td')).filter(isVisible).slice(0, 120)) {
@@ -271,7 +271,7 @@ async function auditUiSurface(page, options = {}) {
           if (cellBleeds.length >= 5) break;
         }
       }
-      if (cellBleeds.length) addSignal('table_cell_text_bleed', 'Ô bảng tràn nội dung ra ngoài cell mà không cắt ellipsis; kiểm tra độ rộng cột hoặc xuống dòng.', cellBleeds, 'warning');
+      if (cellBleeds.length) addSignal('table_cell_text_bleed', 'Ô bảng tràn nội dung ra ngoài cell mà không cắt ellipsis; kiểm tra độ rộng cột hoặc xuống dòng.', cellBleeds, 'system_drift');
 
       const singleTabs = [];
       for (const tablist of Array.from(rootEl.querySelectorAll('[role="tablist"]')).filter(isVisible).slice(0, 10)) {
@@ -280,7 +280,7 @@ async function auditUiSurface(page, options = {}) {
           singleTabs.push({ tablist: describeEl(tablist), label: (visibleTabs[0].innerText || '').trim().slice(0, 40) });
         }
       }
-      if (singleTabs.length) addSignal('single_action_tab_panel', 'Tablist chỉ có đúng 1 tab hiển thị; cân nhắc gộp thẳng vào nội dung thay vì tạo vỏ tab dư thừa.', singleTabs, 'warning');
+      if (singleTabs.length) addSignal('single_action_tab_panel', 'Tablist chỉ có đúng 1 tab hiển thị; cân nhắc gộp thẳng vào nội dung thay vì tạo vỏ tab dư thừa.', singleTabs, 'system_drift');
 
       const lowContrast = [];
       const parseRgb = (colorStr) => {
@@ -310,14 +310,119 @@ async function auditUiSurface(page, options = {}) {
         const style = window.getComputedStyle(el);
         const fg = luminanceFromRgb(parseRgb(style.color));
         const bg = resolveEffectiveBgLuminance(el);
-        if (fg !== null && bg !== null && Math.abs(fg - bg) < 0.12) lowContrast.push({ element: describeEl(el) });
+        if (fg !== null && bg !== null) {
+          const ratio = (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+          const fontSizePx = Number.parseFloat(style.fontSize) || 14;
+          const weight = Number.parseInt(style.fontWeight, 10) || 400;
+          const isLarge = fontSizePx >= 18 || (weight >= 600 && fontSizePx >= 14);
+          const threshold = isLarge ? 3.0 : 4.5;
+          if (ratio < threshold) {
+            lowContrast.push({ element: describeEl(el), contrastRatio: Number(ratio.toFixed(2)), required: threshold });
+          }
+        }
         if (lowContrast.length >= 5) break;
       }
-      if (lowContrast.length) addSignal('possible_low_contrast', 'Một số nội dung có độ tương phản nghi thấp; phép đo DOM không đủ để kết luận.', lowContrast);
+      if (lowContrast.length) addSignal('possible_low_contrast', 'Có phần tử chữ có độ tương phản WCAG < ngưỡng chuẩn (4.5:1 hoặc 3:1 chữ lớn).', lowContrast, 'system_drift');
+
+      const interactiveNestingSamples = [];
+      for (const el of interactiveEls) {
+        const parentInteractive = el.parentElement && el.parentElement.closest('button, a[href], [role="button"]');
+        if (parentInteractive && parentInteractive !== el) {
+          interactiveNestingSamples.push({ child: describeEl(el), parent: describeEl(parentInteractive) });
+          if (interactiveNestingSamples.length >= 5) break;
+        }
+      }
+      if (interactiveNestingSamples.length) {
+        findings.push({
+          code: 'nested_interactive_dom',
+          severity: 'broken',
+          category: 'broken',
+          message: 'Phát hiện điều khiển tương tác lồng nhau (<button>/<a>/[role=button] bên trong nhau) trên DOM thật.',
+          samples: interactiveNestingSamples,
+        });
+      }
+
+      const overlays = Array.from(document.querySelectorAll('[role="dialog"]')).filter(isVisible);
+      let duplicateOverlayCloseButtons = 0;
+      let dialogScrollHeightRatio = 0;
+      const dupOverlaySamples = [];
+      for (const ov of overlays) {
+        const rect = ov.getBoundingClientRect();
+        if (rect.height > 0) {
+          dialogScrollHeightRatio = Math.max(dialogScrollHeightRatio, Number((ov.scrollHeight / rect.height).toFixed(2)));
+        }
+        const closeBtns = Array.from(ov.querySelectorAll('button')).filter((b) => {
+          if (!isVisible(b)) return false;
+          const br = b.getBoundingClientRect();
+          if (br.top > rect.top + 88 || br.left < rect.right - 120) return false;
+          const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')).toLowerCase();
+          return lbl.includes('close') || lbl.includes('đóng') || b.hasAttribute('data-radix-dialog-close') || (b.querySelector('svg') && (b.innerText || '').trim() === '');
+        });
+        if (closeBtns.length >= 2) {
+          duplicateOverlayCloseButtons += 1;
+          dupOverlaySamples.push({ dialog: describeEl(ov), closeButtonCount: closeBtns.length });
+        }
+      }
+      if (duplicateOverlayCloseButtons > 0) {
+        addSignal('duplicate_overlay_close_dom', 'Dialog/Sheet đang hiển thị nhiều hơn 1 nút đóng (X) ở góc trên phải.', dupOverlaySamples, 'system_drift');
+      }
+
+      const scrollContainers = Array.from(rootEl.querySelectorAll('*')).filter((el) => {
+        if (!isVisible(el)) return false;
+        const st = window.getComputedStyle(el);
+        return (st.overflowY === 'auto' || st.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 24;
+      });
+      const nestedScrollCount = scrollContainers.filter((el) => el.parentElement && scrollContainers.some((p) => p !== el && p.contains(el))).length;
+
+      let maxBorderedNestingDepth = 0;
+      for (const leaf of Array.from(rootEl.querySelectorAll('div, section, article')).filter(isVisible).slice(0, 120)) {
+        let depth = 0;
+        let cur = leaf;
+        while (cur && cur !== rootEl && cur.nodeType === 1) {
+          const st = window.getComputedStyle(cur);
+          const hasBorder = Number.parseFloat(st.borderTopWidth) >= 1 && st.borderStyle !== 'none';
+          const hasRadius = Number.parseFloat(st.borderTopLeftRadius) >= 4;
+          if (hasBorder && hasRadius) depth += 1;
+          cur = cur.parentElement;
+        }
+        if (depth > maxBorderedNestingDepth) maxBorderedNestingDepth = depth;
+      }
+      if (maxBorderedNestingDepth >= 4) {
+        addSignal('excessive_card_nesting_dom', `Lồng quá ${maxBorderedNestingDepth} tầng hộp bo viền liên tiếp (card-in-card slop).`, [{ maxBorderedNestingDepth }], 'system_drift');
+      }
+
+      let nonGilroyFontCount = 0;
+      for (const el of Array.from(rootEl.querySelectorAll('p, span, label, button, th, td, h1, h2, h3')).filter(isVisible).slice(0, 50)) {
+        const ff = (window.getComputedStyle(el).fontFamily || '').toLowerCase();
+        if (ff && !ff.includes('gilroy') && !ff.includes('app-font-sans')) {
+          nonGilroyFontCount += 1;
+        }
+      }
+
+      const controlHeights = Array.from(rootEl.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]), button')).filter((el) => {
+        if (!isVisible(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r.height >= 24 && r.height <= 48 && r.width >= 60;
+      }).slice(0, 30).map((el) => Math.round(el.getBoundingClientRect().height));
+      const controlHeightDriftCount = controlHeights.length >= 2
+        ? (Math.max(...controlHeights) - Math.min(...controlHeights) > 8 ? 1 : 0)
+        : 0;
+
+      const dom_metrics = {
+        horizontalOverflowPx: Math.max(0, Math.round(document.documentElement.scrollWidth - vw)),
+        nestedScrollCount,
+        maxBorderedNestingDepth,
+        interactiveNestingCount: interactiveNestingSamples.length,
+        duplicateOverlayCloseButtons,
+        nonGilroyFontCount,
+        dialogScrollHeightRatio,
+        controlHeightDriftCount,
+      };
 
       return {
         viewport: { width: vw, height: vh },
         findings,
+        dom_metrics,
       };
     },
     { rootSelector, allowRawTable },
@@ -333,6 +438,7 @@ async function auditUiSurface(page, options = {}) {
     findings: raw.findings,
     confirmed_errors: confirmedErrors,
     review_signals: reviewSignals,
+    dom_metrics: raw.dom_metrics,
     unmet_preconditions: [],
     summary: {
       brokenCount,

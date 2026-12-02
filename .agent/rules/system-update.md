@@ -11,8 +11,8 @@ description: "When bumping service versions, changing gRPC .proto/API contracts,
 - **Breaking change (bắt buộc tăng MAJOR)**: xóa field, đổi kiểu, đổi field number hoặc đổi hành vi RPC/DTO không tương thích ngược; phải báo trước cho các bên phụ thuộc và cân nhắc giữ tương thích ngược tạm thời trước khi cắt bỏ.
 
 ## 2. Đồng bộ cấu hình phiên bản phụ thuộc (`README.md`)
-- **Backend gọi RPC/field mới của service khác**: tra tag mới nhất của service đích và cập nhật `RequiredServiceVersions` trong `backend/src/Services/<Service>/<Service>.API/appsettings.json` của đúng service đang sửa để job CI `check-version:*` kiểm soát sàn và trần MAJOR.
-- **Frontend dùng API/field mới của Backend**: cập nhật `REQUIRED_BACKEND_VERSIONS` trong `frontend/<app>/src/lib/required-backend-versions.ts` của đúng ứng dụng FE đang sửa (không dùng chung một tệp cho mọi app).
+- **Backend gọi RPC/field mới của service khác**: tra tag mới nhất của service đích và cập nhật `RequiredServiceVersions` trong `backend/src/Services/<Service>/<Service>.API/appsettings.json` của đúng service đang sửa để job CI `check-version:<caller>:<dependency>:<env>` kiểm tra sàn `>=` và trần cùng `MAJOR` trước khi build image.
+- **Frontend dùng API/field mới của Backend**: cập nhật `REQUIRED_BACKEND_VERSIONS` trong `frontend/<app>/src/lib/required-backend-versions.ts` của đúng ứng dụng FE đang sửa (`useBackendVersionWatch` tại `MainLayout` kiểm mỗi 5 phút + khi focus tab).
 - **Checklist Merge Request**: chỉ đánh dấu các service/app thực sự có thay đổi mã nguồn cần gắn tag mới (nếu sửa `frontend/shared/` thì đánh dấu tất cả app FE bị ảnh hưởng).
 
 ## 3. Cổng an toàn Git & Phát hành (`AI_RULES.md` §2, §4)

@@ -18,7 +18,9 @@
         "researcher",
         "reviewer",
         "advisor",
-        "orchestrator"
+        "orchestrator",
+        "implementer",
+        "maintainer"
       ]
     },
     "files_read": { "type": "integer", "minimum": 0 },

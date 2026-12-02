@@ -17,31 +17,14 @@
   - **Ưu tiên khai báo kiểu trả về là `IReadOnlyList<T>`** (hoặc `IReadOnlyCollection<T>`) ở các hàm helper query/fetch và trả thẳng `RepeatedField<T>` để đạt **zero-allocation** (zero-copy).
   - Khi danh sách rỗng, dùng collection expression `[]` (tránh `new List<T>()`).
 
-## Format code: ưu tiên gọn trên một dòng
-
-- **Biểu thức ngắn giữ nguyên một dòng**: điều kiện JSX, ternary, chuỗi `??` - đừng bẻ dòng khi đọc một dòng vẫn rõ.
-- **C#**: ưu tiên expression-bodied method (`=>`) khi thân hàm chỉ có một biểu thức; dọn hint `Use expression body for method` trong file đang sửa.
-- Khi `??` buộc phải xuống dòng, đặt vế sau **thẳng hàng** với vế trước, không thụt thêm một cấp.
-- **Comment chỉ giữ phần "tại sao" không suy ra được từ code**, tối đa ~2 dòng.
-  Không viết JSDoc nhiều đoạn, không thuật lại điều code đã nói (`// Notify parent nếu có callback`), không kể lịch sử bug trong comment.
-- **Không tự ý reformat dòng mình không sửa logic.**
-  Diff có thay đổi format lạ thì để yên hoặc hỏi; tuyệt đối không `git checkout --` lên file đang có thay đổi chưa commit.
-
-## Frontend: Giữ logic tập trung, cấm tách file quá nhỏ làm loãng source
-
-- **Cấm tách file quá nhỏ (anti micro-files / anti-fragmentation)**: Tuyệt đối không bóc tách các sub-component, local hook, helper nhỏ ra nhiều file riêng lẻ nếu chỉ dùng cho một màn hình hay một component duy nhất.
-- **Tập trung logic (Co-location)**: Logic của một màn hình/form nên nằm tập trung trong cùng file hoặc module cha để dễ theo dõi toàn bộ luồng; việc tách vụn ra hàng chục file con làm loãng source code, người bảo trì sau này rất khó tìm kiếm và trace logic.
-- **Điều kiện tách file**: Chỉ tách ra file riêng khi thực sự được tái sử dụng ở nhiều nơi khác nhau (reuse), hoặc khi file trở nên quá dài và component được tách có ranh giới rõ ràng, độc lập.
-
-## EF Core Migration: Cấm tuyệt đối viết tay, chỉ tạo qua add-migration
-
-- **Cấm tuyệt đối viết tay migration**: Tuyệt đối không được tự gõ hoặc tạo thủ công file `.cs` migration.
-- **Chỉ dùng qua add-migration**: Bắt buộc phải dùng `./dev.sh add-migration <Service> <MigrationName>` để EF Core tự sinh file migration và ModelSnapshot chuẩn xác.
-- **Cấm sửa file migration đã sinh**: Tuyệt đối không sửa tay file migration hay snapshot để "lách" lỗi; nếu sai sót bắt buộc phải sửa từ Entity hoặc Fluent API Configuration rồi sinh lại.
+## Quy ước định dạng, Co-location & EF Migration (đã thuộc rule chính)
+- Format code & comment ngắn "tại sao": xem `.agent/rules/code-style-concise.md`.
+- Frontend co-location / tránh chia micro-files: xem `.agent/rules/solution-complexity.md`.
+- EF Core Migration (chỉ dùng `./dev.sh add-migration`, cấm viết/sửa tay): xem `.agent/rules/backend.md` §4.6.
 
 ## Kim chỉ nam tự quyết khi quy tắc im lặng (Vùng Xanh & Vùng Vàng)
 
-- **Tài liệu hoặc comment cũ lệch mã nguồn thực chạy**: Luôn tin luồng code đang chạy thật và các caller hiện hữu; không dừng luồng chỉ vì XML doc/comment cũ chưa cập nhật (chỉ sửa comment trên đúng hàm đang chạm nếu đã xác minh rõ).
+- **Tài liệu hoặc comment cũ lệch mã nguồn thực chạy**: Đọc mã nguồn thật để nắm hợp đồng đang chạy và caller hiện hữu (`Runtime Fact`), không dừng luồng chỉ vì XML doc/comment cũ chưa cập nhật; nhưng **không lấy mã cũ chưa kiểm định làm mẫu kiến trúc** (`AI_RULES.md` §3).
 - **Dữ liệu lịch sử trống hoặc trường nullable trên UI/Báo cáo**: Giữ nguyên kiểu `null`/`undefined` trung thực ở DTO, state và payload API (tuyệt đối không gán chuỗi giả `"N/A"` hay `""` xuống dữ liệu lưu); chỉ hiển thị ký hiệu `"-"` ở tầng cell/view cuối cùng theo chuẩn `@shared/lib` và `ReportLayout`.
 - **Mở rộng hợp đồng API/DTO nội bộ**: Luôn ưu tiên phương án tương thích ngược 100% (thêm trường `optional`/nullable, giữ nguyên hành vi cho caller cũ chưa truyền trường mới); chỉ đẩy vào `Hộp thư Quyết định` khi bắt buộc phải phá tương thích ngược hoặc đổi ý nghĩa nghiệp vụ của trường cũ.
 - **Phân xử giữa hai phương án kỹ thuật cùng đúng**: Chọn phương án (1) tải theo lô (batch query / batch gRPC) thay vì gọi lẻ trong vòng lặp, (2) ít khái niệm, ít tệp và ít tầng trung gian hơn, (3) đặt logic ngay tại nơi sở hữu dữ liệu thay vì tạo helper/wrapper dùng một lần.

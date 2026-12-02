@@ -200,6 +200,17 @@ fi
 if [[ ! -L ".agents/agents" ]]; then
   render_agents_dir ".agent/harness/agy/agents" ".agents/agents"
 fi
+AGY_MCP_CONFIG_FILE="${AGY_MCP_CONFIG:-$HOME/.gemini/config/mcp_config.json}"
+if [[ -f "$AGY_MCP_CONFIG_FILE" ]] && command -v jq >/dev/null 2>&1; then
+  if ! jq -e '.mcpServers["ui-ux"] and (.mcpServers["ui-ux"].disabled != true)' "$AGY_MCP_CONFIG_FILE" >/dev/null 2>&1; then
+    if (( CHECK_ONLY )); then
+      echo "  MISSING ui-ux trong $AGY_MCP_CONFIG_FILE (chạy bash .agent/harness/ui-ux/install-ui-ux-mcp.sh)"
+      fail=1
+    elif [[ -x ".agent/harness/ui-ux/install-ui-ux-mcp.sh" || -f ".agent/harness/ui-ux/install-ui-ux-mcp.sh" ]]; then
+      bash ".agent/harness/ui-ux/install-ui-ux-mcp.sh"
+    fi
+  fi
+fi
 
 echo "== omp =="
 if [[ -e ".agent/harness/omp/RULES.md" && ! -L ".agent/harness/omp/RULES.md" ]] && (( ! CHECK_ONLY )); then

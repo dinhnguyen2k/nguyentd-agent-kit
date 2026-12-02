@@ -11,6 +11,15 @@ Each case contains:
 
 `cogain-fast validate-system` validates the case schema and confirms every `cogain-*` skill has coverage. Model execution remains harness-specific; compare behavior with and without the skill when changing a high-impact procedure.
 
+## Session Operations Benchmark (3 Tầng)
+
+- **Tầng 1 (Guard Matrix, Live Worktree/Role, Telemetry Round-Trip & Latency)**:
+  `cogain-fast bench-static [--out .agent/reports/benchmarks/bench-static.json]`
+- **Tầng 2 (Telemetry Hồi Cứu từ Transcript AGY/OMP & 8 KPI Vận Hành)**:
+  `cogain-fast session-bench --date YYYY-MM-DD --emit-metrics [--compare baseline.json]`
+- **Tầng 3 (Canary A/B Scenarios)**:
+  Bộ 6 kịch bản tái hiện lỗi vận hành nằm tại `.agent/evals/session-bench/scenarios.json` (chạy trong worktree tạm `/tmp`, `k = 3`).
+
 ## Cadence
 
 - Local skill changes: run static validation.
