@@ -9,6 +9,7 @@ Chi tiết đầy đủ cho router [.agent/rules/backend.md](../backend.md). `AI
 3. **Excel Import/Export**: Xem [.agent/rules/backend-excel-import.md](../backend-excel-import.md).
 4. **Snapshot liên service (§1.6)**: Chức năng mới tham chiếu dữ liệu liên service bắt buộc dùng `[SnapshotReference]` + `AggregateShape` + `AggregateSnapshotService` (`docs/adr/0003-aggregate-write-pipeline.md`). Cấm fetch hoặc gán code/name thủ công trong luồng ghi.
 5. **AutoMapper Expression**: Trong `*MappingProfile*.cs`, `opt.MapFrom(...)` nhận `Expression<Func<...>>` - cấm dùng `is ... or/and` (`CS8122`, bị chặn bởi `R10`).
+6. **Đồng bộ bảng con (`AggregateShape`)**: Cấm dùng `ReconcileCollections`/`ReconcileCollectionsAsync` (`[Obsolete]`, `R10`); aggregate root phải implement `IAggregateRoot<TEntity>`, khai báo `AggregateShape<TEntity> Shape` và override `BuildIncomingGraph` trong Service.
 
 ## §2. API Contract & gRPC
 
@@ -32,6 +33,7 @@ Chi tiết đầy đủ cho router [.agent/rules/backend.md](../backend.md). `AI
 3. **CẤM snapshot code/name cùng DB**: Entity cùng database chỉ lưu khóa ngoại ID và resolve qua navigation/projection/lookup khi đọc; không tự ý xóa cột cũ khi chưa có yêu cầu.
 4. **EF Core Migration & CI (§4.6)**: Cấm tự viết/sửa tay migration hoặc snapshot; chỉ dùng `./dev.sh add-migration|remove-migration`. **Cấm chạy hoặc nhắc user chạy `update-db` lên DB dev dùng chung** — GitLab CI áp tự động qua `migrate:<service>-api:dev` (`.gitlab/ci/migrate.yml`). Đổi schema xong: Main đóng băng ghi backend, chạy `add-migration` (1 lần/service, kiểm drift), commit riêng phạm vi + migration trên nhánh feature, MR vào `develop` qua `cogain-fast gitlab-mr`, merge và theo dõi pipeline `migrate:<service>-api:dev` xanh. Dừng báo ngay nếu drift ngoài phạm vi, conflict hoặc fail.
 5. **Default cột non-null mới**: Enum/bool/số có default nghiệp vụ khác `default(T)` phải khai báo `HasDefaultValue(...)` trước `add-migration`.
+6. **Cấm cứng an toàn dữ liệu (`R10`)**: Cấm nội suy chuỗi trong `FromSqlRaw($"...")`/`ExecuteSqlRaw($"...")` (dùng `FromSqlInterpolated` hoặc tham số hóa), cấm `.MaxBatchSize(...)`, cấm `using` chéo tầng `Data`/`Repositories` của service khác, và cấm để `catch {}` rỗng hoặc `new NotImplementedException()`.
 
 ## §5. ACID & Compensation Xuyên Service
 
@@ -44,7 +46,7 @@ Chi tiết đầy đủ cho router [.agent/rules/backend.md](../backend.md). `AI
 
 ## §6. Validation, Logging & Testing
 
-- Log Serilog có cấu trúc qua `ILogger`; cấm nuốt lỗi. Backend chốt validation nghiệp vụ. Worker backend không sửa `backend/tests/*` (`R2`) hay chạy `dotnet test`/`build` (`R1`/`R8`).
+- Log Serilog có cấu trúc qua `ILogger`; cấm nuốt lỗi. Backend chốt validation nghiệp vụ. Worker backend không sửa `backend/tests/*` (`R2`) hay chạy `dotnet test` (`R1`); chạy `dotnet build <csproj> --no-restore` trước khi bàn giao.
 
 ## §7. Enum, Nhãn Động & Description Metadata
 

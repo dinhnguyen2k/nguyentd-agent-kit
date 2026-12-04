@@ -24,7 +24,7 @@ compaction:
   # Nâng ngưỡng lên 220k để giữ đủ ngữ cảnh cho phân tích sâu mà vẫn gọn khi phiên kéo dài qua đêm.
   thresholdTokens: 220000
 advisor:
-  # Main (Opus) là nơi chốt; advisor main chiếm ~12.7% cost. Luật cứng máy kiểm được nằm ở boundary-guard (R1-R6); vẫn bật tay được bằng `/advisor on`.
+  # Main (Opus) là nơi chốt; advisor main chiếm ~12.7% cost. Luật cứng máy kiểm được nằm ở boundary-guard (R1-R7, R9-R10); vẫn bật tay được bằng `/advisor on`.
   enabled: false
 task:
   # Đợi pre-dispatch gate kiểm brief đầy đủ trước khi worker có thể chạy.
@@ -67,8 +67,8 @@ task:
     task: 80
     sonic: 60
     scout: 60
-  # Mặc định OMP tắt LSP cho subagent; không bật thì worker không có `xd://lsp` và `lsp.diagnosticsOnEdit` ở trên vô tác dụng.
-  enableLsp: true
+  # Tắt LSP riêng của OMP để hợp nhất về Warm LSP (`cogain-lsp`: `tsgo` + `csharp-ls`) dùng chung cho mọi harness, tránh bật trùng tiến trình nền cho từng subagent.
+  enableLsp: false
 edit:
   # POC: GPT quen `apply_patch`; với hashline, gpt-6-luna lỗi 22% lượt edit. Khớp substring của model id.
   modelVariants:
@@ -81,35 +81,23 @@ retry:
   fallbackRevertPolicy: cooldown-expiry
   usageAwareFallback: true
   fallbackChains:
-    # Khi dàn tài khoản Codex chạm usage_limit_reached, tự chuyển sang pool Antigravity / Anthropic thay vì treo 50 phút hoặc chết ở turn 1.
+    # Khi dàn tài khoản Codex chạm usage_limit_reached, tự chuyển sang Anthropic thay vì treo 50 phút hoặc chết ở turn 1.
     task:
-      - google-antigravity/claude-sonnet-4-6:high
       - anthropic/claude-sonnet-5-5:medium
-      - google-antigravity/claude-opus-4-6:high
     advisor:
-      - google-antigravity/claude-sonnet-4-6:high
       - anthropic/claude-sonnet-5-5:medium
     gate:
-      - google-antigravity/claude-sonnet-4-6:high
       - anthropic/claude-sonnet-5-5:medium
     openai-codex/gpt-6-luna:
-      - google-antigravity/claude-sonnet-4-6:high
       - anthropic/claude-sonnet-5-5:medium
-      - google-antigravity/claude-opus-4-6:high
     openai-codex/gpt-6.2-sol:
-      - google-antigravity/claude-opus-4-6:high
       - anthropic/claude-sonnet-5-5:high
-    # Khi Main / Plan (Opus 5.5) hết hạn mức, rơi sang Opus 4.6 ở pool khác trước rồi mới sang Codex / Sonnet.
+    # Khi Main / Plan (Opus 5.5) hết hạn mức, rơi sang Sonnet 5.5.
     plan:
-      - google-antigravity/claude-opus-4-6:high
       - anthropic/claude-sonnet-5-5:high
     slow:
-      - google-antigravity/claude-opus-4-6:high
       - anthropic/claude-sonnet-5-5:high
     default:
-      - google-antigravity/claude-opus-4-6:high
       - anthropic/claude-sonnet-5-5:high
     anthropic/claude-opus-5-5:
-      - google-antigravity/claude-opus-4-6:high
       - anthropic/claude-sonnet-5-5:high
-      - google-antigravity/gemini-3.8-flash:high

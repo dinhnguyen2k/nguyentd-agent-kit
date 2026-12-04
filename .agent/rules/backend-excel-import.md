@@ -68,12 +68,12 @@ Mọi luồng xuất Excel viết mới hoặc sửa đổi phải dùng bộ h�
    - Tra cứu `Code` trên DB phải lọc `DeletedDate == null`, chuẩn hóa hoa/thường khớp PostgreSQL (`ToUpper()` / `ILike`), kiểm tra trùng mã trong file trước bằng `ExcelImportHelpers.CheckDuplicateCode`, và không để `ValidateImportDtosAsync` ném exception dữ liệu làm mất danh sách lỗi đã gom.
    - Mọi cột đã thu thập và kiểm tra hợp lệ phải được gán thực sự vào entity (tránh cột chết).
    - Với batch create có `WorkItem`, gộp tra cứu phụ trợ (ví dụ kho mặc định `ApplyDefaultFromWarehouseBatchAsync`) một lần trước transaction.
-3. Kiểm chứng: Không tự động chạy build khi người dùng chưa yêu cầu (`AI_RULES.md` §2); không kết luận import/export đúng nếu chỉ dựa vào kết quả biên dịch mà chưa kiểm tra tính đối xứng cột và xử lý dòng lỗi.
+3. Kiểm chứng: Sau khi sửa mã nguồn, kiểm tra biên dịch hẹp qua `cogain-lsp check` và `backend/fast-build.sh <Svc>.API.csproj` (`AI_RULES.md` §2); không kết luận import/export đúng nếu chỉ dựa vào kết quả biên dịch mà chưa kiểm tra tính đối xứng cột và xử lý dòng lỗi, và không tự chạy `dotnet test` khi user chưa yêu cầu.
 
 ## 5. Đo Hiệu Năng Import (khi tối ưu hoặc đổi kiến trúc ghi)
 
 1. Quy kết chậm phải dựa trên số đo từng pha (parse, snapshot, ghi, WorkItem, hậu commit) và số round-trip DB, không dựa trên một lần đo tổng. `Stopwatch`/log pha chỉ là instrumentation tạm trong lúc đo và phải gỡ khỏi mã trước khi bàn giao.
 2. Giao thức tối thiểu: cùng fixture byte-giống, cùng DB, cùng cấu hình build giữa các mốc; 1 lượt khởi động + ≥7 lượt mỗi kịch bản (tạo mới, cập nhật); báo median/min/max, không báo p95 khi n < 20; đo RTT DB trước và sau; đo lại mốc so sánh sau cùng để kiểm trôi (>15% thì cảnh báo).
 3. Ngưỡng chấp nhận đặt trước khi đo; tối ưu chỉ được giữ khi vượt ngưỡng đã đặt hoặc đơn giản hơn với hiệu năng tương đương.
-4. Benchmark và E2E chạy trên dữ liệu có tiền tố riêng và dọn qua API của ứng dụng, không xóa bằng SQL.
+4. Benchmark và E2E ghi `id` bản ghi tạo ra vào sổ ghi cục bộ theo `.agent/rules/dev-data-seed.md` (không dùng tiền tố lộ trên dữ liệu) và dọn theo sổ qua API của ứng dụng, không xóa bằng SQL.
 5. Mọi tối ưu hoặc thay đổi luồng ghi phải kiểm đầy đủ trên PostgreSQL thật: tạo mới, cập nhật giữ ID, thêm và xóa mềm dòng con, bảo toàn snapshot lịch sử, audit, rollback, WorkItem và khóa lệnh đã chốt. Báo riêng kịch bản bị chặn bởi dữ liệu môi trường; không tính là đạt.

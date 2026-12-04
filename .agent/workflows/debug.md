@@ -10,7 +10,7 @@ $ARGUMENTS
 ## Permission & Artifact Boundary
 
 - Phân tích lỗi là read-only: trả lời kèm log/source `file:line`, không sửa code, thêm instrumentation hay ghi file nếu chưa được user cấp quyền rõ.
-- **Khớp `AI_RULES.md` §2 (dòng 21)**: Mặc định điều tra bằng bằng chứng hiện có (stack trace, log, mô tả lỗi user cung cấp) và trace code path tĩnh. **CẤM tự khởi động app, chạy build hoặc chạy test để reproduce bug hay kiểm chứng sau sửa** trừ khi người dùng yêu cầu đích danh lệnh và phạm vi đó.
+- **Khớp `AI_RULES.md` §2 (dòng 21)**: Mặc định điều tra bằng bằng chứng hiện có (stack trace, log, mô tả lỗi user cung cấp) và trace code path tĩnh. **CẤM tự khởi động app hoặc chạy test để reproduce bug** trừ khi người dùng yêu cầu đích danh lệnh và phạm vi đó; riêng sau khi đã sửa code, được phép chạy build/typecheck hẹp để kiểm chứng biên dịch.
 - Khi được yêu cầu sửa, single-slice chỉ cần compact contract/checkpoint nếu handoff/resume cần nó.
   Multi-slice dùng `.agent/planning/{task-slug}/00-OVERVIEW.md` và `TASK-*.md`; scope/acceptance chỉ editable trong TASK, coordinator sở hữu lifecycle/index/blocker/link evidence trong overview.
 - Governed manifest được sinh từ `task-contract` metadata qua `cogain-fast task-contract`, không nhập tay bản sao.
@@ -36,7 +36,7 @@ $ARGUMENTS
 **Mission**: Gather more evidence if the root cause is unclear.
 
 - **Action**: Suggest strategic debug logging or inspection points.
-- **Action**: Chỉ thêm instrumentation khi có quyền sửa và **chỉ reproduce (chạy app/build/test) khi user yêu cầu đích danh** (`AI_RULES.md` §2).
+- **Action**: Chỉ thêm instrumentation khi có quyền sửa và **chỉ khởi động app / chạy test để reproduce khi user yêu cầu đích danh** (`AI_RULES.md` §2).
   Nếu chưa có evidence cần thiết, nêu giả thuyết và phần chưa xác thực; không tự mở rộng quyền.
 
 ## 🟠 PHASE 2.5: Fix Proposal & Risk Critique
@@ -61,7 +61,7 @@ $ARGUMENTS
 **Execution role**: `verifier` / `test-author` (chỉ khi user yêu cầu đích danh)
 **Mission**: Hand off static evidence or run user-requested verification only.
 
-- **Action**: Kiểm tra chẩn đoán tĩnh (LSP syntax/type/compile) trên file vừa sửa nếu môi trường hỗ trợ. **KHÔNG** tự khởi động app, chạy build hoặc chạy test sau khi sửa; chỉ `verifier`/`test-author` chạy test khi user yêu cầu đích danh (`R1`, `AI_RULES.md` §2). Nếu không có yêu cầu, ghi `Validation: not run - not requested`.
+- **Action**: Kiểm tra chẩn đoán tĩnh (`cogain-lsp check`) và build/typecheck hẹp (`fast-build.sh` / `fast-check.sh <app> --quick`) trên file/module vừa sửa sau khi sửa xong. **KHÔNG** tự khởi động app hoặc chạy test suite; chỉ `verifier`/`test-author` chạy test khi user yêu cầu đích danh (`R1`, `AI_RULES.md` §2). Nếu chưa chạy kiểm tra nào, ghi `Validation: not run - not requested`.
 - **Reporting**: Trả debug evidence trong câu trả lời.
   Khi lỗi mang tính hệ thống hoặc lọt qua test (`>= 2` lần hoặc escaped), ghi nhận phản hồi bằng `cogain-fast feedback add --source manual-test|review ...` rồi tra trùng và ghi 1 entry vào `.planning/errors/ERRORS.md` qua `cogain-fast append-error append --feedback <FB-ID> ...` (giữ entry cũ, che secrets/PII, luôn nâng cấp theo thang `L1 -> L2 -> L3 -> L4` thay vì nhồi prompt).
   Link evidence cần thiết từ overview hiện có, không tạo report lặp; gate/CI evidence giữ immutable, không sửa kết quả cũ.

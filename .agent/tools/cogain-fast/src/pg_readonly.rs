@@ -1,6 +1,6 @@
 use crate::common::{
-    resolve_target_root, EXIT_DEGRADED, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK, EXIT_POLICY_DENY,
-    SCHEMA_VERSION,
+    redact_secrets, resolve_target_root, EXIT_DEGRADED, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK,
+    EXIT_POLICY_DENY, SCHEMA_VERSION,
 };
 use regex::Regex;
 use serde_json::{json, Value};
@@ -91,6 +91,51 @@ fn prod_host_re() -> &'static Regex {
 fn line_backslash_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?m)^\s*\\").unwrap())
+}
+
+fn nondev_write_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|_|-)(?:pre_?uat|mt_?uat|uat|staging|prod|production)(?:$|_|-)|\bpg-uat\b|rds\.amazonaws|azure\.com").unwrap()
+    })
+}
+
+fn dev_exec_meta_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\\(?:!|copy\b|gexec\b|ir?\b|o\b|s\b|w\b|setenv\b|cd\b)").unwrap()
+    })
+}
+
+fn dev_exec_forbidden_ddl_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:DROP\s+(?:DATABASE|SCHEMA|TABLE|ROLE|USER|EXTENSION|TRIGGER|FUNCTION|VIEW)|TRUNCATE|(?:ALTER|CREATE)\s+(?:ROLE|USER|SYSTEM|DATABASE|EXTENSION)|GRANT|REVOKE)\b").unwrap()
+    })
+}
+
+fn dev_exec_copy_program_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\bCOPY\b[^\n;]*\bPROGRAM\b").unwrap())
+}
+
+fn dev_exec_unqualified_delete_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?i)\bDELETE\s+FROM\s+[\w."]+(?:\s*\.\s*[\w."]+)?\s*(?:;|$)"#).unwrap()
+    })
+}
+
+fn dev_exec_forbidden_fn_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:pg_read_file|pg_read_binary_file|pg_ls_dir|pg_ls_logdir|pg_ls_waldir|pg_ls_tmpdir|pg_ls_archive_statusdir|pg_stat_file|lo_import|lo_export|dblink(?:_[a-z0-9_]+)?|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|set_config)\b").unwrap()
+    })
+}
+
+fn dev_exec_leading_tx_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^(?:BEGIN|START\s+TRANSACTION)\b").unwrap())
 }
 
 struct Options {
@@ -544,13 +589,25 @@ fn find_dev_connection_config(target_root: &Path, service_name: &str) -> Result<
         ));
     };
     let dev_json = api_dir.join("appsettings.Development.json");
-    if !dev_json.exists() {
-        return Err((format!("Không tìm thấy {}", dev_json.display()), EXIT_DEGRADED));
-    }
-    let text = fs::read_to_string(&dev_json)
-        .map_err(|e| (format!("Không đọc được {}: {e}", dev_json.display()), EXIT_DEGRADED))?;
+    let base_json = api_dir.join("appsettings.json");
+    let config_path = if dev_json.exists() {
+        dev_json
+    } else if base_json.exists() {
+        base_json
+    } else {
+        return Err((
+            format!(
+                "Không tìm thấy {} hoặc {}",
+                dev_json.display(),
+                base_json.display()
+            ),
+            EXIT_DEGRADED,
+        ));
+    };
+    let text = fs::read_to_string(&config_path)
+        .map_err(|e| (format!("Không đọc được {}: {e}", config_path.display()), EXIT_DEGRADED))?;
     let raw: Value = serde_json::from_str(&text)
-        .map_err(|e| (format!("Không đọc được {}: {e}", dev_json.display()), EXIT_DEGRADED))?;
+        .map_err(|e| (format!("Không đọc được {}: {e}", config_path.display()), EXIT_DEGRADED))?;
     let cs = raw.get("ConnectionStrings").and_then(|v| v.as_object());
     let conn_value = cs.and_then(|map| {
         map.get("DefaultConnection")
@@ -567,7 +624,7 @@ fn find_dev_connection_config(target_root: &Path, service_name: &str) -> Result<
     });
     let Some(conn_str) = conn_value else {
         return Err((
-            format!("Không thấy ConnectionStrings trong {}", dev_json.display()),
+            format!("Không thấy ConnectionStrings trong {}", config_path.display()),
             EXIT_DEGRADED,
         ));
     };
@@ -581,7 +638,7 @@ fn find_dev_connection_config(target_root: &Path, service_name: &str) -> Result<
             EXIT_POLICY_DENY,
         ));
     }
-    Ok((parsed, dev_json.display().to_string()))
+    Ok((parsed, config_path.display().to_string()))
 }
 
 fn redact_json_value(val: Value) -> Value {
@@ -934,6 +991,684 @@ pub fn run(args: &[String]) -> i32 {
             "verification": {
                 "status": "read_only_transaction",
                 "note": "Đã thực thi qua psql -1 + SET TRANSACTION READ ONLY với timeout 5s và redact cột nhạy cảm."
+            }
+        }),
+        EXIT_OK,
+    )
+}
+
+const MAX_DEV_EXEC_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const DEFAULT_DEV_EXEC_TIMEOUT_MS: u64 = 120_000;
+const MIN_DEV_EXEC_TIMEOUT_MS: u64 = 1_000;
+const MAX_DEV_EXEC_TIMEOUT_MS: u64 = 600_000;
+
+struct DevExecOptions {
+    service: Option<String>,
+    env_pg: bool,
+    file: String,
+    timeout_ms: u64,
+    root: Option<String>,
+    json: bool,
+}
+
+fn print_dev_exec_help() {
+    println!(
+        "Cogain PostgreSQL Dev SQL Executor CLI (chỉ cho DB *_dev, chống R5/R11)
+
+Cách dùng:
+  cogain-fast pg-dev-exec (--service <Name> | --env-pg) --file <script.sql> [options]
+
+Options:
+  --service <Name>        Service BE (vd: ServiceDesk, MasterData, HR, ERP, CRM, WorkFlow)
+  --env-pg                Dùng PGHOST/PGPORT/PGDATABASE/PGUSER/PGSERVICE/.pgpass (phải có PGDATABASE *_dev)
+  --file <path.sql>       Tệp SQL thực thi (bắt buộc, <= 64 MB)
+  --timeout-ms <ms>       statement_timeout tính bằng ms (1000..600000, mặc định: {DEFAULT_DEV_EXEC_TIMEOUT_MS})
+  --root <dir>            Thư mục gốc checkout đích (mặc định: git toplevel hoặc cwd)
+  --json                  Xuất đúng 1 JSON document ra stdout
+  -h, --help              Hiển thị trợ giúp và thoát 0"
+    );
+}
+
+fn validate_dev_write_target(conn: &PgConn) -> Result<(), (String, i32)> {
+    let db = conn.database.trim();
+    if db.is_empty() {
+        return Err((
+            "Policy Denied (R11): thiếu tên database mục tiêu; chỉ được ghi vào DB *_dev.".to_string(),
+            EXIT_POLICY_DENY,
+        ));
+    }
+    if !db.to_ascii_lowercase().ends_with("_dev") {
+        return Err((
+            format!(
+                "Policy Denied (R11): chỉ được ghi vào DB có tên kết thúc bằng '_dev' (từ chối '{db}')."
+            ),
+            EXIT_POLICY_DENY,
+        ));
+    }
+    if nondev_write_re().is_match(db) || nondev_write_re().is_match(&conn.host) {
+        return Err((
+            format!(
+                "Policy Denied (R11): từ chối host/database ngoài dev (db='{db}', host='{}').",
+                conn.host
+            ),
+            EXIT_POLICY_DENY,
+        ));
+    }
+    Ok(())
+}
+
+// Giữ nguyên nội dung bên trong dollar-quote ($$...$$) để bộ lọc từ khóa kiểm tra được cả khối DO $$ ... $$.
+fn strip_comments_and_single_quotes_keep_dollar(sql: &str) -> Result<String, String> {
+    if sql.contains('\0') {
+        return Err("Policy Denied: cấm ký tự NUL (\\0) trong SQL.".to_string());
+    }
+    let bytes = sql.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'\r' && bytes.get(idx + 1) != Some(&b'\n') {
+            return Err("Policy Denied: cấm ký tự \\r đứng lẻ trong SQL.".to_string());
+        }
+        if matches!(b, 0x01..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f | 0x7f) {
+            return Err("Policy Denied: cấm ký tự điều khiển trong SQL.".to_string());
+        }
+    }
+    if e_string_re().is_match(sql) {
+        return Err("Policy Denied: cấm chuỗi escape E'...' trong pg-dev-exec.".to_string());
+    }
+    if u_escape_re().is_match(sql) {
+        return Err("Policy Denied: cấm chuỗi/định danh Unicode U&'...' / U&\"...\" trong pg-dev-exec.".to_string());
+    }
+
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
+                if chars[i] == '\r' && chars.get(i + 1) != Some(&'\n') {
+                    return Err("Policy Denied: cấm \\r trong comment SQL.".to_string());
+                }
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if ch == '/' && chars.get(i + 1) == Some(&'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '\r' && chars.get(i + 1) != Some(&'\n') {
+                    return Err("Policy Denied: cấm \\r trong comment SQL.".to_string());
+                }
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                return Err("Policy Denied: block comment /* ... */ chưa đóng.".to_string());
+            }
+            out.push(' ');
+            continue;
+        }
+        if ch == '\'' {
+            i += 1;
+            let mut closed = false;
+            while i < chars.len() {
+                if chars[i] == '\'' && chars.get(i + 1) == Some(&'\'') {
+                    i += 2;
+                } else if chars[i] == '\'' {
+                    i += 1;
+                    closed = true;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed {
+                return Err("Policy Denied: chuỗi '...' chưa đóng.".to_string());
+            }
+            out.push_str(" '' ");
+            continue;
+        }
+        if ch == '"' {
+            i += 1;
+            let mut closed = false;
+            while i < chars.len() {
+                if chars[i] == '"' && chars.get(i + 1) == Some(&'"') {
+                    i += 2;
+                } else if chars[i] == '"' {
+                    i += 1;
+                    closed = true;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed {
+                return Err("Policy Denied: định danh \"...\" chưa đóng.".to_string());
+            }
+            out.push_str(" \"\" ");
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    Ok(out)
+}
+
+fn validate_dev_exec_sql(sql: &str) -> Result<bool, (String, i32)> {
+    if sql.trim().is_empty() {
+        return Err(("Tệp SQL rỗng.".to_string(), EXIT_INVALID_ARGS));
+    }
+    if line_backslash_re().is_match(sql) {
+        return Err((
+            "Policy Denied: cấm meta-command '\\...' của psql trong pg-dev-exec.".to_string(),
+            EXIT_POLICY_DENY,
+        ));
+    }
+    let stripped =
+        strip_comments_and_single_quotes_keep_dollar(sql).map_err(|e| (e, EXIT_POLICY_DENY))?;
+    if dev_exec_meta_re().is_match(&stripped) {
+        return Err((
+            "Policy Denied: cấm lệnh psql (\\!, \\copy, \\i, \\gexec, ...) trong pg-dev-exec."
+                .to_string(),
+            EXIT_POLICY_DENY,
+        ));
+    }
+    if dev_exec_forbidden_ddl_re().is_match(&stripped) || dev_exec_forbidden_ddl_re().is_match(sql) {
+        return Err((
+            "Policy Denied (R6): cấm DROP/TRUNCATE/GRANT/REVOKE hoặc ALTER/CREATE đối tượng hệ thống trong pg-dev-exec.".to_string(),
+            EXIT_POLICY_DENY,
+        ));
+    }
+    if dev_exec_copy_program_re().is_match(&stripped) || dev_exec_copy_program_re().is_match(sql) {
+        return Err((
+            "Policy Denied (R6): cấm COPY ... PROGRAM trong pg-dev-exec.".to_string(),
+            EXIT_POLICY_DENY,
+        ));
+    }
+    if dev_exec_unqualified_delete_re().is_match(&stripped)
+        || dev_exec_unqualified_delete_re().is_match(sql)
+    {
+        return Err((
+            "Policy Denied (R6): cấm DELETE FROM không có WHERE trong pg-dev-exec.".to_string(),
+            EXIT_POLICY_DENY,
+        ));
+    }
+    if dev_exec_forbidden_fn_re().is_match(&stripped) || dev_exec_forbidden_fn_re().is_match(sql) {
+        return Err((
+            "Policy Denied: hàm hệ thống nhạy cảm không được phép trong pg-dev-exec.".to_string(),
+            EXIT_POLICY_DENY,
+        ));
+    }
+    let lead = stripped.trim_start();
+    Ok(dev_exec_leading_tx_re().is_match(lead))
+}
+
+fn parse_dev_exec_args(args: &[String]) -> Result<Option<DevExecOptions>, (String, i32)> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return Ok(None);
+    }
+    for raw in args {
+        if argv_secret_flag_re().is_match(raw)
+            || argv_pg_url_re().is_match(raw)
+            || argv_pgpassword_re().is_match(raw)
+        {
+            return Err((
+                "Permission Denied (R5): cấm truyền credential/connection string qua argv. Hãy dùng --service hoặc ~/.pgpass.".to_string(),
+                EXIT_POLICY_DENY,
+            ));
+        }
+    }
+
+    let mut opts = DevExecOptions {
+        service: env::var("COGAIN_PG_SERVICE").ok().filter(|s| !s.is_empty()),
+        env_pg: false,
+        file: String::new(),
+        timeout_ms: DEFAULT_DEV_EXEC_TIMEOUT_MS,
+        root: None,
+        json: false,
+    };
+
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        match arg.as_str() {
+            "--json" => opts.json = true,
+            "--env-pg" => opts.env_pg = true,
+            "--service" if i + 1 < args.len() => {
+                i += 1;
+                opts.service = Some(args[i].clone());
+            }
+            "--file" if i + 1 < args.len() => {
+                i += 1;
+                opts.file = args[i].clone();
+            }
+            "--timeout-ms" if i + 1 < args.len() => {
+                i += 1;
+                let n: u64 = args[i].parse().unwrap_or(0);
+                if !(MIN_DEV_EXEC_TIMEOUT_MS..=MAX_DEV_EXEC_TIMEOUT_MS).contains(&n) {
+                    return Err((
+                        format!("--timeout-ms phải nằm trong khoảng {MIN_DEV_EXEC_TIMEOUT_MS}..{MAX_DEV_EXEC_TIMEOUT_MS}."),
+                        EXIT_INVALID_ARGS,
+                    ));
+                }
+                opts.timeout_ms = n;
+            }
+            "--root" if i + 1 < args.len() => {
+                i += 1;
+                opts.root = Some(args[i].clone());
+            }
+            _ => {
+                return Err((
+                    format!("Tham số không hợp lệ hoặc thiếu giá trị: {arg}"),
+                    EXIT_INVALID_ARGS,
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    if opts.file.trim().is_empty() {
+        return Err(("Cần truyền --file <path.sql>.".to_string(), EXIT_INVALID_ARGS));
+    }
+    if !opts.env_pg && opts.service.is_none() {
+        return Err((
+            "Cần truyền --service <Service> hoặc --env-pg.".to_string(),
+            EXIT_INVALID_ARGS,
+        ));
+    }
+    Ok(Some(opts))
+}
+
+fn apply_conn_env(cmd: &mut Command, conn: Option<&PgConn>) {
+    if let Some(c) = conn {
+        if !c.host.is_empty() {
+            cmd.env("PGHOST", &c.host);
+        }
+        if !c.port.is_empty() {
+            cmd.env("PGPORT", &c.port);
+        }
+        if !c.database.is_empty() {
+            cmd.env("PGDATABASE", &c.database);
+        }
+        if !c.user.is_empty() {
+            cmd.env("PGUSER", &c.user);
+        }
+        if !c.password.is_empty() {
+            cmd.env("PGPASSWORD", &c.password);
+        }
+    }
+}
+
+fn build_pg_options(timeout_ms: u64) -> String {
+    let base_opts = format!(
+        "-c standard_conforming_strings=on -c statement_timeout={timeout_ms}"
+    );
+    match env::var("PGOPTIONS") {
+        Ok(existing) if !existing.trim().is_empty() => format!("{existing} {base_opts}"),
+        _ => base_opts,
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let mut s: String = text.chars().take(max_chars).collect();
+        s.push_str("\n...[đã cắt bớt]");
+        s
+    }
+}
+
+fn preflight_runtime_dev_db(conn: Option<&PgConn>) -> Result<String, (String, i32)> {
+    let mut cmd = Command::new("psql");
+    cmd.args([
+        "-X",
+        "--no-psqlrc",
+        "-t",
+        "-A",
+        "-c",
+        "SELECT current_database()",
+    ])
+    .env("PGOPTIONS", build_pg_options(DEFAULT_TIMEOUT_MS))
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    apply_conn_env(&mut cmd, conn);
+
+    let output = cmd.output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ("Không tìm thấy lệnh 'psql' trong PATH.".to_string(), EXIT_DEGRADED)
+        } else {
+            (format!("Lỗi gọi psql preflight: {e}"), EXIT_FAIL)
+        }
+    })?;
+    if !output.status.success() {
+        let stderr = redact_secrets(String::from_utf8_lossy(&output.stderr).trim());
+        let msg = if stderr.is_empty() {
+            "psql preflight thất bại".to_string()
+        } else {
+            truncate_chars(&stderr, 800)
+        };
+        return Err((msg, EXIT_FAIL));
+    }
+    let db_name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if db_name.is_empty()
+        || !db_name.to_ascii_lowercase().ends_with("_dev")
+        || nondev_write_re().is_match(&db_name)
+    {
+        return Err((
+            format!(
+                "Policy Denied (R11): server báo current_database()='{db_name}', chỉ cho phép DB kết thúc bằng '_dev'."
+            ),
+            EXIT_POLICY_DENY,
+        ));
+    }
+    Ok(db_name)
+}
+
+pub fn run_dev_exec(args: &[String]) -> i32 {
+    let wants_json = args.iter().any(|a| a == "--json");
+    let opts = match parse_dev_exec_args(args) {
+        Ok(None) => {
+            print_dev_exec_help();
+            return EXIT_OK;
+        }
+        Ok(Some(o)) => o,
+        Err((msg, code)) => {
+            let st = if code == EXIT_POLICY_DENY {
+                "blocked"
+            } else {
+                "invalid_args"
+            };
+            return emit(wants_json, &err_payload(st, &msg, json!({}), "not_run"), code);
+        }
+    };
+
+    let target_root = match resolve_target_root(opts.root.as_deref()) {
+        Ok(r) => r,
+        Err((msg, code)) => {
+            return emit(
+                opts.json,
+                &err_payload("invalid_args", &msg, json!({}), "not_run"),
+                code,
+            );
+        }
+    };
+
+    let svc_label = opts.service.clone().unwrap_or_else(|| "env-pg".to_string());
+    let file_path = {
+        let p = Path::new(&opts.file);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            target_root.join(p)
+        }
+    };
+    let meta = match fs::metadata(&file_path) {
+        Ok(m) => m,
+        Err(e) => {
+            return emit(
+                opts.json,
+                &err_payload(
+                    "invalid_args",
+                    &format!("Không đọc được tệp SQL '{}': {e}", file_path.display()),
+                    json!({ "service": svc_label, "file": opts.file }),
+                    "not_run",
+                ),
+                EXIT_INVALID_ARGS,
+            );
+        }
+    };
+    if !meta.is_file() {
+        return emit(
+            opts.json,
+            &err_payload(
+                "invalid_args",
+                &format!("Đường dẫn '{}' không phải là tệp thường.", file_path.display()),
+                json!({ "service": svc_label, "file": opts.file }),
+                "not_run",
+            ),
+            EXIT_INVALID_ARGS,
+        );
+    }
+    if meta.len() > MAX_DEV_EXEC_FILE_BYTES {
+        return emit(
+            opts.json,
+            &err_payload(
+                "invalid_args",
+                &format!(
+                    "Tệp SQL vượt quá giới hạn {} bytes.",
+                    MAX_DEV_EXEC_FILE_BYTES
+                ),
+                json!({ "service": svc_label, "file": opts.file }),
+                "not_run",
+            ),
+            EXIT_INVALID_ARGS,
+        );
+    }
+
+    let sql_content = match fs::read_to_string(&file_path) {
+        Ok(s) => s,
+        Err(e) => {
+            return emit(
+                opts.json,
+                &err_payload(
+                    "invalid_args",
+                    &format!("Không đọc được nội dung UTF-8 của '{}': {e}", file_path.display()),
+                    json!({ "service": svc_label, "file": opts.file }),
+                    "not_run",
+                ),
+                EXIT_INVALID_ARGS,
+            );
+        }
+    };
+
+    let has_explicit_tx = match validate_dev_exec_sql(&sql_content) {
+        Ok(v) => v,
+        Err((msg, code)) => {
+            let st = if code == EXIT_POLICY_DENY {
+                "blocked"
+            } else {
+                "invalid_args"
+            };
+            return emit(
+                opts.json,
+                &err_payload(
+                    st,
+                    &msg,
+                    json!({ "service": svc_label, "file": opts.file }),
+                    "blocked",
+                ),
+                code,
+            );
+        }
+    };
+
+    let (conn, source_label) = if opts.env_pg {
+        let env_conn = PgConn {
+            host: env::var("PGHOST").unwrap_or_default(),
+            port: env::var("PGPORT").unwrap_or_default(),
+            database: env::var("PGDATABASE").unwrap_or_default(),
+            user: env::var("PGUSER").unwrap_or_default(),
+            password: String::new(),
+        };
+        if let Err((msg, code)) = validate_dev_write_target(&env_conn) {
+            return emit(
+                opts.json,
+                &err_payload(
+                    "blocked",
+                    &msg,
+                    json!({ "service": svc_label, "file": opts.file }),
+                    "blocked",
+                ),
+                code,
+            );
+        }
+        (None, "env-pg".to_string())
+    } else {
+        match find_dev_connection_config(&target_root, opts.service.as_deref().unwrap_or("")) {
+            Ok((c, src)) => {
+                if let Err((msg, code)) = validate_dev_write_target(&c) {
+                    return emit(
+                        opts.json,
+                        &err_payload(
+                            "blocked",
+                            &msg,
+                            json!({ "service": svc_label, "file": opts.file, "config_source": src }),
+                            "blocked",
+                        ),
+                        code,
+                    );
+                }
+                (Some(c), src)
+            }
+            Err((msg, code)) => {
+                let st = if code == EXIT_POLICY_DENY {
+                    "blocked"
+                } else {
+                    "degraded"
+                };
+                return emit(
+                    opts.json,
+                    &err_payload(
+                        st,
+                        &msg,
+                        json!({ "service": svc_label, "file": opts.file }),
+                        "blocked",
+                    ),
+                    code,
+                );
+            }
+        }
+    };
+
+    let db_name = match preflight_runtime_dev_db(conn.as_ref()) {
+        Ok(name) => name,
+        Err((msg, code)) => {
+            let st = if code == EXIT_POLICY_DENY {
+                "blocked"
+            } else if code == EXIT_DEGRADED {
+                "degraded"
+            } else {
+                "failed"
+            };
+            return emit(
+                opts.json,
+                &err_payload(
+                    st,
+                    &msg,
+                    json!({ "service": svc_label, "file": opts.file, "config_source": source_label }),
+                    if code == EXIT_POLICY_DENY { "blocked" } else { "failed" },
+                ),
+                code,
+            );
+        }
+    };
+
+    let mut cmd = Command::new("psql");
+    if !has_explicit_tx {
+        cmd.arg("-1");
+    }
+    cmd.args([
+        "-X",
+        "--no-psqlrc",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-f",
+    ])
+    .arg(&file_path)
+    .env("PGOPTIONS", build_pg_options(opts.timeout_ms))
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    apply_conn_env(&mut cmd, conn.as_ref());
+
+    let output = match cmd.output() {
+        Ok(o) => o,
+        Err(e) => {
+            let (msg, code) = if e.kind() == std::io::ErrorKind::NotFound {
+                ("Không tìm thấy lệnh 'psql' trong PATH.".to_string(), EXIT_DEGRADED)
+            } else {
+                (format!("Lỗi gọi psql: {e}"), EXIT_FAIL)
+            };
+            return emit(
+                opts.json,
+                &err_payload(
+                    if code == EXIT_DEGRADED { "degraded" } else { "failed" },
+                    &msg,
+                    json!({ "service": svc_label, "database": db_name, "file": opts.file }),
+                    "failed",
+                ),
+                code,
+            );
+        }
+    };
+
+    let safe_stdout = truncate_chars(
+        &redact_secrets(String::from_utf8_lossy(&output.stdout).trim()),
+        4000,
+    );
+    let safe_stderr = truncate_chars(
+        &redact_secrets(String::from_utf8_lossy(&output.stderr).trim()),
+        4000,
+    );
+
+    if !output.status.success() {
+        let err_msg = if safe_stderr.is_empty() {
+            "psql thực thi thất bại".to_string()
+        } else {
+            safe_stderr.clone()
+        };
+        return emit(
+            opts.json,
+            &json!({
+                "schema_version": SCHEMA_VERSION,
+                "status": "failed",
+                "error": err_msg,
+                "scope": {
+                    "service": svc_label,
+                    "database": db_name,
+                    "file": file_path.display().to_string(),
+                    "config_source": source_label,
+                    "timeout_ms": opts.timeout_ms,
+                    "single_transaction_flag": !has_explicit_tx,
+                },
+                "findings": [{ "stdout": safe_stdout, "stderr": safe_stderr }],
+                "changes": [],
+                "skipped": [],
+                "verification": { "status": "failed" }
+            }),
+            EXIT_FAIL,
+        );
+    }
+
+    emit(
+        opts.json,
+        &json!({
+            "schema_version": SCHEMA_VERSION,
+            "status": "ok",
+            "scope": {
+                "service": svc_label,
+                "database": db_name,
+                "file": file_path.display().to_string(),
+                "config_source": source_label,
+                "timeout_ms": opts.timeout_ms,
+                "single_transaction_flag": !has_explicit_tx,
+            },
+            "findings": [{ "stdout": safe_stdout, "stderr": safe_stderr }],
+            "changes": [{ "database": db_name, "file": file_path.display().to_string() }],
+            "skipped": [],
+            "verification": {
+                "status": "dev_write_committed",
+                "note": "Đã xác minh current_database() *_dev và thực thi qua psql ON_ERROR_STOP=1."
             }
         }),
         EXIT_OK,

@@ -22,6 +22,16 @@
       "help_check": true
     },
     {
+      "id": "pg-dev-exec",
+      "owner_skill": "postgresql",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["pg-dev-exec"],
+      "runtime": "bash",
+      "mode": "dev-write",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
       "id": "cogain-api",
       "owner_skill": "api-patterns",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
@@ -144,6 +154,16 @@
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": ["inventory"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "arch-graph",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["arch-graph"],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,

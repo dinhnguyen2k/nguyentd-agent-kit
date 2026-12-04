@@ -20,4 +20,4 @@ Common Cogain families (giữ nguyên key hiện hữu của app trừ khi migra
 ## 2. Mutation Invalidation & Boundaries
 - Liệt kê đủ view bị ảnh hưởng (detail, paged, all, dropdown, aggregate, domain phụ thuộc) và invalidate theo prefix ổn định hẹp nhất (tránh `exact: true` nếu cần làm mới mọi bộ lọc).
 - Không dùng UI label làm key, không đưa object/function không ổn định vào key, không `clear()` toàn cache, không thay thế invalidation bằng Zustand.
-- Chỉ chạy lint/build/test khi user yêu cầu rõ (`AI_RULES.md` §2).
+- Kiểm tra typecheck hẹp (`bash frontend/fast-check.sh <app> --quick`) sau khi hoàn tất thay đổi; chỉ chạy `vitest`/`playwright` khi user yêu cầu rõ (`AI_RULES.md` §2).

@@ -1530,9 +1530,15 @@ fn catalog_ui_primitives(category: &str, query: Option<&str>, root: &Path) -> Va
         ("ReportLayout & ReportPanel", "layout", "frontend/shared/components/report-layout.tsx", "@shared/components/report-layout",
          vec!["activeTab", "onTabChange", "toolbarProps", "contentLoading", "ReportPanel", "ReportSummaryTable", "ReportDetailTable"],
          vec!["`ReportPanel` có `min-h-[280px]`; `ReportSummaryTable` tắt phân trang/sắp xếp là chủ đích.", "KNOWN LEGACY CAVEAT (`report-layout.tsx:225-237`): `ReportMetricCard` hiện có bảng tone màu Tailwind cứng (`emerald`/`blue`/`amber`)."]),
-        ("FormTitle, FormFooterAction & FormTabsSection", "form", "frontend/shared/ui/form-title.tsx", "@shared/ui/form-title",
-         vec!["FormTitle", "FormFooterAction", "FormTabsSection", "CollapsibleInfoGrid"],
-         vec!["`FormTitle` tại `@shared/ui/form-title`; `FormFooterAction` tại `@shared/components/custom/form-footer-action`; `FormTabsSection` tại `@shared/components/form-tabs-section`; `CollapsibleInfoGrid` tại `@shared/components/custom/collapsible-info-grid`."]),
+        ("FormSection & FormSectionTitle", "form", "frontend/shared/components/form-section.tsx", "@shared/components/form-section",
+         vec!["title", "index", "columns (1|2|3|4|5|8)", "variant ('card' | 'plain')", "collapsible", "defaultOpen", "actions", "contentClassName"],
+         vec!["Dùng `FormSection` (`@shared/components/form-section`) thay thế `<Card>` lồng nhau hay `<section className='bg-[#f9f9f9]...'>` cho nhóm trường; dùng `variant='plain'` khi bọc `ResizableWrapTable`/tab nội dung."]),
+        ("FormFooterAction", "form", "frontend/shared/components/custom/form-footer-action.tsx", "@shared/components/custom/form-footer-action",
+         vec!["formId", "isPending", "isLoading", "canSave", "onCancel", "saveLabel", "cancelLabel", "saveDisabled", "saveType", "onSave"],
+         vec!["Thanh nút Lưu/Hủy chuẩn đặt trong `SheetFooter`/`DialogFooter` hoặc cuối form; tự khóa nút khi `isLoading || isPending`."]),
+        ("FormTitle, FormTabsSection & CollapsibleInfoGrid", "form", "frontend/shared/ui/form-title.tsx", "@shared/ui/form-title",
+         vec!["FormTitle", "FormTabsSection", "CollapsibleInfoGrid"],
+         vec!["`FormTitle` tại `@shared/ui/form-title`; `FormTabsSection` tại `@shared/components/form-tabs-section`; `CollapsibleInfoGrid` tại `@shared/components/custom/collapsible-info-grid`."]),
         ("Dialog, DialogBody, Sheet & ActionConfirmDialog", "dialog", "frontend/shared/ui/dialog.tsx", "@shared/ui/dialog",
          vec!["Dialog", "DialogContent (showCloseButton)", "DialogHeader", "DialogFooter", "DialogBody", "Sheet", "ActionConfirmDialog", "DeleteConfirm", "PopConfirm"],
          vec!["`DialogContent` mặc định `showCloseButton = true`; `SheetContent` LUÔN render nút đóng (KHÔNG nhận prop `showCloseButton`). Không tự vẽ nút X thứ hai trong header.", "Dùng `DialogBody` export ngay trong `@shared/ui/dialog` (`@shared/ui`) cho vùng cuộn sạch bên trong Dialog."]),
@@ -1560,6 +1566,8 @@ fn catalog_ui_primitives(category: &str, query: Option<&str>, root: &Path) -> Va
     let q_norm = query.map(|q| q.trim().to_ascii_lowercase()).filter(|q| !q.is_empty());
     let mut primitives = Vec::new();
     let mut covered_paths: HashSet<String> = HashSet::new();
+    covered_paths.insert("frontend/shared/components/form-tabs-section.tsx".to_string());
+    covered_paths.insert("frontend/shared/components/custom/collapsible-info-grid.tsx".to_string());
 
     for (name, cat, rel_path, imp_path, key_props, pitfalls) in defs {
         covered_paths.insert(rel_path.to_string());

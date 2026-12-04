@@ -1448,9 +1448,6 @@ pub fn run_ci_evidence(args: &[String]) -> i32 {
                     || s.get("binding").and_then(|v| v.as_str()) != Some("unbound")
                     || s.get("repo_id") != current_id.get("repo_id")
                     || s.get("worktree_id") != current_id.get("worktree_id")
-                    || s.get("source_fingerprint") != current_id.get("source_fingerprint")
-                    || canonical_json(&s["source_paths"])
-                        != canonical_json(&current_id["source_paths"])
                 {
                     return Err("CACHE_MISS".to_string());
                 }
@@ -2112,6 +2109,75 @@ mod tests {
             &json!({ "contract_ref": "TASK-V2.md", "contract_version": 1 }),
         );
         assert_eq!(ok["ok"], true);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unbound_ci_cache_survives_unrelated_source_changes() {
+        let root = temp_repo("ci-cache-unbound");
+        let cache_dir = root.join(".agent/scratch/.runtime/ci-cache");
+        let log_dir = root.join(".agent/reports/ci-parity/logs");
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::create_dir_all(&log_dir).unwrap();
+
+        let log_rel = ".agent/reports/ci-parity/logs/fe_bizdoc.log";
+        let log_bytes = b"PASS\n";
+        fs::write(root.join(log_rel), log_bytes).unwrap();
+        let log_sha = sha256_hex(log_bytes);
+
+        let sum_rel = ".agent/reports/ci-parity/logs/summary.json";
+        let summary = json!({
+            "summary_version": 2,
+            "binding": "unbound",
+            "repo_id": "repo-1",
+            "worktree_id": "wt-1",
+            "source_integrity": "unchanged",
+            "mode": "fast",
+            "is_merge_parity": false,
+            "source_fingerprint": "old-global-fp",
+            "source_paths": ["frontend/hrm/dirty.tsx"],
+            "targets": [{
+                "cached": false,
+                "name": "fe:bizdoc",
+                "fingerprint": "target-fp-1234",
+                "status": "pass",
+                "log_ref": log_rel,
+                "log_sha256": log_sha
+            }]
+        });
+        let sum_bytes = serde_json::to_vec(&summary).unwrap();
+        fs::write(root.join(sum_rel), &sum_bytes).unwrap();
+        let sum_sha = sha256_hex(&sum_bytes);
+
+        let marker_rel = ".agent/scratch/.runtime/ci-cache/fe_bizdoc-target-fp-1234.ok";
+        let marker = json!({
+            "cache_version": 2,
+            "status": "pass",
+            "mode": "fast",
+            "fingerprint": "target-fp-1234",
+            "name": "fe:bizdoc",
+            "summary_ref": sum_rel,
+            "summary_sha256": sum_sha
+        });
+        fs::write(root.join(marker_rel), serde_json::to_vec(&marker).unwrap()).unwrap();
+
+        let current_id = json!({
+            "repo_id": "repo-1",
+            "worktree_id": "wt-1",
+            "source_fingerprint": "new-unrelated-fp",
+            "source_paths": ["backend/src/Services/HRM/Foo.cs"]
+        });
+        let rc = run_ci_evidence(&[
+            root.to_string_lossy().to_string(),
+            "cache".to_string(),
+            marker_rel.to_string(),
+            "fe:bizdoc".to_string(),
+            "target-fp-1234".to_string(),
+            "fast".to_string(),
+            current_id.to_string(),
+            "--contracts".to_string(),
+        ]);
+        assert_eq!(rc, EXIT_OK, "unbound cache should hit across unrelated changes");
         let _ = fs::remove_dir_all(&root);
     }
 }

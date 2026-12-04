@@ -305,7 +305,7 @@ fn run_live_fs_matrix(repo_root: &Path) -> (usize, usize, Vec<String>) {
     let _ = evaluate_boundary_checks_detailed(
         &[json!({
             "tool_name": "Bash",
-            "tool_input": { "command": "rg -n foo backend/ && dotnet build backend/CogainSolution.sln" }
+            "tool_input": { "command": "rg -n foo backend/ && dotnet test backend/CogainSolution.sln" }
         })],
         &log_opts,
     );
@@ -324,7 +324,7 @@ fn run_live_fs_matrix(repo_root: &Path) -> (usize, usize, Vec<String>) {
     let guard_log_path = main_wt.join(".agent/reports/boundary-guard.log");
     let guard_raw = fs::read_to_string(&guard_log_path).unwrap_or_default();
     let fric_raw = fs::read_to_string(&fric_path).unwrap_or_default();
-    let parsed_deny = guard_raw.lines().filter(|l| l.contains(" DENY role=implementer rule=R8-build-runner ")).count();
+    let parsed_deny = guard_raw.lines().filter(|l| l.contains(" DENY role=implementer rule=R1-test-runner ")).count();
     let parsed_fric_lines = fric_raw.lines().filter(|l| !l.trim().is_empty()).count();
     let uncat = fric_raw
         .lines()
@@ -430,6 +430,7 @@ Cách dùng:
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                 .unwrap_or_default(),
             conversation_id: None,
+            slice_allowed_paths: Vec::new(),
         };
         compiled_cases.push((id, payload, guard_opts, expected_decision, expected_rule));
     }
@@ -627,6 +628,7 @@ struct ParsedSessionMetrics {
     plan_review_due_interrupts: u64,
     swarm_dispatches: u64,
     subagent_dispatches: u64,
+    ask_tool_calls: u64,
     hook_denies: u64,
     hook_deny_by_kind: BTreeMap<String, u64>,
     uncached_input_tokens: u64,
@@ -851,6 +853,7 @@ fn parse_agy_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
                             }
                         }
                         "invoke_subagent" => m.subagent_dispatches += 1,
+                        "ask_question" | "ask" => m.ask_tool_calls += 1,
                         "read_file" => {
                             m.files_read += 1;
                             let path_k = tc.pointer("/args/Path").and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -1036,6 +1039,8 @@ fn parse_omp_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
                             m.files_read += 1;
                         } else if tname == "task" {
                             m.subagent_dispatches += 1;
+                        } else if tname == "ask" {
+                            m.ask_tool_calls += 1;
                         }
                     }
                 }
@@ -1149,6 +1154,7 @@ Cách dùng:
     let total_plan_interrupts: u64 = top_sessions.iter().map(|s| s.plan_review_due_interrupts).sum();
     let total_swarms: u64 = top_sessions.iter().map(|s| s.swarm_dispatches).sum();
     let total_subagents: u64 = top_sessions.iter().map(|s| s.subagent_dispatches).sum();
+    let total_ask_calls: u64 = top_sessions.iter().map(|s| s.ask_tool_calls).sum();
     let total_hook_denies: u64 = sessions.iter().map(|s| s.hook_denies).sum();
     let total_uncached: u64 = sessions.iter().map(|s| s.uncached_input_tokens).sum();
     let total_cache_read: u64 = sessions.iter().map(|s| s.cache_read_tokens).sum();
@@ -1271,6 +1277,7 @@ Cách dùng:
                 "plan_review_due": s.plan_review_due_interrupts,
                 "swarm_dispatches": s.swarm_dispatches,
                 "subagent_dispatches": s.subagent_dispatches,
+                "ask_tool_calls": s.ask_tool_calls,
                 "hook_denies": s.hook_denies,
                 "uncached_input_tokens": s.uncached_input_tokens,
                 "cache_read_tokens": s.cache_read_tokens,
@@ -1318,6 +1325,8 @@ Cách dùng:
             "model_switch_uncached_tokens": total_switch_uncached,
             "active_wall_clock_sec": total_active_wall_sec,
             "avg_wall_clock_sec_per_session": if top_sessions.is_empty() { 0.0 } else { total_active_wall_sec as f64 / top_sessions.len() as f64 },
+            "total_ask_tool_calls": total_ask_calls,
+            "avg_ask_tool_calls_per_session": if top_sessions.is_empty() { 0.0 } else { total_ask_calls as f64 / top_sessions.len() as f64 },
         },
         "sessions": session_details,
     });

@@ -136,4 +136,5 @@ printf '%s\n' "$WANT_HASH" > "$TMP_HASH"
 mv -f "$TMP_HASH" "$HASH_FILE"
 TMP_HASH=""
 ensure_symlinks
+"$BIN" lsp-cli stop >/dev/null 2>&1 || true
 log "✓ Đã cài cogain-fast tại $BIN ($WANT_HASH)"

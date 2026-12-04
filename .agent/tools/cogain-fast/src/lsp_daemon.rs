@@ -1,4 +1,6 @@
-use crate::common::{resolve_target_root, sha1_hex, to_posix_rel, EXIT_FAIL, EXIT_OK};
+use crate::common::{
+    resolve_target_root, sha1_hex, sha256_hex, to_posix_rel, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK,
+};
 use crate::hook_runner;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -81,21 +83,72 @@ fn detect_lang(file_path: &str) -> Option<&'static str> {
     }
 }
 
+/// Mã chẩn đoán "khai báo không dùng" của TypeScript; tsgo trả ở mức cảnh báo (2) dù tsconfig bật noUnused*.
+const TS_UNUSED_CODES: [u64; 7] = [6133, 6138, 6192, 6196, 6198, 6199, 6205];
+
+fn is_ts_unused_diag(d: &Value) -> bool {
+    let code = match d.get("code") {
+        Some(Value::Number(n)) => n.as_u64(),
+        Some(Value::String(s)) => s.parse().ok(),
+        _ => None,
+    };
+    code.is_some_and(|c| TS_UNUSED_CODES.contains(&c))
+}
+
+/// Tìm tsconfig sở hữu file (đi ngược lên tới root) và cho biết có bật noUnusedLocals/noUnusedParameters không.
+fn ts_unused_enforced(root: &Path, abs: &Path) -> bool {
+    let mut dir = abs.parent();
+    while let Some(d) = dir {
+        let in_src = abs.starts_with(d.join("src"));
+        let primary = if in_src { "tsconfig.app.json" } else { "tsconfig.node.json" };
+        for name in [primary, "tsconfig.json"] {
+            if let Ok(text) = fs::read_to_string(d.join(name)) {
+                if text.contains("\"compilerOptions\"") {
+                    return text.lines().any(|l| {
+                        let l = l.trim();
+                        (l.starts_with("\"noUnusedLocals\"") || l.starts_with("\"noUnusedParameters\""))
+                            && l.contains("true")
+                    });
+                }
+            }
+        }
+        if d == root {
+            break;
+        }
+        dir = d.parent();
+    }
+    false
+}
+
 struct LspServerState {
-    #[allow(dead_code)]
-    child: Child,
+    child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, Value>>,
     cvar: Condvar,
     diagnostics: Mutex<HashMap<String, Vec<Value>>>,
-    diag_gen: AtomicU64,
+    diag_uri_gen: Mutex<HashMap<String, u64>>,
     diag_cvar: Condvar,
     open_docs: Mutex<HashMap<String, (u64, String)>>, // uri -> (version, sha1)
+    supports_pull_diag: AtomicBool,
     initialized: AtomicBool,
     alive: AtomicBool,
     lang: String,
     root: PathBuf,
+}
+
+impl Drop for LspServerState {
+    fn drop(&mut self) {
+        if let Ok(mut child) = self.child.lock() {
+            match child.try_wait() {
+                Ok(Some(_)) => {}
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+    }
 }
 
 impl LspServerState {
@@ -186,6 +239,13 @@ impl LspServerState {
                     "contentChanges": [{ "text": text }]
                 }),
             )?;
+            let _ = self.notify(
+                "textDocument/didSave",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "text": text
+                }),
+            );
             Ok((uri, true))
         } else {
             docs.insert(uri.clone(), (1, hash));
@@ -201,18 +261,125 @@ impl LspServerState {
                     }
                 }),
             )?;
+            let _ = self.notify(
+                "textDocument/didSave",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "text": text
+                }),
+            );
             Ok((uri, true))
         }
     }
 
+    fn sync_stale_open_docs(&self, skip_uri: &str) {
+        let snapshot: Vec<(String, u64, String)> = match self.open_docs.lock() {
+            Ok(docs) => docs
+                .iter()
+                .filter(|(u, _)| u.as_str() != skip_uri)
+                .map(|(u, (ver, sha))| (u.clone(), *ver, sha.clone()))
+                .collect(),
+            Err(_) => return,
+        };
+        for (uri, ver, prev_hash) in snapshot {
+            let path = uri_to_path(&uri);
+            let Ok(bytes) = fs::read(&path) else {
+                if let Ok(mut docs) = self.open_docs.lock() {
+                    docs.remove(&uri);
+                }
+                let _ = self.notify(
+                    "textDocument/didClose",
+                    json!({ "textDocument": { "uri": uri } }),
+                );
+                continue;
+            };
+            let hash = sha1_hex(&bytes);
+            if hash == prev_hash {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&bytes).to_string();
+            let next_ver = {
+                let Ok(mut docs) = self.open_docs.lock() else {
+                    continue;
+                };
+                match docs.get(&uri) {
+                    Some((cur_ver, cur_hash)) if *cur_ver == ver && *cur_hash == prev_hash => {
+                        let nv = cur_ver + 1;
+                        docs.insert(uri.clone(), (nv, hash));
+                        nv
+                    }
+                    _ => continue,
+                }
+            };
+            let _ = self.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": uri, "version": next_ver },
+                    "contentChanges": [{ "text": text }]
+                }),
+            );
+            let _ = self.notify(
+                "textDocument/didSave",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "text": text
+                }),
+            );
+        }
+    }
+
     fn get_diagnostics_for(&self, abs_path: &Path) -> Result<Vec<Value>, String> {
-        let prev_gen = self.diag_gen.load(Ordering::SeqCst);
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err("LSP server exited".to_string());
+        }
+        let target_uri = path_to_uri(abs_path);
+        self.sync_stale_open_docs(&target_uri);
+        let prev_gen = self
+            .diag_uri_gen
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(&target_uri)
+            .copied()
+            .unwrap_or(0);
+        let had_cached = self
+            .diagnostics
+            .lock()
+            .map_err(|e| e.to_string())?
+            .contains_key(&target_uri);
         let (uri, changed) = self.sync_file(abs_path)?;
-        if changed {
-            let guard = self.diagnostics.lock().map_err(|e| e.to_string())?;
-            let deadline = Instant::now() + Duration::from_millis(2500);
+
+        if self.supports_pull_diag.load(Ordering::SeqCst) {
+            let pull_timeout = if self.lang == "csharp" {
+                Duration::from_secs(35)
+            } else {
+                Duration::from_secs(15)
+            };
+            let res = self.request(
+                "textDocument/diagnostic",
+                json!({ "textDocument": { "uri": uri } }),
+                pull_timeout,
+            )?;
+            if res.get("kind").and_then(|v| v.as_str()) == Some("unchanged") {
+                let guard = self.diagnostics.lock().map_err(|e| e.to_string())?;
+                return Ok(guard.get(&uri).cloned().unwrap_or_default());
+            }
+            if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
+                let items_vec = items.clone();
+                if let Ok(mut guard) = self.diagnostics.lock() {
+                    guard.insert(uri, items_vec.clone());
+                }
+                return Ok(items_vec);
+            }
+            return Err("Phản hồi textDocument/diagnostic không hợp lệ".to_string());
+        }
+
+        if changed || !had_cached {
+            let guard = self.diag_uri_gen.lock().map_err(|e| e.to_string())?;
+            let deadline = Instant::now() + Duration::from_millis(6000);
             let mut g = guard;
-            while self.diag_gen.load(Ordering::SeqCst) == prev_gen {
+            while self.alive.load(Ordering::SeqCst)
+                && g.get(&uri).copied().unwrap_or(0) == prev_gen
+            {
                 let rem = deadline.saturating_duration_since(Instant::now());
                 if rem.is_zero() {
                     break;
@@ -224,15 +391,8 @@ impl LspServerState {
                 g = ng;
             }
         }
-        // Also try pull diagnostics if available
-        if let Ok(res) = self.request(
-            "textDocument/diagnostic",
-            json!({ "textDocument": { "uri": uri } }),
-            Duration::from_millis(4000),
-        ) {
-            if let Some(items) = res.get("items").and_then(|v| v.as_array()) {
-                return Ok(items.clone());
-            }
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err("LSP server exited while waiting".to_string());
         }
         let guard = self.diagnostics.lock().map_err(|e| e.to_string())?;
         Ok(guard.get(&uri).cloned().unwrap_or_default())
@@ -269,11 +429,14 @@ fn spawn_lsp_server(lang: &str, root: &Path) -> Result<Arc<LspServerState>, Stri
         .map(|h| PathBuf::from(h).join(".cache/cogain-lsp"))
         .and_then(|dir| {
             let _ = fs::create_dir_all(&dir);
+            let log_path = dir.join(format!("{lang}-stderr.log"));
+            if fs::metadata(&log_path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+                let _ = fs::rename(&log_path, dir.join(format!("{lang}-stderr.log.1")));
+            }
             fs::OpenOptions::new()
                 .create(true)
-                .truncate(true)
-                .write(true)
-                .open(dir.join(format!("{lang}-stderr.log")))
+                .append(true)
+                .open(&log_path)
                 .ok()
         })
         .map(Stdio::from)
@@ -288,15 +451,16 @@ fn spawn_lsp_server(lang: &str, root: &Path) -> Result<Arc<LspServerState>, Stri
     let stdout = child.stdout.take().ok_or("missing child stdout")?;
 
     let state = Arc::new(LspServerState {
-        child,
+        child: Mutex::new(child),
         stdin: Mutex::new(stdin),
         next_id: AtomicU64::new(1),
         pending: Mutex::new(HashMap::new()),
         cvar: Condvar::new(),
         diagnostics: Mutex::new(HashMap::new()),
-        diag_gen: AtomicU64::new(0),
+        diag_uri_gen: Mutex::new(HashMap::new()),
         diag_cvar: Condvar::new(),
         open_docs: Mutex::new(HashMap::new()),
+        supports_pull_diag: AtomicBool::new(false),
         initialized: AtomicBool::new(false),
         alive: AtomicBool::new(true),
         lang: lang.to_string(),
@@ -314,6 +478,10 @@ fn spawn_lsp_server(lang: &str, root: &Path) -> Result<Arc<LspServerState>, Stri
                     Ok(0) | Err(_) => {
                         st_reader.alive.store(false, Ordering::SeqCst);
                         st_reader.cvar.notify_all();
+                        st_reader.diag_cvar.notify_all();
+                        if let Ok(mut ch) = st_reader.child.lock() {
+                            let _ = ch.try_wait();
+                        }
                         return;
                     }
                     Ok(_) => {
@@ -336,45 +504,57 @@ fn spawn_lsp_server(lang: &str, root: &Path) -> Result<Arc<LspServerState>, Stri
             if reader.read_exact(&mut buf).is_err() {
                 st_reader.alive.store(false, Ordering::SeqCst);
                 st_reader.cvar.notify_all();
+                st_reader.diag_cvar.notify_all();
+                if let Ok(mut ch) = st_reader.child.lock() {
+                    let _ = ch.try_wait();
+                }
                 return;
             }
             let Ok(msg) = serde_json::from_slice::<Value>(&buf) else {
                 continue;
             };
-            if let Some(id) = msg.get("id").and_then(|v| v.as_u64()) {
-                if msg.get("method").is_some() {
-                    // Server-to-client request: reply cleanly
+            if msg.get("method").is_some() {
+                if let Some(req_id) = msg.get("id").filter(|v| !v.is_null()).cloned() {
+                    // Server-to-client request (numeric or string id, e.g. "ts1")
                     let method = msg["method"].as_str().unwrap_or("");
                     let result = if method == "workspace/configuration" {
-                        json!([{}])
+                        let count = msg
+                            .pointer("/params/items")
+                            .and_then(|v| v.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(1);
+                        Value::Array(vec![json!({}); count])
                     } else {
                         Value::Null
                     };
                     let _ = st_reader.write_msg(&json!({
                         "jsonrpc": "2.0",
-                        "id": id,
+                        "id": req_id,
                         "result": result
                     }));
-                } else {
-                    if let Ok(mut guard) = st_reader.pending.lock() {
-                        guard.insert(id, msg);
-                        st_reader.cvar.notify_all();
-                    }
-                }
-            } else if msg.get("method").and_then(|v| v.as_str())
-                == Some("textDocument/publishDiagnostics")
-            {
-                if let Some(uri) = msg.pointer("/params/uri").and_then(|v| v.as_str()) {
-                    let diags = msg
-                        .pointer("/params/diagnostics")
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    if let Ok(mut guard) = st_reader.diagnostics.lock() {
-                        guard.insert(uri.to_string(), diags);
-                        st_reader.diag_gen.fetch_add(1, Ordering::SeqCst);
+                } else if msg.get("method").and_then(|v| v.as_str())
+                    == Some("textDocument/publishDiagnostics")
+                {
+                    if let Some(uri) = msg.pointer("/params/uri").and_then(|v| v.as_str()) {
+                        let diags = msg
+                            .pointer("/params/diagnostics")
+                            .and_then(|v| v.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+                        if let Ok(mut guard) = st_reader.diagnostics.lock() {
+                            guard.insert(uri.to_string(), diags);
+                        }
+                        if let Ok(mut g) = st_reader.diag_uri_gen.lock() {
+                            let next = g.get(uri).copied().unwrap_or(0) + 1;
+                            g.insert(uri.to_string(), next);
+                        }
                         st_reader.diag_cvar.notify_all();
                     }
+                }
+            } else if let Some(id) = msg.get("id").and_then(|v| v.as_u64()) {
+                if let Ok(mut guard) = st_reader.pending.lock() {
+                    guard.insert(id, msg);
+                    st_reader.cvar.notify_all();
                 }
             }
         }
@@ -401,23 +581,59 @@ fn spawn_lsp_server(lang: &str, root: &Path) -> Result<Arc<LspServerState>, Stri
         }
     });
 
-    state.request("initialize", init_params, Duration::from_secs(20))?;
+    let init_res = state.request("initialize", init_params, Duration::from_secs(20))?;
+    let pull_diag = init_res
+        .pointer("/capabilities/diagnosticProvider")
+        .map(|v| !v.is_null())
+        .unwrap_or(false);
+    state.supports_pull_diag.store(pull_diag, Ordering::SeqCst);
     state.notify("initialized", json!({}))?;
     state.initialized.store(true, Ordering::SeqCst);
     Ok(state)
 }
 
+fn current_exe_fingerprint() -> String {
+    let Ok(exe) = std::env::current_exe() else {
+        return String::new();
+    };
+    if let Ok(bytes) = fs::read(&exe) {
+        return sha256_hex(&bytes);
+    }
+    if let Ok(meta) = fs::metadata(&exe) {
+        let len = meta.len();
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        return format!("{len}:{mtime}");
+    }
+    String::new()
+}
+
 struct DaemonCtx {
     servers: Mutex<HashMap<String, Arc<LspServerState>>>, // key: "{lang}:{root}"
+    spawn_lock: Mutex<()>,
     requests: AtomicU64,
     shutdown: AtomicBool,
     port: u16,
+    bin_sha256: String,
 }
 
 impl DaemonCtx {
     fn get_or_spawn(&self, lang: &str, root: &Path) -> Result<Arc<LspServerState>, String> {
         let canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let key = format!("{lang}:{}", canon.display());
+        {
+            let guard = self.servers.lock().map_err(|e| e.to_string())?;
+            if let Some(st) = guard.get(&key) {
+                if st.alive.load(Ordering::SeqCst) {
+                    return Ok(Arc::clone(st));
+                }
+            }
+        }
+        let _spawn_guard = self.spawn_lock.lock().map_err(|e| e.to_string())?;
         {
             let guard = self.servers.lock().map_err(|e| e.to_string())?;
             if let Some(st) = guard.get(&key) {
@@ -433,10 +649,14 @@ impl DaemonCtx {
     }
 
     fn restart_all(&self) {
-        if let Ok(mut guard) = self.servers.lock() {
-            for (_, st) in guard.drain() {
-                let _ = st.notify("exit", Value::Null);
-            }
+        let drained: Vec<Arc<LspServerState>> = if let Ok(mut guard) = self.servers.lock() {
+            guard.drain().map(|(_, st)| st).collect()
+        } else {
+            Vec::new()
+        };
+        for st in drained {
+            let _ = st.notify("exit", Value::Null);
+            drop(st);
         }
     }
 
@@ -449,7 +669,8 @@ impl DaemonCtx {
                     "lang": st.lang,
                     "root": st.root.to_string_lossy(),
                     "alive": st.alive.load(Ordering::SeqCst),
-                    "initialized": st.initialized.load(Ordering::SeqCst)
+                    "initialized": st.initialized.load(Ordering::SeqCst),
+                    "pullDiagnostics": st.supports_pull_diag.load(Ordering::SeqCst)
                 }));
             }
         }
@@ -457,29 +678,64 @@ impl DaemonCtx {
             "ok": true,
             "pid": std::process::id(),
             "port": self.port,
+            "binSha256": self.bin_sha256,
             "requests": self.requests.load(Ordering::SeqCst),
             "servers": list
         })
     }
 
     fn handle_check(&self, root: &Path, files: &[String]) -> Value {
+        if files.is_empty() {
+            return json!({
+                "ok": false,
+                "checked": 0,
+                "error": "Thiếu danh sách tệp cần kiểm tra. Dùng: cogain-lsp check <file1> [file2...]",
+                "errors": [{
+                    "file": "",
+                    "line": 0,
+                    "severity": "error",
+                    "message": "Thiếu danh sách tệp cần kiểm tra."
+                }]
+            });
+        }
         let mut errors = Vec::new();
+        let mut checked: usize = 0;
         for f in files {
+            if f.starts_with('-') {
+                errors.push(json!({
+                    "file": f,
+                    "line": 0,
+                    "severity": "error",
+                    "message": format!("Tham số không hợp lệ cho check: {f}")
+                }));
+                continue;
+            }
             let abs = if Path::new(f).is_absolute() {
                 PathBuf::from(f)
             } else {
                 root.join(f)
             };
             let rel = to_posix_rel(root, &abs);
+            if !abs.exists() {
+                errors.push(json!({
+                    "file": rel,
+                    "line": 0,
+                    "severity": "error",
+                    "message": format!("Tệp không tồn tại: {rel}")
+                }));
+                continue;
+            }
             let Some(lang) = detect_lang(&rel) else {
                 continue;
             };
             match self.get_or_spawn(lang, root) {
-                Ok(srv) => {
-                    if let Ok(diags) = srv.get_diagnostics_for(&abs) {
+                Ok(srv) => match srv.get_diagnostics_for(&abs) {
+                    Ok(diags) => {
+                        checked += 1;
+                        let unused_is_error = lang == "ts" && ts_unused_enforced(root, &abs);
                         for d in diags {
                             let sev = d.get("severity").and_then(|v| v.as_u64()).unwrap_or(1);
-                            if sev == 1 {
+                            if sev == 1 || (unused_is_error && is_ts_unused_diag(&d)) {
                                 let line = d
                                     .pointer("/range/start/line")
                                     .and_then(|v| v.as_u64())
@@ -499,7 +755,15 @@ impl DaemonCtx {
                             }
                         }
                     }
-                }
+                    Err(e) => {
+                        errors.push(json!({
+                            "file": rel,
+                            "line": 0,
+                            "severity": "error",
+                            "message": e
+                        }));
+                    }
+                },
                 Err(e) => {
                     errors.push(json!({
                         "file": rel,
@@ -510,7 +774,19 @@ impl DaemonCtx {
                 }
             }
         }
-        json!({ "ok": errors.is_empty(), "errors": errors })
+        if checked == 0 && errors.is_empty() {
+            errors.push(json!({
+                "file": "",
+                "line": 0,
+                "severity": "error",
+                "message": "Không có tệp .ts/.tsx/.cs hợp lệ nào được kiểm tra."
+            }));
+        }
+        json!({
+            "ok": errors.is_empty() && checked > 0,
+            "checked": checked,
+            "errors": errors
+        })
     }
 
     fn handle_lsp_tool(&self, tool: &str, root: &Path, args: &Value) -> Result<Value, String> {
@@ -689,6 +965,7 @@ fn run_daemon_process(port: u16) -> i32 {
         }
     };
 
+    let bin_sha256 = current_exe_fingerprint();
     let ts_now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -700,6 +977,7 @@ fn run_daemon_process(port: u16) -> i32 {
             serde_json::to_string_pretty(&json!({
                 "pid": std::process::id(),
                 "port": port,
+                "binSha256": bin_sha256,
                 "startedAt": ts_now
             }))
             .unwrap()
@@ -708,9 +986,11 @@ fn run_daemon_process(port: u16) -> i32 {
 
     let ctx = Arc::new(DaemonCtx {
         servers: Mutex::new(HashMap::new()),
+        spawn_lock: Mutex::new(()),
         requests: AtomicU64::new(0),
         shutdown: AtomicBool::new(false),
         port,
+        bin_sha256,
     });
 
     // Unix socket hook listener for backward compatibility
@@ -755,7 +1035,16 @@ fn run_daemon_process(port: u16) -> i32 {
                     };
                     match (method.as_str(), path.as_str()) {
                         ("GET", "/health") => {
-                            send_http(stream, "200 OK", &json!({ "ok": true, "pid": std::process::id(), "port": c.port }));
+                            send_http(
+                                stream,
+                                "200 OK",
+                                &json!({
+                                    "ok": true,
+                                    "pid": std::process::id(),
+                                    "port": c.port,
+                                    "binSha256": c.bin_sha256
+                                }),
+                            );
                         }
                         ("GET", "/status") => {
                             send_http(stream, "200 OK", &c.status_json());
@@ -835,12 +1124,34 @@ fn http_call(port: u16, method: &str, path: &str, body: Option<&Value>, timeout_
 }
 
 pub fn ensure_daemon(port: u16) -> Result<(), String> {
-    if http_call(port, "GET", "/health", None, 500)
-        .ok()
-        .and_then(|v| v.get("ok").and_then(|x| x.as_bool()))
-        == Some(true)
-    {
-        return Ok(());
+    let want_sha = current_exe_fingerprint();
+    if let Ok(v) = http_call(port, "GET", "/health", None, 500) {
+        if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+            let cur_sha = v.get("binSha256").and_then(|x| x.as_str()).unwrap_or("");
+            if want_sha.is_empty() || cur_sha == want_sha {
+                return Ok(());
+            }
+            let _ = http_call(port, "POST", "/shutdown", Some(&json!({})), 2000);
+            let mut stopped = false;
+            for _ in 0..15 {
+                thread::sleep(Duration::from_millis(100));
+                if http_call(port, "GET", "/health", None, 250).is_err() {
+                    stopped = true;
+                    break;
+                }
+            }
+            if !stopped {
+                if let Some(old_pid) = v.get("pid").and_then(|x| x.as_u64()) {
+                    let _ = Command::new("kill").arg(old_pid.to_string()).status();
+                    for _ in 0..15 {
+                        thread::sleep(Duration::from_millis(100));
+                        if http_call(port, "GET", "/health", None, 250).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
     let home = agy_lsp_home();
     let _ = fs::create_dir_all(&home);
@@ -935,13 +1246,21 @@ pub fn run_cli(args: &[String]) -> i32 {
         "status" => http_call(port, "GET", "/status", None, 3000),
         "restart" => http_call(port, "POST", "/restart", Some(&json!({})), 5000),
         "check" => {
+            if args[1..].iter().any(|a| a == "-h" || a == "--help") {
+                println!("cogain-lsp check <file1> [file2...]");
+                return EXIT_OK;
+            }
+            if args.len() <= 1 {
+                eprintln!("✖ Thiếu danh sách tệp cần kiểm tra. Dùng: cogain-lsp check <file1> [file2...]");
+                return EXIT_INVALID_ARGS;
+            }
             let files: Vec<String> = args[1..].to_vec();
             http_call(
                 port,
                 "POST",
                 "/check",
                 Some(&json!({ "root": root.to_string_lossy(), "files": files })),
-                30000,
+                60000,
             )
         }
         "definition" | "references" | "hover" | "symbols" | "diagnostics" => {
@@ -980,7 +1299,11 @@ pub fn run_cli(args: &[String]) -> i32 {
     match out {
         Ok(v) => {
             println!("{}", serde_json::to_string_pretty(&v).unwrap());
-            EXIT_OK
+            if v.get("ok").and_then(|x| x.as_bool()) == Some(false) {
+                EXIT_FAIL
+            } else {
+                EXIT_OK
+            }
         }
         Err(e) => {
             eprintln!("✖ {e}");

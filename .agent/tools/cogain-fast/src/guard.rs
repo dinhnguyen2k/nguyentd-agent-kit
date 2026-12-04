@@ -57,6 +57,7 @@ pub struct GuardOptions {
     pub allowlist: Option<Value>,
     pub checkout_roots: Vec<String>,
     pub conversation_id: Option<String>,
+    pub slice_allowed_paths: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -136,8 +137,10 @@ fn load_registry_cached(root: &Path) -> Option<RegistryCache> {
     let mut groups = HashMap::new();
     for g in [
         "test_runner",
-        "build_runner",
         "secret_inline",
+        "secret_source",
+        "secret_reader",
+        "db_direct_client",
         "db_destructive",
         "migration_runner",
     ] {
@@ -570,7 +573,19 @@ pub fn strip_quotes_for_command_match(command: &str) -> String {
     let mut in_double = false;
     let mut in_backtick = false;
     let mut escaped = false;
+    let mut in_comment = false;
+    let mut prev_ws_or_start = true;
     for ch in command.chars() {
+        if in_comment {
+            if ch == '\n' {
+                in_comment = false;
+                prev_ws_or_start = true;
+                out.push(ch);
+            } else {
+                out.push(' ');
+            }
+            continue;
+        }
         if escaped {
             out.push(if in_single || in_double || in_backtick {
                 if ch.is_whitespace() {
@@ -581,27 +596,37 @@ pub fn strip_quotes_for_command_match(command: &str) -> String {
             } else {
                 ch
             });
+            prev_ws_or_start = ch.is_whitespace();
             escaped = false;
             continue;
         }
         if ch == '\\' && !in_single {
             escaped = true;
             out.push(if in_double || in_backtick { ' ' } else { ch });
+            prev_ws_or_start = false;
             continue;
         }
         if !in_double && !in_backtick && ch == '\'' {
             in_single = !in_single;
             out.push(ch);
+            prev_ws_or_start = false;
             continue;
         }
         if !in_single && !in_backtick && ch == '"' {
             in_double = !in_double;
             out.push(ch);
+            prev_ws_or_start = false;
             continue;
         }
         if !in_single && !in_double && ch == '`' {
             in_backtick = !in_backtick;
             out.push(ch);
+            prev_ws_or_start = false;
+            continue;
+        }
+        if !in_single && !in_double && !in_backtick && ch == '#' && prev_ws_or_start {
+            in_comment = true;
+            out.push(' ');
             continue;
         }
         if in_single || in_double || in_backtick {
@@ -609,6 +634,7 @@ pub fn strip_quotes_for_command_match(command: &str) -> String {
         } else {
             out.push(ch);
         }
+        prev_ws_or_start = ch.is_whitespace() || matches!(ch, ';' | '&' | '|' | '(');
     }
     out
 }
@@ -1563,6 +1589,79 @@ fn command_has_any_write_hint(low_cmd: &str) -> bool {
         .any(|k| low_cmd.contains(k))
 }
 
+// Chỉ nhận diện đầu vào tĩnh, không mở tệp bí mật để quyết định quyền.
+fn credential_read_decision(
+    cache: &RegistryCache,
+    tool_name: &str,
+    input: &serde_json::Map<String, Value>,
+) -> Option<GuardDecision> {
+    let lower = tool_name.to_ascii_lowercase();
+    let is_read = matches!(lower.as_str(), "read" | "grep");
+    let is_eval = lower == "eval";
+    if !is_read && !is_eval {
+        return None;
+    }
+    if is_eval {
+        let code = input.get("code").and_then(Value::as_str).unwrap_or("");
+        return Some(credential_shell_decision(cache, code).unwrap_or_else(GuardDecision::allow));
+    }
+    let blocked = [
+        "file_path", "path", "Path", "AbsolutePath", "TargetFile", "SearchPath", "search_path", "glob",
+    ]
+    .iter()
+    .filter_map(|key| input.get(*key).and_then(Value::as_str))
+    .any(|path| group_matches(cache, "secret_source", &normalize_slash(path)))
+        || input.get("paths").and_then(Value::as_array).is_some_and(|paths| {
+            paths.iter().filter_map(Value::as_str).any(|path| {
+                group_matches(cache, "secret_source", &normalize_slash(path))
+            })
+        });
+    Some(if blocked {
+        GuardDecision::deny("R5-secret-read", &cache.groups["secret_source"].deny_message)
+    } else {
+        GuardDecision::allow()
+    })
+}
+
+fn credential_shell_decision(cache: &RegistryCache, command: &str) -> Option<GuardDecision> {
+    let has_source = group_matches(cache, "secret_source", command);
+    let has_client = command.as_bytes().windows(4).any(|word| word.eq_ignore_ascii_case(b"psql"));
+    if !has_source && !has_client {
+        return None;
+    }
+    let shell_bodies = extract_shell_c_bodies(command);
+    if has_source
+        && (group_matches(cache, "secret_reader", command)
+            || shell_bodies.iter().any(|body| group_matches(cache, "secret_reader", body)))
+    {
+        return Some(GuardDecision::deny(
+            "R5-secret-read",
+            &cache.groups["secret_source"].deny_message,
+        ));
+    }
+    if !has_client {
+        return None;
+    }
+    // Kiểm từng nhánh; wrapper không miễn kiểm tra lệnh nối phía sau.
+    let clauses = split_shell_clauses(command).unwrap_or_else(|_| vec![command.to_string()]);
+    for clause in clauses.iter().chain(shell_bodies.iter()) {
+        if group_matches(cache, "db_direct_client", clause) {
+            let help_only = smart_regex_is_match(
+                r#"^\s*(?:command\s+)?["']?(?:[^\s"']*/)?psql["']?\s+(?:--help|--version|-V)\s*$"#,
+                clause,
+                true,
+            );
+            if !help_only {
+                return Some(GuardDecision::deny(
+                    "R5-db-wrapper",
+                    &cache.groups["db_direct_client"].deny_message,
+                ));
+            }
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone)]
 pub struct GuardDecision {
     pub blocked: bool,
@@ -1670,6 +1769,10 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         .and_then(|v| v.as_object())
         .cloned()
         .unwrap_or_default();
+
+    if let Some(decision) = credential_read_decision(&reg_cache, tool_name, &tool_input) {
+        return decision;
+    }
 
     let raw_command = tool_input
         .get("command")
@@ -1824,6 +1927,30 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                     ),
                 );
             }
+            if !in_shared
+                && !options.slice_allowed_paths.is_empty()
+                && !options.slice_allowed_paths.iter().any(|pat| {
+                    let norm_pat = pat.trim().replace('\\', "/");
+                    let clean = norm_pat.trim_start_matches("./").trim_start_matches('/');
+                    if clean.is_empty() {
+                        return false;
+                    }
+                    if clean.ends_with('/') {
+                        rel.starts_with(clean)
+                    } else if rel == clean || rel.starts_with(&format!("{clean}/")) {
+                        true
+                    } else {
+                        glob_matches(clean, &rel)
+                    }
+                })
+            {
+                return GuardDecision::deny(
+                    "R4-outside-slice-scope",
+                    format!(
+                        "R4-outside-slice-scope: `{rel}` nằm ngoài `allowed_paths` của slice; báo lại Main nếu cần mở rộng phạm vi."
+                    ),
+                );
+            }
         }
 
         // R10 code conventions (maintainer allowed!)
@@ -1894,8 +2021,11 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         }
     }
 
-    // Unwrap quoted shell -c "..." so R1/R8 inspect actual shell sub-commands without triggering on rg/grep literals
-    let shell_c_inner = extract_shell_c_bodies(&eph_stripped_body);
+    // Unwrap quoted shell -c "..." so R1 inspects actual shell sub-commands without triggering on rg/grep literals
+    let shell_c_inner: Vec<String> = extract_shell_c_bodies(&eph_stripped_body)
+        .into_iter()
+        .map(|s| strip_quotes_for_command_match(&s))
+        .collect();
 
     // R1 test-runner BEFORE R2 test-write-shell (RegexSet + smart patterns)
     if !matches!(resolved.role.as_str(), "verifier" | "test-author" | "maintainer") {
@@ -1910,22 +2040,6 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 .map(|g| g.deny_message.as_str())
                 .unwrap_or("Chỉ verifier/test-author được chạy test runner");
             return GuardDecision::deny("R1-test-runner", deny_msg);
-        }
-    }
-
-    // R8 build-runner (RegexSet + smart patterns)
-    if !matches!(resolved.role.as_str(), "verifier" | "test-author" | "maintainer") {
-        let hit = group_matches(&reg_cache, "build_runner", &eph_stripped_quote)
-            || shell_c_inner
-                .iter()
-                .any(|s| group_matches(&reg_cache, "build_runner", s));
-        if hit {
-            let deny_msg = reg_cache
-                .groups
-                .get("build_runner")
-                .map(|g| g.deny_message.as_str())
-                .unwrap_or("Chỉ verifier/maintainer được chạy build/typecheck");
-            return GuardDecision::deny("R8-build-runner", deny_msg);
         }
     }
 
@@ -1980,6 +2094,9 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 if !has_mig(&lc) {
                     return None;
                 }
+                if is_safe_git_restore_head_clause(c) {
+                    return None;
+                }
                 let lcq = strip_quotes_for_command_match(c).to_lowercase();
                 if tokens.iter().any(|t| shell_mutating_token_hits(&lcq, t)) {
                     Some(c.clone())
@@ -2006,6 +2123,21 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         }
     }
 
+    // R11 db_nondev_write: chỉ chặn khi lệnh vừa gọi công cụ DB, vừa nhắm DB ngoài dev, vừa có thao tác ghi
+    let r11_hit = ["client_pattern", "target_pattern", "write_pattern"].iter().all(|key| {
+        registry
+            .pointer(&format!("/enforcement/rules/db_nondev_write/{key}"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|pat| smart_regex_is_match(pat, &eph_stripped_body, true))
+    });
+    if r11_hit && !is_allowlisted(&root, registry, options, "R11-db-nondev-write", "", Some(&body_stripped)) {
+        let deny_msg = registry
+            .pointer("/enforcement/rules/db_nondev_write/deny_message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("R11-db-nondev-write");
+        return GuardDecision::deny("R11-db-nondev-write", deny_msg);
+    }
+
     // R5 secret_inline, R6 db_destructive, R9 migration_runner (RegexSet + smart patterns)
     for (group, rule_id) in [
         ("secret_inline", "R5-secret-inline"),
@@ -2029,6 +2161,10 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 .unwrap_or(rule_id);
             return GuardDecision::deny(rule_id, deny_msg);
         }
+    }
+
+    if let Some(decision) = credential_shell_decision(&reg_cache, raw_command) {
+        return decision;
     }
 
     // R4 readonly shell gate
@@ -2132,19 +2268,26 @@ fn record_guard_event_telemetry(chk: &Value, decision: &GuardDecision, options: 
         .or_else(|| read_state_file_role(&root, options.conversation_id.as_deref(), false))
         .unwrap_or_else(|| "implementer".to_string());
 
-    let raw_cmd = chk
-        .pointer("/tool_input/command")
-        .or_else(|| chk.pointer("/tool_input/CommandLine"))
-        .and_then(|v| v.as_str());
-    let raw_target = chk
-        .pointer("/tool_input/file_path")
-        .or_else(|| chk.pointer("/tool_input/TargetFile"))
-        .or_else(|| chk.pointer("/tool_input/path"))
-        .or_else(|| chk.pointer("/tool_input/Path"))
-        .or_else(|| chk.pointer("/tool_input/AbsolutePath"))
-        .and_then(|v| v.as_str())
-        .or(raw_cmd)
-        .unwrap_or("");
+    let sensitive = rule_id.starts_with("R5-");
+    let raw_cmd = if sensitive {
+        None
+    } else {
+        chk.pointer("/tool_input/command")
+            .or_else(|| chk.pointer("/tool_input/CommandLine"))
+            .and_then(|v| v.as_str())
+    };
+    let raw_target = if sensitive {
+        "[credential access blocked]"
+    } else {
+        chk.pointer("/tool_input/file_path")
+            .or_else(|| chk.pointer("/tool_input/TargetFile"))
+            .or_else(|| chk.pointer("/tool_input/path"))
+            .or_else(|| chk.pointer("/tool_input/Path"))
+            .or_else(|| chk.pointer("/tool_input/AbsolutePath"))
+            .and_then(|v| v.as_str())
+            .or(raw_cmd)
+            .unwrap_or("")
+    };
     let scrubbed_target = redact_secrets(raw_target);
     let target = short_telemetry_text(&scrubbed_target, 320);
     let cmd_redacted = raw_cmd.map(|c| short_telemetry_text(&redact_secrets(c), 2048));
@@ -2154,6 +2297,7 @@ fn record_guard_event_telemetry(chk: &Value, decision: &GuardDecision, options: 
     let clause = decision
         .clause
         .as_deref()
+        .filter(|_| !sensitive)
         .map(|c| short_telemetry_text(&redact_secrets(c), 200));
     let summary = short_telemetry_text(
         &redact_secrets(decision.reason.as_deref().unwrap_or(rule_id)),
@@ -2311,6 +2455,67 @@ pub fn run(args: &[String]) -> i32 {
     EXIT_OK
 }
 
+fn is_safe_git_restore_head_clause(clause: &str) -> bool {
+    if clause.contains('>')
+        || clause.contains('<')
+        || clause.contains('|')
+        || clause.contains("$(")
+        || clause.contains('`')
+        || clause.contains('\n')
+    {
+        return false;
+    }
+    let parts: Vec<&str> = clause.split_whitespace().collect();
+    if parts.len() < 3 || parts[0] != "git" {
+        return false;
+    }
+    if parts[1] == "checkout" {
+        // Bắt buộc đúng mẫu `git checkout HEAD -- <paths...>`
+        return parts.len() >= 5
+            && parts[2] == "HEAD"
+            && parts[3] == "--"
+            && parts[4..].iter().all(|p| !p.starts_with('-'));
+    }
+    if parts[1] != "restore" {
+        return false;
+    }
+    let mut i = 2usize;
+    let mut seen_dash_dash = false;
+    let mut path_count = 0usize;
+    while i < parts.len() {
+        let tok = parts[i];
+        if !seen_dash_dash {
+            if tok == "--" {
+                seen_dash_dash = true;
+                i += 1;
+                continue;
+            }
+            if tok.starts_with('-') {
+                match tok {
+                    "--staged" | "-S" | "--worktree" | "-W" | "--source=HEAD" | "-s=HEAD" => {
+                        i += 1;
+                        continue;
+                    }
+                    "--source" | "-s" => {
+                        if i + 1 < parts.len() && parts[i + 1] == "HEAD" {
+                            i += 2;
+                            continue;
+                        }
+                        return false;
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        if tok.starts_with('-') && !seen_dash_dash {
+            return false;
+        }
+        path_count += 1;
+        i += 1;
+    }
+    path_count > 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2394,6 +2599,33 @@ mod tests {
             "tool_input": { "command": "echo \"oops; rm -f backend/src/Services/HR/HR.Migrations/Migrations/Init.cs" }
         });
         assert!(evaluate_boundary_payload(&unbal, &opts).blocked);
+
+        // Safe git restore / git checkout HEAD -- on dirty snapshot -> allow
+        for safe_cmd in [
+            "git restore backend/src/Services/HR/HR.Migrations/Migrations/AppDbContextModelSnapshot.cs",
+            "git restore --staged --worktree --source=HEAD -- backend/src/Services/HR/HR.Migrations/Migrations/AppDbContextModelSnapshot.cs",
+            "git checkout HEAD -- backend/src/Services/HR/HR.Migrations/Migrations/AppDbContextModelSnapshot.cs",
+        ] {
+            let payload = json!({ "tool_name": "Bash", "tool_input": { "command": safe_cmd } });
+            let d = evaluate_boundary_payload(&payload, &opts);
+            assert!(!d.blocked, "expected allow for `{safe_cmd}`, got {:?}", d.rule_id);
+        }
+
+        // Unsafe git restore/checkout from other source or redirection -> deny R7-migration-write-shell
+        for bad_cmd in [
+            "git restore --source=origin/develop -- backend/src/Services/HR/HR.Migrations/Migrations/AppDbContextModelSnapshot.cs",
+            "git restore -s origin/develop -- backend/src/Services/HR/HR.Migrations/Migrations/AppDbContextModelSnapshot.cs",
+            "git checkout feature/other -- backend/src/Services/HR/HR.Migrations/Migrations/AppDbContextModelSnapshot.cs",
+            "git restore backend/src/Services/HR/HR.Migrations/Migrations/AppDbContextModelSnapshot.cs > backend/src/Services/HR/HR.Migrations/Migrations/Other.cs",
+        ] {
+            let payload = json!({ "tool_name": "Bash", "tool_input": { "command": bad_cmd } });
+            let d = evaluate_boundary_payload(&payload, &opts);
+            assert_eq!(
+                d.rule_id.as_deref(),
+                Some("R7-migration-write-shell"),
+                "expected deny R7-migration-write-shell for `{bad_cmd}`"
+            );
+        }
     }
 
     #[test]
@@ -2406,5 +2638,37 @@ mod tests {
         let res = resolve_write_target_with_root(&rel_probe, &root, &[], true);
         let (rel, _) = res.expect("should resolve recovered absolute path");
         assert_eq!(rel, "backend/src/Services/HR/Foo.cs");
+    }
+
+    #[test]
+    fn r4_enforces_slice_allowed_paths_for_specialist() {
+        let root = resolve_target_root(None).unwrap();
+        let opts = GuardOptions {
+            root: Some(root),
+            sandbox: true,
+            agent_name: Some("frontend-specialist".to_string()),
+            check_fs: false,
+            slice_allowed_paths: vec!["frontend/bizdoc/**".to_string()],
+            ..Default::default()
+        };
+        let ok_write = json!({
+            "tool_name": "Write",
+            "tool_input": {
+                "file_path": "frontend/bizdoc/src/a.tsx",
+                "new_content": "export const A = 1;\n"
+            }
+        });
+        assert!(!evaluate_boundary_payload(&ok_write, &opts).blocked);
+
+        let bad_shared = json!({
+            "tool_name": "Write",
+            "tool_input": {
+                "file_path": "frontend/shared/src/b.tsx",
+                "new_content": "export const B = 1;\n"
+            }
+        });
+        let dec = evaluate_boundary_payload(&bad_shared, &opts);
+        assert!(dec.blocked);
+        assert_eq!(dec.rule_id.as_deref(), Some("R4-outside-slice-scope"));
     }
 }

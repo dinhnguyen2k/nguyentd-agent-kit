@@ -100,7 +100,7 @@ const LIFECYCLE_POLICY_BLOCK = `${LIFECYCLE_POLICY_MARKER}
 - NGÔN NGỮ BẮT BUỘC (AI_RULES.md §8): Mọi câu trả lời, thông báo tiến độ và báo cáo gửi người dùng PHẢI viết bằng Tiếng Việt có dấu đầy đủ (tuyệt đối không trượt sang Tiếng Anh và cấm độc thoại kể lể "Next I'm planning to..." sau nhiều lần nén ngữ cảnh); nêu kết quả và ảnh hưởng thực tế trước, không dùng từ nội bộ khó hiểu.
 - Giao tiếp Main↔agent: ngắn gọn, kết luận trước, đủ bằng chứng/rủi ro/LSP; worker bàn giao qua kết quả kết thúc lượt, KHÔNG gửi thêm tin <irc> báo xong trùng lặp gây đánh thức kép Main.
 - Chạy xuyên suốt theo chặng: hoàn tất toàn bộ thay đổi mã nguồn + dọn API cũ trước khi mở cổng build/test tổng; đóng băng sửa mã nguồn trong lúc verifier/test-author đang chạy kiểm tra; khi user đã cho phép chạy test, bắt buộc cấp permitted_checks để test-author tự chạy xanh cục bộ trước khi bàn giao.
-- Nghỉ hưu tác vụ dài & Cô lập nhánh lỗi: tối đa 3 vòng gửi sửa tiếp trên một handle (quá 3 vòng thì tóm tắt bàn giao sang specialist mới ngữ cảnh sạch); nhánh vướng Vùng Đỏ hoặc lỗi cục bộ thì ghi vào Hộp thư Quyết định (không gọi ask chặn luồng khi còn nhánh độc lập) và chạy hết các nhánh độc lập còn lại.`;
+- Nghỉ hưu tác vụ dài & Cô lập nhánh lỗi: tối đa 3 vòng gửi sửa tiếp trên một handle (quá 3 vòng thì tóm tắt bàn giao sang specialist mới ngữ cảnh sạch); nhánh vướng Vùng Đỏ hoặc lỗi cục bộ thì ghi vào Hộp thư Quyết định (không gọi ask chặn luồng khi còn nhánh độc lập) và chạy hết các nhánh độc lập còn lại. Cấm gọi ask cho Vùng Xanh/Vàng hoặc nhồi quá 3 câu hỏi trong 1 lần gọi ask.`;
 
 type ContractInfo = {
 	raw: string;
@@ -534,6 +534,11 @@ function shouldRunToolResultHook(toolName: string, input: unknown): boolean {
 	if (toolName === "edit" || toolName === "apply_patch" || toolName === "ast_edit" || /^mcp_+filesystem_+/i.test(toolName)) {
 		return true;
 	}
+	if (toolName === "bash") {
+		const rec = input && typeof input === "object" ? (input as Record<string, unknown>) : null;
+		const cmd = typeof rec?.command === "string" ? rec.command : "";
+		return /cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|dotnet\s+build|fast-build\.sh|ci-parity\.sh/.test(cmd);
+	}
 	if (toolName === "write") {
 		const rec = input && typeof input === "object" ? (input as Record<string, unknown>) : null;
 		const p = typeof rec?.path === "string" ? rec.path : "";
@@ -554,21 +559,29 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 
 	pi.on("before_agent_start", (event, ctx) => {
 		if (ctx.agent.id === "advisor" || ctx.agent.name === "advisor") return;
+		let concurrentWarning = "";
 		if (ctx.agent.kind === "main" && event.reason !== "revive" && typeof event.prompt === "string" && event.prompt.trim()) {
 			askWarnedInCurrentTurn = false;
 			const root = findRepoRoot(ctx.cwd);
 			if (root) {
-				callOmpLifecycle(root, {
+				const res = callOmpLifecycle<{ concurrentWarning?: string }>(root, {
 					op: "reset_turn",
 					cwd: ctx.cwd,
 					sessionId: resolveSessionId(ctx),
 					userPrompt: event.prompt,
 				});
+				if (typeof res?.concurrentWarning === "string" && res.concurrentWarning.trim()) {
+					concurrentWarning = res.concurrentWarning.trim();
+				}
 			}
 		}
 		if (event.reason === "revive") return;
-		if (event.systemPrompt.some(block => typeof block === "string" && block.includes(LIFECYCLE_POLICY_MARKER))) return;
-		return { systemPrompt: [...event.systemPrompt, LIFECYCLE_POLICY_BLOCK] };
+		const hasMarker = event.systemPrompt.some(block => typeof block === "string" && block.includes(LIFECYCLE_POLICY_MARKER));
+		const additions: string[] = [];
+		if (!hasMarker) additions.push(LIFECYCLE_POLICY_BLOCK);
+		if (concurrentWarning) additions.push(concurrentWarning);
+		if (additions.length === 0) return;
+		return { systemPrompt: [...event.systemPrompt, ...additions] };
 	});
 
 	pi.on("tool_call", (event, ctx) => {
@@ -578,6 +591,17 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 
 			if (event.toolName === "ask") {
 				if (askWarnedInCurrentTurn) return;
+				const rawAsk = (event.input ?? {}) as { questions?: unknown };
+				const qCount = Array.isArray(rawAsk.questions) ? rawAsk.questions.length : 0;
+				if (qCount > 3) {
+					askWarnedInCurrentTurn = true;
+					return {
+						block: true,
+						reason:
+							"[ask-anti-bundling] Không nhồi quá 3 câu hỏi trong 1 lần gọi 'ask'. " +
+							"Hãy tự chốt toàn bộ câu Vùng Xanh/Vàng hoặc câu đã rõ từ yêu cầu/OPINION.md, chỉ giữ lại 1-2 câu Vùng Đỏ thực sự rồi gọi lại nếu thật cần thiết.",
+					};
+				}
 				const root = findRepoRoot(ctx.cwd);
 				if (!root) return;
 				const state = reconstructMainState(ctx.sessionManager.getBranch());
@@ -662,6 +686,7 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 				sessionId: resolveSessionId(ctx),
 				toolName: event.toolName,
 				input: event.input ?? {},
+				isError: Boolean(event.isError),
 			});
 			const notices = Array.isArray(res?.notices)
 				? res.notices.filter((n): n is string => typeof n === "string" && n.trim().length > 0)
@@ -923,9 +948,28 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 
 	pi.on("session_stop", (event, ctx) => {
 		try {
-			if (ctx.agent.kind !== "main") return;
 			if (ctx.agent.id === "advisor" || ctx.agent.name === "advisor") return;
 			if (event.signal?.aborted) return;
+
+			if (ctx.agent.kind === "sub") {
+				if (ctx.agent.name !== "frontend-specialist" && ctx.agent.name !== "backend-specialist") return;
+				if (event.stop_hook_active) return;
+				const root = findRepoRoot(ctx.cwd);
+				if (!root) return;
+				const subGate = callOmpLifecycle<{ decision?: string; reason?: string }>(root, {
+					op: "subagent_stop_gate",
+					cwd: ctx.cwd,
+					sessionId: resolveSessionId(ctx, event.session_id),
+					agentName: ctx.agent.name,
+					lastAssistantText: extractMessageText(event.last_assistant_message),
+					stopHookActive: Boolean(event.stop_hook_active),
+				});
+				if (subGate?.decision === "block" && typeof subGate.reason === "string" && subGate.reason.length > 0) {
+					return { decision: "block", reason: subGate.reason };
+				}
+				return;
+			}
+			if (ctx.agent.kind !== "main") return;
 
 			const root = findRepoRoot(ctx.cwd);
 			if (!root) return;
@@ -980,12 +1024,7 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 
 			const branch = ctx.sessionManager?.getBranch?.() ?? [];
 			const state = reconstructMainState(branch);
-			const taskList = Object.values(state.tasks);
-			const dispatchedRefs = taskList.map(t => t.activeContract?.contractRef).filter((x): x is string => Boolean(x));
-			const completedRefs = taskList
-				.filter(t => t.status === "completed")
-				.map(t => t.activeContract?.contractRef)
-				.filter((x): x is string => Boolean(x));
+			void state;
 			const lastAssistantText = extractMessageText(event.last_assistant_message);
 			const sessionId = resolveSessionId(ctx, event.session_id);
 
@@ -994,6 +1033,7 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 				cwd: ctx.cwd,
 				sessionId,
 				lastAssistantText,
+				stopHookActive: Boolean((event as { stop_hook_active?: unknown }).stop_hook_active),
 				signalAborted: Boolean(event.signal?.aborted),
 			});
 

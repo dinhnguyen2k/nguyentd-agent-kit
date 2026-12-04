@@ -57,15 +57,15 @@ Classify work before loading broad context or adding coordination:
 
 | Tier | Default context and gate |
 | --- | --- |
-| `fast` | Source + nearest test/pattern; static LSP diagnostics; validation `ON-DEMAND ONLY` |
-| `standard` | Selective rule/skill/context; static LSP diagnostics; validation `ON-DEMAND ONLY` |
+| `fast` | Source + nearest test/pattern; static LSP + narrow build/typecheck; test suites `ON-DEMAND ONLY` |
+| `standard` | Selective rule/skill/context; static LSP + narrow build/typecheck; test suites `ON-DEMAND ONLY` |
 | `governed` | Task Manifest, explicit ownership; independent `verifier` only on explicit user request |
 
 Fast and standard lanes are preserved for routine, low-risk work without manifest
-overhead. **All validation commands** (`dotnet build/test`, `vitest`, `playwright test`,
-`eslint`, `fast-check.sh`, `ci-parity.sh`) are **ON-DEMAND ONLY** (`AI_RULES.md` §2):
-they run only when the user explicitly requests the action by name. Without an explicit
-request, hand off with `Validation: not run - not requested`.
+overhead. **Test suites and destructive/release checks** (`dotnet test`, `vitest`, `playwright test`,
+`eslint`, `ci-parity.sh`) are **ON-DEMAND ONLY** (`AI_RULES.md` §2):
+they run only when the user explicitly requests the action by name. Narrow build/typecheck
+and `check-i18n-gate.mjs` may run before handoff; full test suites require explicit request.
 
 Only governed work follows the manifest contract in
 `.agent/contracts/task-manifest.schema.json`:
@@ -81,7 +81,7 @@ in `TASK-*.md` with `task-contract` blocks (validated by `cogain-fast task-contr
 Governed task manifests are derived from canonical TASK metadata rather than edited by hand.
 
 Task checkpoints and verification:
-- CI verification runs only on explicit user request via `.agent/scripts/ci-parity.sh` (rule R8).
+- Full CI verification runs on explicit user request or MR submission via `.agent/scripts/ci-parity.sh`.
 - Explicit task-contract checkpoints (`gate-supersession` / `gate-completion`) are owned by `orchestrator`/`maintainer`.
 - Parallel work requires disjoint write paths. The verifier is read-only and returns `pass`,
   `fail`, or `blocked` with command evidence; it never repairs the source under review.

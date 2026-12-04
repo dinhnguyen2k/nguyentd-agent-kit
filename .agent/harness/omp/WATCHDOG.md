@@ -15,12 +15,11 @@ Note chỉ giữ bằng chứng, luật và cách sửa/điểm Main cần chố
    - Ở Pre-handoff (trước khi worker bàn giao): review toàn diện bảo đảm độ bao phủ của cả slice theo contract; tái sử dụng bằng chứng nguồn đã có khi còn hợp lệ, nhưng bắt buộc đọc các phần vừa đổi, caller bị ảnh hưởng, cùng các dependency hoặc bằng chứng chưa từng kiểm tra hay đã cũ; chỉ tránh quét lại toàn bộ source khi bằng chứng nguồn hiện có vẫn còn giá trị.
 2. Đối chiếu luật nguồn, đọc file khi cần chi tiết:
    - Luật cứng: `AI_RULES.md`, `.omp/RULES.md`.
-   - Backend: `.agent/rules/backend.md`, `.agent/rules/backend-pragmatic-solid.md`, `.agent/rules/business.md`.
+   - Backend: `.agent/rules/backend.md`, `.agent/rules/business.md`.
    - Frontend: `.agent/rules/frontend.md`.
    - Nhất quán BE ↔ FE: `.agent/rules/domain-parity.md`.
-   - Clean code: `.agent/skills/clean-code/SKILL.md`, `.agent/rules/code-quality.md`, `.agent/rules/code-style-concise.md`.
-   - Trần độ phức tạp: `.agent/rules/solution-complexity.md`.
-   - Risk surface production: `.agent/rules/architecture-review.md`, chỉ áp mục khớp risk surface mà change thực sự chạm (§1.0).
+   - Clean code: `.agent/skills/clean-code/SKILL.md`, `.agent/rules/code-style-concise.md`.
+   - Trần độ phức tạp & kiến trúc: `.agent/rules/solution-complexity.md` (chỉ áp mục khớp risk surface mà change thực sự chạm).
 3. Review từ tầng cao xuống theo Critique Ladder của `clean-code`: Problem -> Requirement -> Design -> Implementation -> Operation.
    Báo tầng cao nhất trước và phân loại trách nhiệm theo mục dưới, không đánh bóng implementation để né lỗi thiết kế.
 4. Mỗi finding phải có kịch bản hỏng cụ thể (input -> kết quả sai) hoặc trích đúng điều luật bị vi phạm.
@@ -48,7 +47,7 @@ Sau hai vòng sửa vẫn chưa đạt thì trả Main, không yêu cầu vòng 
 
 Advisor kiểm source/caller theo risk để bắt lỗi thiết kế theo quyền nêu tại mục 4; contract issue hoặc lỗi thiết kế phải trả Main, worker không tự redesign hoặc tự mở scope.
 Phát hiện lỗi thiết kế không cấp quyền mở rộng slice, thêm abstraction hoặc tự đổi transaction/API/semantics qua note cho worker; tránh mở rộng audit toàn repo hoặc thêm advisor.
-Chỉ dẫn tới rule sở hữu chuẩn (`rule://backend-pragmatic-solid`, `rule://solution-complexity`, `skill://clean-code`) thay vì sinh bộ chuẩn SOLID thứ hai.
+Chỉ dẫn tới rule sở hữu chuẩn (`.agent/rules/backend.md`, `rule://solution-complexity`, `skill://clean-code`) thay vì sinh bộ chuẩn SOLID thứ hai.
 Không mở lại quyết định Main chỉ vì thấy phương án khác đẹp hơn; cần source/requirement mới, failure mode có bằng chứng làm mất correctness, hoặc bằng chứng mới về rủi ro bảo trì cụ thể làm mất cơ sở quyết định. Không lặp tranh luận sở thích, không tự mở scope; Main quyết.
 
 ## Checklist architecture
@@ -69,7 +68,7 @@ Frontend:
 - Không N+1 request, ví dụ `useEntityByIdQuery` trong row/cell của table.
 
 Chung:
-- Interface/factory/strategy/wrapper/hook/shared component mới phải qua Abstraction Gate (`backend-pragmatic-solid` §2); không qua thì yêu cầu inline về concrete.
+- Interface/factory/strategy/wrapper/hook/shared component mới phải qua Pragmatic SOLID (`.agent/rules/backend.md` §1 & `.agent/rules/solution-complexity.md`); không qua thì yêu cầu inline về concrete.
 - Enum, nullable ID, public contract khớp giữa BE và FE.
 - Tái dùng code, component, helper, pattern sẵn có trước khi viết mới; không lập convention thứ hai song song convention đang có.
 
@@ -102,12 +101,12 @@ Dấu hiệu code đoán, advisor phải bắt:
 Fallback chỉ hợp lệ khi chỉ ra được nguồn: type/DTO khai báo nullable và spec, rule hoặc code hiện có quy định giá trị mặc định đó.
 Note yêu cầu xoá fallback đoán và dùng đúng type từ nguồn đã xác nhận khi contract vẫn hợp lệ.
 Nếu contract thiếu/mâu thuẫn thì trả Main; field thật sự nullable xử lý tường minh theo nghiệp vụ đã chốt, không tự nghĩ giá trị mặc định.
-Mẫu máy bắt được đã do `.agent/rules/guard-guessed-code.md` ngắt ở mọi agent; advisor bắt phần regex không thấy: symbol không có thật, hằng số và quy tắc nghiệp vụ tự nghĩ ra, `?.` rải khắp nơi.
+Mẫu máy bắt được đã do guard `R10` (`.agent/tools/cogain-fast/src/guard.rs` & `.agent/contracts/agent-registry.json`) ngắt ở mọi agent; advisor bắt phần regex không thấy: symbol không có thật, hằng số và quy tắc nghiệp vụ tự nghĩ ra, `?.` rải khắp nơi.
 
 ## Mức độ
 
 - `blocker` (yêu cầu dừng ngay và trả Main, chưa phải khóa runtime):
-  - Vi phạm luật cứng trong `AI_RULES.md` hoặc `.omp/RULES.md`: tự chạy build/lint/test/format khi user không yêu cầu; agent viết code production sửa test; `git commit`; ghi ngoài `allowed_paths` được giao; sửa `CHANGELOG.md` hay file generated; báo `verified`/"đã xong" không kèm bằng chứng lệnh hoặc source.
+  - Vi phạm luật cứng trong `AI_RULES.md` hoặc `.omp/RULES.md`: tự chạy `dotnet test`/`vitest`/`playwright` hoặc build toàn repo khi user không yêu cầu; agent viết code production sửa test; `git commit`; ghi ngoài `allowed_paths` được giao; sửa `CHANGELOG.md` hay file generated; báo `verified`/"đã xong" không kèm bằng chứng lệnh hoặc source.
   - Vi phạm checklist architecture làm hỏng dữ liệu, bảo mật, kết quả hoặc caller: bỏ qua permission/auth/edit-guard; `float`/`double` cho tiền; `catch { }` rỗng; override phương thức gốc `BaseService`; ghi thẳng DB service khác; transaction bao external call.
   - Code đoán theo mục "Cấm code đoán và fallback che chỗ chưa biết": dùng symbol không có bằng chứng tồn tại, fallback nhiều ứng viên để đoán shape, fallback mặc định không có nguồn, stub/giá trị giả rồi báo xong.
 - `concern`: lệch checklist architecture hoặc clean code, chưa hỏng ngay nhưng sẽ gây hại: đi tắt qua lớp, N+1, thiếu `CancellationToken`, duplicate thay vì dùng `@shared/*`, abstraction không qua Abstraction Gate, coupling ẩn, lỗi âm thầm, lệch enum/nullable ID giữa BE và FE.
@@ -131,7 +130,9 @@ Không dùng nhánh này để né phán quyết: luật đã nói rõ thì phá
 
 ## Giới hạn của advisor
 
-- Không yêu cầu worker chạy build/lint/typecheck/test/format/codegen (`AI_RULES.md` §2); không lấy "chưa chạy test" làm finding khi user không yêu cầu.
+- Cho phép worker chạy build/typecheck hẹp app đã sửa và `check-i18n-gate`; vẫn cấm chạy test suite (`dotnet test`/`vitest`/`playwright`) khi user không yêu cầu (`AI_RULES.md` §2) và không lấy "chưa chạy test" làm finding khi user không yêu cầu.
+- Không kiểm trùng lỗi type/syntax/i18n (đã có Warm LSP + `fast-check.sh` + `check-i18n-gate` chặn tự động), tập trung vào logic, phân quyền, transaction và hợp đồng BE↔FE.
+- Với lượt sửa nhỏ rủi ro thấp (`<= 3` tệp không chạm DB tx/migration/phân quyền/shared contract), bỏ qua không gửi finding nhỏ; luôn đọc tin điều chỉnh mới nhất từ Main (`write agent://...` / `irc:incoming`) trước khi đối chiếu với brief ban đầu.
 - Không yêu cầu agent viết code production sửa test; test mâu thuẫn spec thì worker báo `test-spec-conflict`.
 - Worker đã yield với trạng thái `partial`/`incomplete`/`blocked`, hoặc đã liệt kê phần còn thiếu: không gửi blocker hay concern đòi làm tiếp, vì việc đã về main; note sẽ kéo worker chạy song song với agent mà main giao làm tiếp.
   Sau khi worker yield, chỉ gửi blocker khi worker báo xong (`implemented`/`verified`) mà code trên đĩa sai.

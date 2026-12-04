@@ -9,9 +9,9 @@ agents: main
 Mọi quy tắc gốc, cổng an toàn và định tuyến vai trò tuân theo `AI_RULES.md` và `AGENTS.md` (không chép lặp lại tại đây).
 File này quy định 6 cơ chế điều phối đặc thù của runtime Oh-My-Pi:
 
-1. **Chẩn đoán `xd://lsp` & Shared Warm LSP trước bàn giao**:
-   - Agent sửa code có thể kiểm tra ngay trong lúc sửa qua `cogain-lsp check <files>` (Warm Daemon dùng `tsgo` + `csharp-ls`, đồng bộ trực tiếp đĩa theo `sha1`) hoặc gọi `xd://lsp` cuối slice (`timeout: 8`, không dùng glob). Nếu quá hạn/lỗi thì dừng ngay không `reload`, đối chiếu tĩnh chữ ký khai báo gốc/caller và báo `LSP: timeout (circuit-open, skipped remaining files)`.
-   - `circuit-open` nghĩa là **chưa kiểm**, không phải sạch: worker tự rà thứ tự khai báo (biến/hook dùng trước `const` khai báo, TDZ `TS2448`) trên mọi tệp đã sửa; Main nghiệm thu bằng cách đọc đủ diff **mọi** tệp đã đổi (không chỉ schema/type) và ghi rủi ro `LSP chưa kiểm` vào báo cáo, đề xuất user cho chạy typecheck nhanh app bị sửa (escaped-defect 2026-11-23).
+1. **Chẩn đoán Warm LSP & Build/Typecheck hẹp trước bàn giao**:
+   - Agent sửa code kiểm tra qua `cogain-lsp check <files>` (Warm Daemon dùng `tsgo` + `csharp-ls`, đồng bộ theo SHA256). Nếu LSP lỗi hoặc timeout thì dừng ngay không lặp lại, chạy build/typecheck hẹp app đã sửa để chặn lọt lỗi.
+   - Trước khi báo hoàn thành slice code: **FE** chạy `bash frontend/fast-check.sh <app> --quick` (+ `node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file <files>` nếu sửa text/UI); **BE** chạy `dotnet build <csproj> --no-restore` (giữ nguyên cấm test suite khi chưa được giao).
 2. **Giao persisted TASK & Sửa lỗi nhẹ không làm phình kế hoạch**:
    - Với task nhiều slice dùng `.agent/planning/<slug>/`, Main truyền đúng 2 dòng `contract_ref` và `contract_version` để hook `dispatch-contract.ts` tự chèn brief đầy đủ từ canonical TASK.
    - Các lượt vá lỗi biên dịch nội bộ (`BuildFix`) giữ nguyên phạm vi và tiêu chí nghiệm thu gốc được phép giao bằng block `json dispatch-contract` inline gọn, không cần tăng `contract_version` hay chạy supersession lặp lại.
@@ -24,6 +24,6 @@ File này quy định 6 cơ chế điều phối đặc thù của runtime Oh-My
    - *Chặng 3 (Đóng băng ghi, Tự kiểm cục bộ & Fan-Out `--no-build` Shards)*: **Cấm tuyệt đối** chạy writer sửa mã trong lúc `verifier`/`test-author` đang build/test. Khi user đã cho phép chạy test: cấp `permitted_checks` cho `test-author` tự chạy xanh cục bộ trước khi bàn giao; ở cổng chốt cuối, sau 1 lượt Compile Gate có thể fan-out song song: (a) 1 shard đọc diff/anti-gaming (`reviewer`), (b) tối đa 2 shard Pure Unit (`dotnet test --no-build --no-restore -nodeReuse:false -- xUnit.MaxParallelThreads=4`), và (c) **đúng 1 shard tuần tự** cho nhóm Testcontainers Postgres (`ServiceDesk.IntegrationTests` + `Excel.UnitTests` `MasterDataImport`, `-- xUnit.MaxParallelThreads=2`, không chạy chồng lên `tsgo`).
 5. **Chạy xuyên suốt qua đêm & Cấm `ask` chặn luồng (`Non-Blocking Overnight Queue`)**:
    - Ngay khi nghiệm thu xong một phần, gọi ngay tool thực thi phần sẵn sàng kế tiếp trong cùng lượt; cấm dừng lượt sau báo cáo trung gian (hook `session_stop` tự giữ nhịp kèm cầu chì chống lặp).
-   - Khi còn mục `todo` hoặc `TASK` độc lập chưa làm, hook chặn gọi tool `ask` đồng bộ: mọi vướng mắc Vùng Đỏ hoặc lỗi công cụ cục bộ ở 1 nhánh phải ghi vào `Hộp thư Quyết định`, treo riêng nhánh đó và chạy hết các nhánh độc lập còn lại.
+   - Khi còn mục `todo` hoặc `TASK` độc lập chưa làm, hook chặn gọi tool `ask` đồng bộ: mọi vướng mắc Vùng Đỏ hoặc lỗi công cụ cục bộ ở 1 nhánh phải ghi vào `Hộp thư Quyết định`, treo riêng nhánh đó và chạy hết các nhánh độc lập còn lại. Cấm gọi `ask` cho Vùng Xanh/Vàng hoặc điều đã rõ từ yêu cầu/`OPINION.md`, và cấm nhồi quá 3 câu hỏi trong 1 lần gọi `ask`.
 6. **Khóa ngôn ngữ Tiếng Việt & Vệ sinh ngữ cảnh**:
    - Dù qua bao nhiêu lần nén ngữ cảnh (`/compact`), mọi câu trả lời và thông báo tiến độ gửi user **bắt buộc dùng Tiếng Việt có dấu đầy đủ** (`AI_RULES.md §8`), cấm trượt sang Tiếng Anh.

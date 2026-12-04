@@ -64,8 +64,7 @@ Do not repeat scope/acceptance/checks between canonical metadata and prose; gene
 1. Main chỉ dispatch sau khi đủ Điều kiện dispatch; giải quyết quyết định mở và nghiệm thu prerequisite trước slice phụ thuộc.
    Dispatch/packet theo protocol tại plan; worker chỉ nhận contract hiện hành, đọc source/pattern/tests theo risk và triển khai recipe.
    Source trái contract, thiếu symbol hoặc dependency không đáp ứng invariant thì trả Main; không redesign hoặc ghép acceptance từ TASK cha/lịch sử.
-2. The worker returns source evidence and validation status. It runs a command only
-   when the user explicitly authorized that action and scope.
+2. The worker returns source evidence, narrow build/typecheck status (`dotnet build --no-restore`, `fast-check.sh <app> --quick`, `check-i18n-gate.mjs`), and test-suite status (runs test suites only when user explicitly authorized that action and scope).
 3. The coordinator verifies returned source evidence against canonical TASK `allowed_paths`, `Reuse`, and `Acceptance`. Với bậc `governed` hoặc đợt chạy nhiều nhánh song song, Main bắt buộc thực hiện **Đối chiếu Khớp nối Liên nhánh (`Cross-Slice Seam & Parity Check`)** ngay khi thu bài (kiểm tra khớp ranh giới transaction ngoài - compensation trong, đúng chính xác chữ hoa/thường của query key prefix hiện hữu, không ghi đè callback bước duyệt, khớp tuyệt đối enum/nullability BE ↔ FE và đủ 100% caller dùng chung). Khi chạm `.tsx`/UI mới hoặc tái thiết kế, chạy `cogain-fast ui-audit --strict` trước khi nghiệm thu và kiểm `D11` (`checklist/ui-ux.md`) / Visual Gate Playwright khi được yêu cầu. Code review is performed only when explicitly requested by the user (using `code-reviewer` or optional read-only `reviewer`).
 4. When independent verification is active for governed work or explicitly requested, the read-only `verifier` checks a derived v2 manifest against canonical TASK and independently checks its criteria, returning
    `pass`, `fail`, or `blocked` with evidence.
@@ -75,14 +74,12 @@ Do not repeat scope/acceptance/checks between canonical metadata and prose; gene
    On `blocked`, preserve the reason as a residual risk and request the missing authority/input.
    User đổi requirement được ghi riêng, không đánh đồng với lỗi plan hoặc implementation.
 
-For every lane, **DO NOT RUN build, lint, typecheck, format, restore, code generation,
-tests, or browser checks automatically. ON-DEMAND ONLY.** Add a command to the
-manifest only when the user explicitly requests that validation action by name.
-The manifest, governed classification, or verifier role cannot grant permission on
-the user's behalf. Otherwise report `implemented - validation not requested` and
-perform only read-only source/criteria review.
-No automatic CI execution is permitted. When the user explicitly authorizes CI/build validation,
-`.agent/scripts/ci-parity.sh` is run under the `verifier` or `maintainer` role (`AI_RULES.md` §2); guard R8 blocks every direct build by main/worker.
+For every lane, **DO NOT RUN test suites, browser checks, lint/format, or EF migrations automatically (`dotnet test`, `vitest`, `playwright`). ON-DEMAND ONLY.** Add a test command to the
+manifest only when the user explicitly requests that test action by name.
+The manifest, governed classification, or verifier role cannot grant test-suite permission on
+the user's behalf. Narrow build/typecheck (`dotnet build --no-restore`, `fast-check.sh <app> --quick`, `check-i18n-gate.mjs`) IS allowed before handoff; report test-suite status accurately (`test suite not run - not requested` if not requested).
+No automatic full-repo CI execution is permitted without request or MR submission. When the user explicitly authorizes CI validation,
+`.agent/scripts/ci-parity.sh` is run cleanly (`AI_RULES.md` §2).
 Do not infer CI pass from unexecuted, blocked-user, or waived states.
 
 ## Failure Conditions

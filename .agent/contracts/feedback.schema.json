@@ -10,7 +10,7 @@
     "v": { "const": 1 },
     "id": { "type": "string", "pattern": "^FB-[0-9]{8}-[0-9]{2,}$" },
     "at": { "type": "string", "minLength": 10 },
-    "source": { "enum": ["manual-test", "review", "merge-gate", "guard-fp", "prod"] },
+    "source": { "enum": ["manual-test", "review", "merge-gate", "guard-fp", "prod", "user-decision"] },
     "escaped": { "type": "boolean" },
     "scope": {
       "type": "object",
@@ -30,7 +30,7 @@
       "additionalProperties": false,
       "required": ["type"],
       "properties": {
-        "type": { "enum": ["abstraction", "exemplar", "cleanup", "r10", "test-case", "ui-gate", "skill", "none"] },
+        "type": { "enum": ["abstraction", "exemplar", "cleanup", "r10", "test-case", "ui-gate", "skill", "opinion", "rule", "none"] },
         "ref": { "type": ["string", "null"] }
       }
     },

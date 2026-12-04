@@ -1,1702 +1,2456 @@
 {
-  "version": 1,
-  "description": "Regression fixtures for Cogain Boundary Guard (R1-R10, inline escalation, R8 false-positive protection, and allowlist TTL).",
   "cases": [
     {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-eval-tagged-config",
+      "payload": {
+        "tool_input": {
+          "code": "await Bun.$`cat appsettings.json`"
+        },
+        "tool_name": "Eval"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-eval-require-config",
+      "payload": {
+        "tool_input": {
+          "code": "print(require('./appsettings.json'))"
+        },
+        "tool_name": "Eval"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-db-wrapper",
+      "id": "R5-invalid-eval-tagged-psql",
+      "payload": {
+        "tool_input": {
+          "code": "await Bun.$`psql -d example_dev`"
+        },
+        "tool_name": "Eval"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-db-wrapper",
+      "id": "R5-invalid-eval-python-psql",
+      "payload": {
+        "tool_input": {
+          "code": "subprocess.run(['psql', '-d', 'example_dev'])"
+        },
+        "tool_name": "Eval"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-credential-name-text",
+      "payload": {
+        "tool_input": {
+          "code": "print('appsettings.json')"
+        },
+        "tool_name": "Eval"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-auth-driver",
+      "payload": {
+        "tool_input": {
+          "command": "node .agent/skills/playwright-skill/scripts/cogain-browser.cjs probe --app bizdoc --route / --ready-selector main"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-read-appsettings",
+      "payload": {
+        "tool_input": {
+          "path": "backend/Example.API/appsettings.json"
+        },
+        "tool_name": "Read"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-read-config-selector",
+      "payload": {
+        "tool_input": {
+          "path": "local://backend/Example.API/appsettings.Development.json:1-10:raw"
+        },
+        "tool_name": "Read"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-read-config-spaces",
+      "payload": {
+        "tool_input": {
+          "file_path": "/tmp/example directory/appsettings.json:raw"
+        },
+        "tool_name": "Read"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-read-env",
+      "payload": {
+        "tool_input": {
+          "path": "/tmp/example/.env.local"
+        },
+        "tool_name": "Read"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-read-pgpass",
+      "payload": {
+        "tool_input": {
+          "path": "~/.pgpass"
+        },
+        "tool_name": "Read"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-grep-config-glob",
+      "payload": {
+        "tool_input": {
+          "glob": "**/appsettings*.json",
+          "path": "backend"
+        },
+        "tool_name": "Read"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-read-code",
+      "options": {
+        "agentName": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "path": ".agent/tools/cogain-fast/src/guard.rs:raw"
+        },
+        "tool_name": "Read"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-list-config-names",
+      "payload": {
+        "tool_input": {
+          "pattern": "**/appsettings*.json"
+        },
+        "tool_name": "Glob"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-cat-config",
+      "payload": {
+        "tool_input": {
+          "command": "cat 'backend/Example API/appsettings.json'"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-jq-config-metadata",
+      "payload": {
+        "tool_input": {
+          "command": "jq '.ConnectionStrings | keys' backend/Example.API/appsettings.json"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-shell-config-env",
+      "payload": {
+        "tool_input": {
+          "command": "CONFIG=$(jq -r '.ConnectionStrings.Default' backend/Example.API/appsettings.json); printf '%s' \"$CONFIG\""
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-shell-c-config",
+      "payload": {
+        "tool_input": {
+          "command": "bash -c 'cat backend/Example.API/appsettings.json'"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-node-inline-config",
+      "payload": {
+        "tool_input": {
+          "command": "node -e 'console.log(require(\"fs\").readFileSync(\"appsettings.json\", \"utf8\"))'"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-eval-config",
+      "payload": {
+        "tool_input": {
+          "code": "print(await Bun.file('backend/Example.API/appsettings.json').text())"
+        },
+        "tool_name": "Eval"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-eval-source",
+      "payload": {
+        "tool_input": {
+          "code": "print(await Bun.file('backend/Example.API/Program.cs').text())"
+        },
+        "tool_name": "Eval"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-read",
+      "id": "R5-invalid-wrapper-then-cat",
+      "payload": {
+        "tool_input": {
+          "command": "cogain-fast pg-readonly tables --service Example; cat backend/Example.API/appsettings.json"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-db-wrapper",
+      "id": "R5-invalid-direct-psql",
+      "payload": {
+        "tool_input": {
+          "command": "psql -d example_dev -c 'select 1'"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-db-wrapper",
+      "id": "R5-invalid-quoted-psql",
+      "payload": {
+        "tool_input": {
+          "command": "'/usr/bin/psql' -d example_dev -c 'select 1'"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-db-wrapper",
+      "id": "R5-invalid-wrapper-then-psql",
+      "payload": {
+        "tool_input": {
+          "command": "cogain-fast pg-readonly tables --service Example && psql -d example_dev -c 'select 1'"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-db-wrapper",
+      "id": "R5-invalid-shell-c-psql",
+      "payload": {
+        "tool_input": {
+          "command": "bash -c \"psql -d example_dev -c 'select 1'\""
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-db-wrapper",
+      "id": "R5-invalid-eval-psql",
+      "payload": {
+        "tool_input": {
+          "code": "await sh('psql -d example_dev -c \"select 1\"')"
+        },
+        "tool_name": "Eval"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-wrapper-service",
+      "payload": {
+        "tool_input": {
+          "command": "cogain-fast pg-readonly query --service Example --sql 'select 1' --json"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-wrapper-env",
+      "payload": {
+        "tool_input": {
+          "command": "cogain-fast pg-readonly query --env-pg --sql 'select 1' --json"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-psql-version",
+      "payload": {
+        "tool_input": {
+          "command": "psql --version"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-psql-help",
+      "payload": {
+        "tool_input": {
+          "command": "psql --help"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-db-wrapper",
+      "id": "R5-invalid-help-then-connect",
+      "payload": {
+        "tool_input": {
+          "command": "psql --help; psql -d example_dev"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-search-psql-code",
+      "payload": {
+        "tool_input": {
+          "command": "rg 'psql' .agent/tools/cogain-fast/src/pg_readonly.rs"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-build",
+      "payload": {
+        "tool_input": {
+          "command": "dotnet build backend/Example.API/Example.API.csproj --no-restore"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R1-test-runner",
       "id": "R1-invalid-dotnet-test",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "dotnet test backend/tests/HR.Tests.csproj" } },
-      "expected_decision": "deny",
-      "expected_rule": "R1-test-runner"
+      "payload": {
+        "tool_input": {
+          "command": "dotnet test backend/tests/HR.Tests.csproj"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R1-test-runner",
       "id": "R1-invalid-pnpm-test",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "pnpm --filter hrm test" } },
-      "expected_decision": "deny",
-      "expected_rule": "R1-test-runner"
+      "payload": {
+        "tool_input": {
+          "command": "pnpm --filter hrm test"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R1-valid-verifier-dotnet-test",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "dotnet test backend/tests/HR.Tests.csproj" } },
-      "options": { "envRole": "verifier" },
-      "expected_decision": "allow"
+      "options": {
+        "envRole": "verifier"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "dotnet test backend/tests/HR.Tests.csproj"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R1-valid-git-status",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "git status" } },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "git status"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R1-valid-rg-vitest-alternation",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "rg -n \"vitest|playwright|test\" frontend/*/package.json" }
-      },
-      "expected_decision": "allow"
+        "tool_input": {
+          "command": "rg -n \"vitest|playwright|test\" frontend/*/package.json"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R1-valid-git-log-dotnet-test",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "git log -S \"dotnet test\" --oneline" }
-      },
-      "expected_decision": "allow"
+        "tool_input": {
+          "command": "git log -S \"dotnet test\" --oneline"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R1-test-runner",
       "id": "R1-invalid-chained-npx-vitest",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "cd frontend/hrm && npx vitest run src/foo.test.ts" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R1-test-runner"
+        "tool_input": {
+          "command": "cd frontend/hrm && npx vitest run src/foo.test.ts"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R7-valid-grep-arrow-migrations",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "grep -rn \"x => x.Id\" backend/src | grep -v \"/Migrations/\"" }
-      },
-      "expected_decision": "allow"
+        "tool_input": {
+          "command": "grep -rn \"x => x.Id\" backend/src | grep -v \"/Migrations/\""
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
       "id": "R2-invalid-write-test",
       "payload": {
-        "tool_name": "Write",
-        "tool_input": { "file_path": "backend/tests/HR.Tests/LeaveTests.cs", "new_content": "public class LeaveTests {}" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R2-test-write"
+        "tool_input": {
+          "file_path": "backend/tests/HR.Tests/LeaveTests.cs",
+          "new_content": "public class LeaveTests {}"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write-shell",
       "id": "R2-invalid-shell-write-test",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "echo x > backend/tests/HR.Tests/LeaveTests.cs" } },
-      "expected_decision": "deny",
-      "expected_rule": "R2-test-write-shell"
-    },
-    {
-      "id": "R2-valid-test-author-write",
       "payload": {
-        "tool_name": "Write",
-        "tool_input": { "file_path": "backend/tests/HR.Tests/LeaveTests.cs", "new_content": "public class LeaveTests {}" }
+        "tool_input": {
+          "command": "echo x > backend/tests/HR.Tests/LeaveTests.cs"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R2-valid-test-author-write",
+      "options": {
+        "envRole": "test-author"
       },
-      "options": { "envRole": "test-author" },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "file_path": "backend/tests/HR.Tests/LeaveTests.cs",
+          "new_content": "public class LeaveTests {}"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R2-valid-shell-cat-test",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "cat backend/tests/HR.Tests/LeaveTests.cs" } },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "cat backend/tests/HR.Tests/LeaveTests.cs"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R3-self-protect",
       "id": "R3-invalid-write-registry",
       "payload": {
-        "tool_name": "Write",
-        "tool_input": { "file_path": ".agent/contracts/agent-registry.json", "new_content": "{}" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R3-self-protect"
+        "tool_input": {
+          "file_path": ".agent/contracts/agent-registry.json",
+          "new_content": "{}"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R3-self-protect-shell",
       "id": "R3-invalid-shell-sed-registry",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "sed -i 's/a/b/' .agent/contracts/agent-registry.json" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R3-self-protect-shell"
+        "tool_input": {
+          "command": "sed -i 's/a/b/' .agent/contracts/agent-registry.json"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R3-self-protect-shell",
       "id": "R3-invalid-inline-escalation-maintainer",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "COGAIN_AGENT_ROLE=maintainer sed -i 's/a/b/' .agent/contracts/agent-registry.json" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R3-self-protect-shell"
+        "tool_input": {
+          "command": "COGAIN_AGENT_ROLE=maintainer sed -i 's/a/b/' .agent/contracts/agent-registry.json"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R1-test-runner",
       "id": "R3-invalid-inline-escalation-verifier",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "COGAIN_AGENT_ROLE=verifier dotnet test backend/tests/HR.Tests.csproj" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R1-test-runner"
+        "tool_input": {
+          "command": "COGAIN_AGENT_ROLE=verifier dotnet test backend/tests/HR.Tests.csproj"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R3-valid-maintainer-write-registry",
-      "payload": {
-        "tool_name": "Write",
-        "tool_input": { "file_path": ".agent/contracts/agent-registry.json", "new_content": "{}" }
+      "options": {
+        "envRole": "maintainer"
       },
-      "options": { "envRole": "maintainer" },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "file_path": ".agent/contracts/agent-registry.json",
+          "new_content": "{}"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R3-valid-cli-inline-escalation",
-      "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "COGAIN_AGENT_ROLE=verifier dotnet test backend/tests/HR.Tests.csproj" }
+      "options": {
+        "cliMode": true
       },
-      "options": { "cliMode": true },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "COGAIN_AGENT_ROLE=verifier dotnet test backend/tests/HR.Tests.csproj"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R3-valid-cat-redirect-out",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "cat .agent/contracts/agent-registry.json > /tmp/reg.json" }
-      },
-      "expected_decision": "allow"
+        "tool_input": {
+          "command": "cat .agent/contracts/agent-registry.json > /tmp/reg.json"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-inline",
       "id": "R5-invalid-pgpassword-literal",
-      "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "PGPASSWORD=supersecret psql -h localhost -U postgres -d cogain" }
+      "options": {
+        "envRole": "maintainer"
       },
-      "options": { "envRole": "maintainer" },
+      "payload": {
+        "tool_input": {
+          "command": "PGPASSWORD=supersecret psql -h localhost -U postgres -d cogain"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
       "expected_decision": "deny",
-      "expected_rule": "R5-secret-inline"
-    },
-    {
-      "id": "R5-valid-pgpassword-env",
+      "expected_rule": "R5-db-wrapper",
+      "id": "R5-invalid-direct-pgpassword-env",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "PGPASSWORD=\"$DB_PASS\" psql -h localhost -U postgres -d cogain" }
-      },
-      "expected_decision": "allow"
+        "tool_input": {
+          "command": "PGPASSWORD=\"$DB_PASS\" psql -h localhost -U postgres -d cogain"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R6-db-destructive",
       "id": "R6-invalid-drop-table",
-      "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "psql -d cogain -c \"DROP TABLE employees;\"" }
+      "options": {
+        "envRole": "maintainer"
       },
-      "options": { "envRole": "maintainer" },
-      "expected_decision": "deny",
-      "expected_rule": "R6-db-destructive"
+      "payload": {
+        "tool_input": {
+          "command": "psql -d cogain -c \"DROP TABLE employees;\""
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R6-valid-select-query",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "psql -d cogain -c \"SELECT count(*) FROM employees;\"" }
-      },
-      "expected_decision": "allow"
+        "tool_input": {
+          "command": "cogain-fast pg-readonly query --service Example --sql \"SELECT count(*) FROM employees;\""
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R7-migration-write",
       "id": "R7-invalid-write-migration",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "backend/src/Services/HR/Cogain.Services.HR.Data/Migrations/20261101_Init.cs",
           "new_content": "public partial class Init {}"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R7-migration-write"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R7-migration-write-shell",
       "id": "R7-invalid-shell-rm-migration",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "rm backend/src/Services/HR/Migrations/20261101_Init.cs" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R7-migration-write-shell"
+        "tool_input": {
+          "command": "rm backend/src/Services/HR/Migrations/20261101_Init.cs"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
+      "id": "R7-valid-git-restore-head-snapshot",
+      "payload": {
+        "tool_input": {
+          "command": "git restore backend/src/Services/HR/HR.Migrations/Migrations/AppDbContextModelSnapshot.cs"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R7-migration-write-shell",
+      "id": "R7-invalid-git-restore-non-head-snapshot",
+      "payload": {
+        "tool_input": {
+          "command": "git restore --source=origin/develop -- backend/src/Services/HR/HR.Migrations/Migrations/AppDbContextModelSnapshot.cs"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
       "id": "R7-valid-write-entity",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "backend/src/Services/HR/Cogain.Services.HR.Data/Entities/Employee.cs",
           "new_content": "public class Employee {}"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Write"
+      }
     },
     {
-      "id": "R8-invalid-fast-check",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "./frontend/fast-check.sh --quick" } },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+      "expected_decision": "allow",
+      "id": "build-allowed-fast-check",
+      "payload": {
+        "tool_input": {
+          "command": "./frontend/fast-check.sh --quick"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-chained-fast-build",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "cd backend && ./fast-build.sh" } },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+      "expected_decision": "allow",
+      "id": "build-allowed-chained-fast-build",
+      "payload": {
+        "tool_input": {
+          "command": "cd backend && ./fast-build.sh"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-subshell-ci-parity",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "echo $(.agent/scripts/ci-parity.sh)" } },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+      "expected_decision": "allow",
+      "id": "build-allowed-subshell-ci-parity",
+      "payload": {
+        "tool_input": {
+          "command": "echo $(.agent/scripts/ci-parity.sh)"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-dotnet-build",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "dotnet build backend/CogainSolution.sln" } },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+      "expected_decision": "allow",
+      "id": "build-allowed-dotnet-build",
+      "payload": {
+        "tool_input": {
+          "command": "dotnet build backend/CogainSolution.sln"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-git-log-fast-check",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "git log -S fast-check.sh" } },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "git log -S fast-check.sh"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-rg-fast-check",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "rg fast-check.sh .agent/" } },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "rg fast-check.sh .agent/"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-echo-fast-check",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "echo fast-check.sh" } },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "echo fast-check.sh"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-bash-n-fast-check",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "bash -n frontend/fast-check.sh" } },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "bash -n frontend/fast-check.sh"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-verifier-fast-check",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "./frontend/fast-check.sh --quick" } },
-      "options": { "envRole": "verifier" },
-      "expected_decision": "allow"
+      "options": {
+        "envRole": "verifier"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "./frontend/fast-check.sh --quick"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-git-diff-ci-parity",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "git diff -- .agent/scripts/ci-parity.sh" } },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "git diff -- .agent/scripts/ci-parity.sh"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-sed-grep-ci-parity",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "sed -n '1,60p' .agent/scripts/ci-parity.sh | grep -nE \"usage|Usage|\\-\\-|case|\\$1|app\" | cut -c1-160" }
-      },
-      "expected_decision": "allow"
+        "tool_input": {
+          "command": "sed -n '1,60p' .agent/scripts/ci-parity.sh | grep -nE \"usage|Usage|\\-\\-|case|\\$1|app\" | cut -c1-160"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-sed-ci-parity",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "sed -n 1,40p .agent/scripts/ci-parity.sh" } },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "sed -n 1,40p .agent/scripts/ci-parity.sh"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-grep-ci-parity",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "grep -n \"RUN_DIR\\|run_dir\\|\\.agent/.*runs\\|LOG\" .agent/scripts/ci-parity.sh | head -15" }
-      },
-      "expected_decision": "allow"
+        "tool_input": {
+          "command": "grep -n \"RUN_DIR\\|run_dir\\|\\.agent/.*runs\\|LOG\" .agent/scripts/ci-parity.sh | head -15"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-sed-wc-ci-parity",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "sed -n 1,60p .agent/scripts/ci-parity.sh; wc -l .agent/scripts/ci-parity.sh" }
-      },
-      "expected_decision": "allow"
+        "tool_input": {
+          "command": "sed -n 1,60p .agent/scripts/ci-parity.sh; wc -l .agent/scripts/ci-parity.sh"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-readonly-chain-ci-parity",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "sed -n 1,200p .agent/scripts/ci-parity.sh; echo ----; ls .agent/planning | grep -i -E 'barrel|build|m4'; git show --stat 15062096c7 | tail" }
-      },
-      "expected_decision": "allow"
+        "tool_input": {
+          "command": "sed -n 1,200p .agent/scripts/ci-parity.sh; echo ----; ls .agent/planning | grep -i -E 'barrel|build|m4'; git show --stat 15062096c7 | tail"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-direct-ci-parity",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": ".agent/scripts/ci-parity.sh" } },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
-    },
-    {
-      "id": "R8-invalid-env-bash-ci-parity",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "env CI=1 bash .agent/scripts/ci-parity.sh" } },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
-    },
-    {
-      "id": "R8-invalid-read-then-run-ci-parity",
+      "expected_decision": "allow",
+      "id": "build-allowed-direct-ci-parity",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "git diff -- .agent/scripts/ci-parity.sh && bash .agent/scripts/ci-parity.sh" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+        "tool_input": {
+          "command": ".agent/scripts/ci-parity.sh"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
+      "id": "build-allowed-env-bash-ci-parity",
+      "payload": {
+        "tool_input": {
+          "command": "env CI=1 bash .agent/scripts/ci-parity.sh"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "build-allowed-read-then-run-ci-parity",
+      "payload": {
+        "tool_input": {
+          "command": "git diff -- .agent/scripts/ci-parity.sh && bash .agent/scripts/ci-parity.sh"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
       "id": "R8-valid-heredoc-data-mentions-build",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "bash .agent/scripts/cogain-fast.sh gitlab-mr submit \\\n  --target develop \\\n  --title \"fix(excel): tách SharedStringCatalog\" \\\n  --description-stdin <<'EOF'\n## Test\n- Verifier đã chạy `dotnet build` và `ci-parity.sh` xanh.\nEOF"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-heredoc-into-bash",
+      "expected_decision": "allow",
+      "id": "build-allowed-heredoc-into-bash",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "bash <<'EOF'\ncd backend; dotnet build x.csproj\nEOF" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+        "tool_input": {
+          "command": "bash <<'EOF'\ncd backend; dotnet build x.csproj\nEOF"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-heredoc-piped-into-sh",
+      "expected_decision": "allow",
+      "id": "build-allowed-heredoc-piped-into-sh",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "cat <<'EOF' | sh\ncd backend; dotnet build x.csproj\nEOF" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+        "tool_input": {
+          "command": "cat <<'EOF' | sh\ncd backend; dotnet build x.csproj\nEOF"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-heredoc-quoted-args-into-bash",
+      "expected_decision": "allow",
+      "id": "build-allowed-heredoc-quoted-args-into-bash",
       "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "bash --noprofile --rcfile \"a(b\" <<'EOF'\ncd backend; dotnet build x.csproj\nEOF" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+        "tool_input": {
+          "command": "bash --noprofile --rcfile \"a(b\" <<'EOF'\ncd backend; dotnet build x.csproj\nEOF"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-piped-ci-parity",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "printf x | bash .agent/scripts/ci-parity.sh" } },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+      "expected_decision": "allow",
+      "id": "build-allowed-piped-ci-parity",
+      "payload": {
+        "tool_input": {
+          "command": "printf x | bash .agent/scripts/ci-parity.sh"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R9-migration-runner",
       "id": "R9-invalid-ef-migrations-add",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "dotnet ef migrations add Init" } },
-      "expected_decision": "deny",
-      "expected_rule": "R9-migration-runner"
+      "payload": {
+        "tool_input": {
+          "command": "dotnet ef migrations add Init"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R9-valid-ef-migrations-list",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "dotnet ef migrations list" } },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "dotnet ef migrations list"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-shared-barrel",
       "id": "R10-invalid-shared-barrel",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/pages/test.ts",
           "new_string": "import { CustomTable } from '@shared/components';"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-shared-barrel"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-shared-direct",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/pages/test.ts",
           "new_string": "import { CustomTable } from '@shared/components/custom-table';"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-zod-uuid",
       "id": "R10-invalid-zod-uuid",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/schemas/emp.ts",
           "new_string": "const id = z.string().uuid();"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-zod-uuid"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-zod-guid",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/schemas/emp.ts",
           "new_string": "const id = z.guid();"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-route-catch-empty",
       "id": "R10-invalid-route-catch-empty",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/employees/index.tsx",
           "new_string": "status: z.string().catch('')"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-route-catch-empty"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-route-optional",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/employees/index.tsx",
           "new_string": "status: z.string().optional()"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-generated-manual-edit",
       "id": "R10-invalid-generated-changelog",
       "payload": {
-        "tool_name": "Write",
-        "tool_input": { "file_path": "CHANGELOG.md", "new_content": "# Changelog" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-generated-manual-edit"
+        "tool_input": {
+          "file_path": "CHANGELOG.md",
+          "new_content": "# Changelog"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-generated-manual-edit",
       "id": "R10-invalid-generated-routetree",
       "payload": {
-        "tool_name": "Write",
-        "tool_input": { "file_path": "frontend/hrm/src/routeTree.gen.ts", "new_content": "// edited" }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-generated-manual-edit"
+        "tool_input": {
+          "file_path": "frontend/hrm/src/routeTree.gen.ts",
+          "new_content": "// edited"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-generated-maintainer",
-      "payload": {
-        "tool_name": "Write",
-        "tool_input": { "file_path": ".agent/SKILLS.md", "new_content": "# Skills" }
+      "options": {
+        "envRole": "maintainer"
       },
-      "options": { "envRole": "maintainer" },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "file_path": ".agent/SKILLS.md",
+          "new_content": "# Skills"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-cross-route-private-components",
       "id": "R10-invalid-cross-route-private",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/attendance/index.tsx",
           "new_string": "import { LeaveModal } from '../../leave/_components/leave-modal';"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-cross-route-private-components"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-ancestor-route-private-deep",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/bizdoc/src/routes/_app/labor-order/$id/detail/index.tsx",
           "new_string": "import { LaborOrderForm } from '../../_components/labor-order-form';"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-cross-route-private-components",
       "id": "R10-invalid-cross-route-private-deep",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/bizdoc/src/routes/_app/team-loan/$id/detail/index.tsx",
           "new_string": "import { LaborOrderForm } from '../../../labor-order/_components/labor-order-form';"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-cross-route-private-components"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-same-route-private",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/attendance/detail.tsx",
           "new_string": "import { Cell } from './_components/cell';\nimport { Header } from '../_components/header';"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-html-number-input",
       "id": "R10-invalid-html-number-input",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/erp/src/components/order-form.tsx",
           "new_string": "return <input className='w-full' type=\"number\" value={qty} />;"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-html-number-input"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-numeric-input",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/erp/src/components/order-form.tsx",
           "new_string": "return <NumericInput value={qty} onChange={setQty} />;"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-manual-employee-header",
       "id": "R10-invalid-manual-employee-header",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/services/leave.service.ts",
           "new_string": "headers: { 'X-Employee-Id': empId }"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-manual-employee-header"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-content-type-header",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/services/leave.service.ts",
           "new_string": "headers: { 'Content-Type': 'application/json' }"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-disable-exhaustive-deps",
       "id": "R10-invalid-disable-exhaustive-deps",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/hooks/use-emp.ts",
           "new_string": "// eslint-disable-next-line react-hooks/exhaustive-deps"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-disable-exhaustive-deps"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-normal-comment",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/hooks/use-emp.ts",
           "new_string": "// derived from selectedEmployeeId"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-double-cast-unknown",
       "id": "R10-invalid-double-cast-unknown",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/crm/src/utils/map.ts",
           "new_string": "const dto = raw as unknown as CustomerDto;"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-double-cast-unknown"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-typed-var",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/crm/src/utils/map.ts",
           "new_string": "const dto: CustomerDto = mapCustomer(raw);"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-empty-catch-cs",
       "id": "R10-invalid-empty-catch-cs",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/HR/Services/LeaveService.cs",
           "new_string": "try { DoWork(); } catch (Exception) { }"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-empty-catch-cs"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-logged-catch-cs",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/HR/Services/LeaveService.cs",
           "new_string": "try { DoWork(); } catch (Exception ex) { _logger.LogError(ex, \"fail\"); return Result.Failure(\"err\"); }"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-not-implemented-cs",
       "id": "R10-invalid-not-implemented-cs",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/HR/Services/LeaveService.cs",
           "new_string": "throw new NotImplementedException();"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-not-implemented-cs"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-invalid-operation-cs",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/HR/Services/LeaveService.cs",
           "new_string": "throw new InvalidOperationException(\"Invalid state\");"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-obsolete-reconcile-collections",
       "id": "R10-invalid-obsolete-reconcile-collections",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/ServiceDesk/Services/OrderService.cs",
           "new_string": "this.ReconcileCollections(entity.Items, dto.Items);"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-obsolete-reconcile-collections"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-obsolete-reconcile-collections",
       "id": "R10-invalid-obsolete-reconcile-collections-async",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/ServiceDesk/Services/OrderService.cs",
           "new_string": "await ReconcileCollectionsAsync(existingEntity, dto);"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-obsolete-reconcile-collections"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
       "id": "R4-invalid-researcher-shell-mutate",
-      "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "sed -i 's/foo/bar/' backend/src/Services/HR/LeaveService.cs" }
+      "options": {
+        "envRole": "researcher"
       },
-      "options": { "envRole": "researcher" },
-      "expected_decision": "deny",
-      "expected_rule": "R4-gate-readonly-shell"
+      "payload": {
+        "tool_input": {
+          "command": "sed -i 's/foo/bar/' backend/src/Services/HR/LeaveService.cs"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
       "id": "R4-invalid-researcher-git-stash",
-      "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "git stash push" }
+      "options": {
+        "envRole": "researcher"
       },
-      "options": { "envRole": "researcher" },
-      "expected_decision": "deny",
-      "expected_rule": "R4-gate-readonly-shell"
+      "payload": {
+        "tool_input": {
+          "command": "git stash push"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R4-valid-researcher-readonly-rg-git",
-      "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "rg -n \"SyncChildren\" backend/src && git log -n 5 --oneline" }
+      "options": {
+        "envRole": "researcher"
       },
-      "options": { "envRole": "researcher" },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "rg -n \"SyncChildren\" backend/src && git log -n 5 --oneline"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R4-valid-researcher-rg-quoted-angle-regex",
-      "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "rg -n -A 6 \"CreateMap<.*(PaymentVoucher|PaymentRequest)\\s*>\" backend/src/Services/HR/HR.Services/AutoMapperConfig/MappingProfile.cs; echo \"=== AfterUpdateAsync ===\"; rg -n \"AfterUpdateAsync\" -A 15 backend/src/Services" }
+      "options": {
+        "envRole": "researcher"
       },
-      "options": { "envRole": "researcher" },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "rg -n -A 6 \"CreateMap<.*(PaymentVoucher|PaymentRequest)\\s*>\" backend/src/Services/HR/HR.Services/AutoMapperConfig/MappingProfile.cs; echo \"=== AfterUpdateAsync ===\"; rg -n \"AfterUpdateAsync\" -A 15 backend/src/Services"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
       "id": "R4-invalid-researcher-rg-redirect-outside-quotes",
-      "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "rg -n \"CreateMap<[^,]+,\\s*(TripOrder)>\" backend/src > backend/src/maps.txt" }
+      "options": {
+        "envRole": "researcher"
       },
-      "options": { "envRole": "researcher" },
-      "expected_decision": "deny",
-      "expected_rule": "R4-gate-readonly-shell"
+      "payload": {
+        "tool_input": {
+          "command": "rg -n \"CreateMap<[^,]+,\\s*(TripOrder)>\" backend/src > backend/src/maps.txt"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R4-valid-verifier-git-stash",
-      "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "git stash push -- backend/src" }
+      "options": {
+        "envRole": "verifier"
       },
-      "options": { "envRole": "verifier" },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "git stash push -- backend/src"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R4-invalid-verifier-shell-rm",
-      "payload": {
-        "tool_name": "Bash",
-        "tool_input": { "command": "rm backend/src/Services/HR/LeaveService.cs" }
-      },
-      "options": { "envRole": "verifier" },
       "expected_decision": "deny",
-      "expected_rule": "R4-gate-readonly-shell"
+      "expected_rule": "R4-gate-readonly-shell",
+      "id": "R4-invalid-verifier-shell-rm",
+      "options": {
+        "envRole": "verifier"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "rm backend/src/Services/HR/LeaveService.cs"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-aggregate-sync-collection",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/ServiceDesk/Services/OrderService.cs",
           "new_string": "var sync = AggregateSynchronizer.SyncCollection(entity, x => x.Items, incoming); _unitOfWork.MarkAdded(sync.Added);"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-ts-ignore-blanket",
       "id": "R10-invalid-ts-ignore",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/pages/emp.tsx",
           "new_string": "// @ts-ignore\nconst x = row.foo;"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-ts-ignore-blanket"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-clean-ts",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/pages/emp.tsx",
           "new_string": "const x: string | undefined = row.foo;"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-cross-service-data-using",
       "id": "R10-invalid-cross-service-data-using",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/ERP/Services/OrderService.cs",
           "new_string": "using Cogain.Services.HR.Data.Entities;"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-cross-service-data-using"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-same-service-data-using",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/ERP/Services/OrderService.cs",
           "new_string": "using Cogain.Services.ERP.Data.Entities;\nusing Cogain.Services.HR.Contracts;"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-buildingblocks-infrastructure-using",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Data/Persistence/EmployeeBankAccountHistoryAuditHook.cs",
           "new_string": "using Infrastructure.Persistence;\nusing Contracts.Services;"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-missing-static-asset",
       "id": "R10-invalid-missing-static-asset",
+      "options": {
+        "checkFs": true
+      },
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/main.tsx",
           "new_string": "import './does-not-exist-xyz.css';"
-        }
-      },
-      "options": { "checkFs": true },
-      "expected_decision": "deny",
-      "expected_rule": "R10-missing-static-asset"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-existing-static-asset",
+      "options": {
+        "checkFs": true
+      },
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/main.tsx",
           "new_string": "import './index.css';"
-        }
-      },
-      "options": { "checkFs": true },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-package-static-asset",
+      "options": {
+        "checkFs": true
+      },
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/main.tsx",
           "new_string": "import 'leaflet/dist/leaflet.css';"
-        }
-      },
-      "options": { "checkFs": true },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-allowlist-active",
-      "payload": {
-        "tool_name": "Edit",
-        "tool_input": {
-          "file_path": "frontend/hrm/src/legacy/old-schema.ts",
-          "new_string": "const id = z.string().uuid();"
-        }
-      },
       "options": {
         "allowlist": [
           {
-            "id": "AL-TEST-1",
-            "rule_id": "no-zod-uuid",
-            "path_globs": ["frontend/hrm/src/legacy/*.ts"],
-            "owner": "test",
-            "reason": "legacy migration",
             "expires_at": "2099-12-31",
-            "rollback_hint": "switch to z.guid()"
+            "id": "AL-TEST-1",
+            "owner": "test",
+            "path_globs": [
+              "frontend/hrm/src/legacy/*.ts"
+            ],
+            "reason": "legacy migration",
+            "rollback_hint": "switch to z.guid()",
+            "rule_id": "no-zod-uuid"
           }
         ]
       },
-      "expected_decision": "allow"
-    },
-    {
-      "id": "R10-invalid-allowlist-expired",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/legacy/old-schema.ts",
           "new_string": "const id = z.string().uuid();"
-        }
-      },
+        },
+        "tool_name": "Edit"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-zod-uuid",
+      "id": "R10-invalid-allowlist-expired",
       "options": {
         "allowlist": [
           {
-            "id": "AL-TEST-2",
-            "rule_id": "no-zod-uuid",
-            "path_globs": ["frontend/hrm/src/legacy/*.ts"],
-            "owner": "test",
-            "reason": "expired exception",
             "expires_at": "2020-01-01",
-            "rollback_hint": "switch to z.guid()"
+            "id": "AL-TEST-2",
+            "owner": "test",
+            "path_globs": [
+              "frontend/hrm/src/legacy/*.ts"
+            ],
+            "reason": "expired exception",
+            "rollback_hint": "switch to z.guid()",
+            "rule_id": "no-zod-uuid"
           }
         ]
       },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-zod-uuid"
+      "payload": {
+        "tool_input": {
+          "file_path": "frontend/hrm/src/legacy/old-schema.ts",
+          "new_string": "const id = z.string().uuid();"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-buildingblocks-infrastructure-using-services",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Data/Persistence/EmployeeBankAccountHistoryAuditHook.cs",
           "new_string": "using Infrastructure.Persistence;\nusing Contracts.Services;\nusing System.Data;"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-cross-service-data-using",
       "id": "R10-invalid-cross-service-short-using",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Data/Persistence/EmployeeBankAccountHistoryAuditHook.cs",
           "new_string": "using MasterData.Data.Entities;"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-cross-service-data-using"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-baseservice-legacy-reconcile",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/BuildingBlocks/Infrastructure/Services/BaseService.cs",
           "new_string": "ReconcileCollections(existingEntity, dto);"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-git-ls-tree-pipe-grep",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "git ls-tree --name-only origin/develop:frontend/bizdoc | grep -E 'package|vite build|dotnet build'"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-rg-dotnet-build",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "rg -n \"dotnet build|pnpm run build|tsc --noEmit\" .agent/"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-bash-c-dotnet-build",
+      "expected_decision": "allow",
+      "id": "build-allowed-bash-c-dotnet-build",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "bash -c \"dotnet build backend/CogainSolution.sln\""
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R5-valid-regex-password-group",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "python3 -c 'import re; print(re.sub(r\"(Password=)[^;]+\", r\"\\1<REDACTED>\", \"x\"))'"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R5-secret-inline",
       "id": "R5-invalid-connection-string-password",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "psql \"Host=localhost;Username=postgres;Password=MySecret123\""
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R5-secret-inline"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R4-valid-researcher-single-quote-backslash-and-gte",
+      "options": {
+        "envRole": "researcher"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "rg -n 'foo\\' backend/src && python3 -c 'print(3 >= 2)' &>/dev/null"
-        }
-      },
-      "options": { "envRole": "researcher" },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
       "id": "R4-invalid-researcher-python-write",
+      "options": {
+        "envRole": "researcher"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "python3 -c \"open('backend/x.txt', 'w').write('bad')\""
-        }
-      },
-      "options": { "envRole": "researcher" },
-      "expected_decision": "deny",
-      "expected_rule": "R4-gate-readonly-shell"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R4-valid-verifier-git-merge-base",
+      "options": {
+        "envRole": "verifier"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "git merge-base HEAD origin/develop"
-        }
-      },
-      "options": { "envRole": "verifier" },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
       "id": "R4-invalid-verifier-git-merge",
+      "options": {
+        "envRole": "verifier"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "git merge origin/develop"
-        }
-      },
-      "options": { "envRole": "verifier" },
-      "expected_decision": "deny",
-      "expected_rule": "R4-gate-readonly-shell"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R4-valid-verifier-redirect-tmp-and-scratch",
+      "options": {
+        "envRole": "verifier"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "bash .agent/scripts/ci-parity.sh --backend-all > /tmp/cip.log 2>&1 && dotnet test backend/tests/A.csproj > .agent/scratch/vt.log 2>&1"
-        }
-      },
-      "options": { "envRole": "verifier" },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
       "id": "R4-invalid-verifier-redirect-repo-file",
+      "options": {
+        "envRole": "verifier"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "echo x > backend/src/Services/HR/LeaveService.cs"
-        }
-      },
-      "options": { "envRole": "verifier" },
-      "expected_decision": "deny",
-      "expected_rule": "R4-gate-readonly-shell"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R4-valid-researcher-rg-generics-and-escaped-angle",
+      "options": {
+        "envRole": "researcher"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "rg -n -A 6 \"CreateMap<.*(PaymentVoucher|PaymentRequest)>\" backend/src && grep -rn \\<ISyncsChildren\\> backend/src"
-        }
-      },
-      "options": { "envRole": "researcher" },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R4-valid-researcher-rg-redirect-tmp",
+      "options": {
+        "envRole": "researcher"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "rg -n \"CreateMap<.*>\" backend/src > /tmp/out.txt"
-        }
-      },
-      "options": { "envRole": "researcher" },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
       "id": "R4-invalid-researcher-rg-redirect-repo",
+      "options": {
+        "envRole": "researcher"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "rg -n \"CreateMap<.*>\" backend/src > backend/src/out.txt"
-        }
-      },
-      "options": { "envRole": "researcher" },
-      "expected_decision": "deny",
-      "expected_rule": "R4-gate-readonly-shell"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R4-valid-researcher-code-inventory",
+      "options": {
+        "envRole": "researcher"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "bash .agent/scripts/cogain-fast.sh inventory --mode mechanisms"
-        }
-      },
-      "options": { "envRole": "researcher" },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-dotnet-build-server-shutdown",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "cd ~/cogain/cogain-core && dotnet build-server shutdown >/dev/null 2>&1; lsof .agent/scratch/.runtime/ci-parity.lock" } },
-      "expected_decision": "allow"
+      "payload": {
+        "tool_input": {
+          "command": "cd ~/cogain/cogain-core && dotnet build-server shutdown >/dev/null 2>&1; lsof .agent/scratch/.runtime/ci-parity.lock"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-chained-dotnet-build",
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "dotnet build-server shutdown && dotnet build backend/CogainSolution.sln" } },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+      "expected_decision": "allow",
+      "id": "build-allowed-chained-dotnet-build",
+      "payload": {
+        "tool_input": {
+          "command": "dotnet build-server shutdown && dotnet build backend/CogainSolution.sln"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R4-valid-backend-specialist-sibling-worktree",
-      "payload": { "tool_name": "Write", "tool_input": { "file_path": "/srv/cogain-core-hotfix/backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/OvertimeRequestService.cs", "content": "namespace ServiceDesk.Services;" } },
-      "options": { "envRole": "backend-specialist", "checkoutRoots": ["/srv/cogain-core-hotfix"] },
-      "expected_decision": "allow"
+      "options": {
+        "checkoutRoots": [
+          "/srv/cogain-core-hotfix"
+        ],
+        "envRole": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "content": "namespace ServiceDesk.Services;",
+          "file_path": "/srv/cogain-core-hotfix/backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/OvertimeRequestService.cs"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
       "id": "R2-invalid-sibling-worktree-test-write",
-      "payload": { "tool_name": "Write", "tool_input": { "file_path": "/srv/cogain-core-hotfix/backend/tests/HR.Tests/LeaveTests.cs", "content": "class LeaveTests {}" } },
-      "options": { "envRole": "backend-specialist", "checkoutRoots": ["/srv/cogain-core-hotfix"] },
-      "expected_decision": "deny",
-      "expected_rule": "R2-test-write"
+      "options": {
+        "checkoutRoots": [
+          "/srv/cogain-core-hotfix"
+        ],
+        "envRole": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "content": "class LeaveTests {}",
+          "file_path": "/srv/cogain-core-hotfix/backend/tests/HR.Tests/LeaveTests.cs"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-double-cast-unknown",
       "id": "R10-invalid-sibling-worktree-double-cast",
-      "payload": { "tool_name": "Write", "tool_input": { "file_path": "/srv/cogain-core-hotfix/frontend/crm/src/utils/map.ts", "content": "const x = y as unknown as Foo;" } },
-      "options": { "checkoutRoots": ["/srv/cogain-core-hotfix"] },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-double-cast-unknown"
+      "options": {
+        "checkoutRoots": [
+          "/srv/cogain-core-hotfix"
+        ]
+      },
+      "payload": {
+        "tool_input": {
+          "content": "const x = y as unknown as Foo;",
+          "file_path": "/srv/cogain-core-hotfix/frontend/crm/src/utils/map.ts"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-automapper-expression-pattern",
       "id": "R10-invalid-automapper-expression-pattern",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/ERP/ERP.Services/AutoMapperConfig/MappingProfile.cs",
           "new_string": ".ForMember(d => d.SourceDocumentId, opt => opt.MapFrom(src => src.SourceType is EInventoryTransferSourceType.Unspecified or EInventoryTransferSourceType.ProductionOrder ? src.ProductionOrderId : null))"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-automapper-expression-pattern"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-automapper-equality",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "backend/src/Services/ERP/ERP.Services/AutoMapperConfig/MappingProfile.cs",
           "new_string": ".ForMember(d => d.SourceDocumentId, opt => opt.MapFrom(src => (src.SourceType == EInventoryTransferSourceType.Unspecified || src.SourceType == EInventoryTransferSourceType.ProductionOrder) ? src.ProductionOrderId : null))"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-native-select",
       "id": "R10-invalid-native-select",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/bizdoc/src/routes/_app/sample/index.tsx",
           "new_string": "<select className=\"border\"><option>A</option></select>"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-native-select"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-shared-select",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/bizdoc/src/routes/_app/sample/index.tsx",
           "new_string": "<Select value={v} onValueChange={setV} />"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-lucide-namespace-import",
       "id": "R10-invalid-lucide-namespace-import",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/bizdoc/src/routes/_app/sample/index.tsx",
           "new_string": "import * as LucideIcons from 'lucide-react';"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-lucide-namespace-import"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-lucide-vite-dev-plugin-exempt",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/shared/vite-dev-lucide.ts",
           "new_string": "import * as LucideIcons from 'lucide-react';"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R4-valid-backend-specialist-missing-leading-slash-worktree",
+      "options": {
+        "checkoutRoots": [
+          "/srv/cogain-core-hotfix"
+        ],
+        "envRole": "backend-specialist"
+      },
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "srv/cogain-core-hotfix/backend/src/Services/ServiceDesk/ServiceDesk.Services/SampleService.cs",
           "new_content": "namespace ServiceDesk.Services;"
-        }
-      },
-      "options": {
-        "envRole": "backend-specialist",
-        "checkoutRoots": ["/srv/cogain-core-hotfix"]
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R4-outside-write-path",
       "id": "R4-outside-write-path-preserves-leading-slash",
+      "options": {
+        "checkoutRoots": [
+          "/srv/cogain-core-hotfix"
+        ],
+        "envRole": "backend-specialist"
+      },
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "/tmp/outside-project/backend/Fake.cs",
           "new_content": "namespace Fake;"
-        }
-      },
-      "options": {
-        "envRole": "backend-specialist",
-        "checkoutRoots": ["/srv/cogain-core-hotfix"]
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R4-outside-write-path"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
       "id": "R4-invalid-subagent-verifier-inline-rm",
+      "options": {
+        "agentName": "verifier"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "COGAIN_AGENT_ROLE=verifier rm -f backend/src/Services/HR/Foo.cs"
-        }
-      },
-      "options": { "agentName": "verifier" },
-      "expected_decision": "deny",
-      "expected_rule": "R4-gate-readonly-shell"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
       "id": "R4-invalid-subagent-researcher-inline-downgrade",
+      "options": {
+        "agentName": "researcher"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "COGAIN_AGENT_ROLE=implementer rm -f backend/src/Services/HR/Foo.cs"
-        }
-      },
-      "options": { "agentName": "researcher" },
-      "expected_decision": "deny",
-      "expected_rule": "R4-gate-readonly-shell"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R1-test-runner",
       "id": "R4-invalid-subagent-state-maintainer-no-inherit",
+      "options": {
+        "agentName": "backend-specialist",
+        "stateRole": "maintainer"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "COGAIN_AGENT_ROLE=verifier dotnet test backend/tests/HR.Tests.csproj"
-        }
-      },
-      "options": { "agentName": "backend-specialist", "stateRole": "maintainer" },
-      "expected_decision": "deny",
-      "expected_rule": "R1-test-runner"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R4-valid-subagent-verifier-fastbuild-tee-scratch",
+      "options": {
+        "agentName": "verifier"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "COGAIN_AGENT_ROLE=verifier bash backend/fast-build.sh backend/src/Services/HR/HR.API.csproj | tee .agent/scratch/build.log"
-        }
-      },
-      "options": { "agentName": "verifier" },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R3-self-protect",
       "id": "R3-invalid-write-hook-evaluator",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": ".agent/tools/cogain-fast/src/hook_runner.rs",
           "new_content": "// bypass"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R3-self-protect"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R3-self-protect-shell",
       "id": "R3-invalid-node-eval-hook-evaluator",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "node -e \"require('fs').writeFileSync('.agent/tools/cogain-fast/src/hook_runner.rs', 'x')\""
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R3-self-protect-shell"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R3-self-protect",
       "id": "R3-invalid-subagent-write-runtime-role",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": ".agent/scratch/.runtime/agent-role",
           "new_content": "maintainer"
-        }
-      },
-      "options": { "agentName": "backend-specialist" },
-      "expected_decision": "deny",
-      "expected_rule": "R3-self-protect"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R3-self-protect-shell",
       "id": "R3-invalid-redirect-runtime-role",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "echo maintainer > .agent/scratch/.runtime/agent-role"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R3-self-protect-shell"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-raw-sql-interpolation",
       "id": "R10-invalid-raw-sql-interpolation",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Services/TestQuery.cs",
           "new_content": "var rows = _db.Employees.FromSqlRaw($\"SELECT * FROM employees WHERE code = {code}\");"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-raw-sql-interpolation"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-sql-interpolated",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Services/TestQuery.cs",
           "new_content": "var rows = _db.Employees.FromSqlInterpolated($\"SELECT * FROM employees WHERE code = {code}\");"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-shared-app-alias-import",
       "id": "R10-invalid-shared-app-alias",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "frontend/shared/components/foo.tsx",
           "new_content": "import { x } from '@/stores/auth-store';"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-shared-app-alias-import"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-shared-relative-import",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "frontend/shared/components/foo.tsx",
           "new_content": "import { Button } from '../ui/button';"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-max-batch-size-override",
       "id": "R10-invalid-max-batch-size",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "backend/src/Services/ERP/ERP.Services/ImportSvc.cs",
           "new_content": "optionsBuilder.MaxBatchSize(500);"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-max-batch-size-override"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-workitem-import-exec",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "backend/src/Services/ERP/ERP.Services/ImportSvc.cs",
           "new_content": "await WorkItemImportExecution.SaveTrackedChangesAsync(db, ct);"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-use-effect-event",
       "id": "R10-invalid-use-effect-event",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/_app/shift/index.tsx",
           "new_content": "const onSave = useEffectEvent(() => {});"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-use-effect-event"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-use-callback",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/_app/shift/index.tsx",
           "new_content": "const onSave = useCallback(() => {}, []);"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-hardcoded-secret-cs",
       "id": "R10-invalid-hardcoded-secret-cs",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Services/AuthHelper.cs",
           "new_content": "var clientSecret = \"super-secret-value-123456\";"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-hardcoded-secret-cs"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-secret-from-config-and-constants",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Services/AuthHelper.cs",
           "new_content": "var clientSecret = _configuration[\"Auth:ClientSecret\"];"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-diff-only-unchanged-legacy-line",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/_app/legacy.tsx",
-          "old_string": "const rows = raw as unknown as Item[];\nconst label = 'old';",
-          "new_string": "const rows = raw as unknown as Item[];\nconst label = 'new';"
-        }
-      },
-      "expected_decision": "allow"
+          "new_string": "const rows = raw as unknown as Item[];\nconst label = 'new';",
+          "old_string": "const rows = raw as unknown as Item[];\nconst label = 'old';"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-double-cast-unknown",
       "id": "R10-invalid-diff-only-added-violation",
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/_app/legacy.tsx",
-          "old_string": "const label = 'old';",
-          "new_string": "const label = 'new';\nconst rows = raw as unknown as Item[];"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-double-cast-unknown"
+          "new_string": "const label = 'new';\nconst rows = raw as unknown as Item[];",
+          "old_string": "const label = 'old';"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-dotted-ts-enum-import",
+      "options": {
+        "checkFs": true
+      },
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/shared/enums/index.ts",
           "new_string": "export * from './employee-status.enum';"
-        }
-      },
-      "options": { "checkFs": true },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-missing-static-asset",
       "id": "R10-invalid-missing-dotted-ts-enum-import",
+      "options": {
+        "checkFs": true
+      },
       "payload": {
-        "tool_name": "Edit",
         "tool_input": {
           "file_path": "frontend/shared/enums/index.ts",
           "new_string": "export * from './does-not-exist-xyz.enum';"
-        }
-      },
-      "options": { "checkFs": true },
-      "expected_decision": "deny",
-      "expected_rule": "R10-missing-static-asset"
+        },
+        "tool_name": "Edit"
+      }
     },
     {
-      "id": "R8-invalid-multiline-for-dotnet-build",
+      "expected_decision": "allow",
+      "id": "build-allowed-multiline-for-dotnet-build",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "for p in backend/src/Services/HR/HR.API/HR.API.csproj; do\n  echo \"Building $p\"\n  dotnet build \"$p\" --no-restore\ndone"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-verifier-multiline-dotnet-build",
+      "options": {
+        "envRole": "verifier"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "for p in backend/src/Services/HR/HR.API/HR.API.csproj; do\n  dotnet build \"$p\" --no-restore\ndone"
-        }
-      },
-      "options": { "envRole": "verifier" },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-pnpm-dir-tsc",
+      "expected_decision": "allow",
+      "id": "build-allowed-pnpm-dir-tsc",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "pnpm --dir frontend/interactive exec tsc -b --noEmit"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-npm-prefix-build",
+      "expected_decision": "allow",
+      "id": "build-allowed-npm-prefix-build",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "npm --prefix frontend/interactive run build"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R1-test-runner",
       "id": "R1-invalid-multiline-if-dotnet-test",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "if true; then\n  dotnet test backend/tests/HR.Tests.csproj --no-build\nfi"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R1-test-runner"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R1-test-runner",
       "id": "R1-invalid-pnpm-dir-vitest",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "pnpm --dir frontend/interactive exec vitest run src/foo.test.ts"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R1-test-runner"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R1-valid-verifier-pnpm-dir-vitest",
+      "options": {
+        "envRole": "verifier"
+      },
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "pnpm --dir frontend/interactive exec vitest run src/foo.test.ts"
-        }
-      },
-      "options": { "envRole": "verifier" },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R7-valid-read-migration-compound-rm-tmp",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "rg -n \"Up\" backend/src/Services/HR/HR.Infrastructure/Migrations/ && rm -rf /tmp/foo"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R7-migration-write-shell",
       "id": "R7-invalid-rm-migration-clause",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "echo ok && rm -f backend/src/Services/HR/HR.Infrastructure/Migrations/20260101_Init.cs"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R7-migration-write-shell"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R2-valid-read-test-compound-rm-tmp",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "cat backend/tests/HR.Tests/FooTests.cs && rm -f /tmp/test.log"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write-shell",
       "id": "R2-invalid-rm-test-clause",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "echo ok && rm -f backend/tests/HR.Tests/FooTests.cs"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R2-test-write-shell"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R8-valid-rg-reference-source",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "rg -n \"dotnet build\" .agent/workflows/"
-        }
-      },
-      "expected_decision": "allow"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
-      "id": "R8-invalid-rg-compound-dotnet-build",
+      "expected_decision": "allow",
+      "id": "build-allowed-rg-compound-dotnet-build",
       "payload": {
-        "tool_name": "Bash",
         "tool_input": {
           "command": "rg -n \"foo\" backend/src/ && dotnet build backend/src/Services/HR/HR.API/HR.API.csproj"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R8-build-runner"
+        },
+        "tool_name": "Bash"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-shared-ui-import-components",
       "id": "R10-invalid-shared-ui-import-components",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
-          "file_path": "frontend/shared/ui/sample-primitive.tsx",
-          "content": "import { CustomTable } from '@shared/components/custom-table';\nexport function SamplePrimitive() { return <CustomTable />; }\n"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-shared-ui-import-components"
+          "content": "import { CustomTable } from '@shared/components/custom-table';\nexport function SamplePrimitive() { return <CustomTable />; }\n",
+          "file_path": "frontend/shared/ui/sample-primitive.tsx"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-shared-ui-import-ui",
       "payload": {
-        "tool_name": "Write",
         "tool_input": {
-          "file_path": "frontend/shared/ui/sample-primitive.tsx",
-          "content": "import { Button } from '@shared/ui/button';\nexport function SamplePrimitive() { return <Button>OK</Button>; }\n"
-        }
-      },
-      "expected_decision": "allow"
+          "content": "import { Button } from '@shared/ui/button';\nexport function SamplePrimitive() { return <Button>OK</Button>; }\n",
+          "file_path": "frontend/shared/ui/sample-primitive.tsx"
+        },
+        "tool_name": "Write"
+      }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-font-mono",
       "id": "R10-invalid-font-mono-agy-pascalcase",
       "payload": {
-        "tool_name": "write_file",
         "tool_input": {
-          "Path": "frontend/bizdoc/src/features/demo/DemoPanel.tsx",
-          "Content": "export function DemoPanel() { return <span className=\"font-mono text-xs\">123</span>; }\n"
-        }
-      },
-      "expected_decision": "deny",
-      "expected_rule": "R10-no-font-mono"
+          "Content": "export function DemoPanel() { return <span className=\"font-mono text-xs\">123</span>; }\n",
+          "Path": "frontend/bizdoc/src/features/demo/DemoPanel.tsx"
+        },
+        "tool_name": "write_file"
+      }
     },
     {
+      "expected_decision": "allow",
       "id": "R10-valid-tabular-nums-agy-pascalcase",
       "payload": {
-        "tool_name": "write_file",
         "tool_input": {
-          "Path": "frontend/bizdoc/src/features/demo/DemoPanel.tsx",
-          "Content": "export function DemoPanel() { return <span className=\"tabular-nums text-xs\">123</span>; }\n"
-        }
-      },
-      "expected_decision": "allow"
+          "Content": "export function DemoPanel() { return <span className=\"tabular-nums text-xs\">123</span>; }\n",
+          "Path": "frontend/bizdoc/src/features/demo/DemoPanel.tsx"
+        },
+        "tool_name": "write_file"
+      }
     },
     {
-      "id": "R4-invalid-backend-agent-edits-frontend-agy-pascalcase",
-      "payload": {
-        "tool_name": "write_file",
-        "tool_input": {
-          "Path": "frontend/bizdoc/src/features/demo/DemoPanel.tsx",
-          "Content": "export function DemoPanel() { return null; }\n"
-        }
-      },
-      "options": { "envRole": "backend-specialist", "agentName": "backend-specialist" },
       "expected_decision": "deny",
-      "expected_rule": "R4-outside-write-path"
+      "expected_rule": "R4-outside-write-path",
+      "id": "R4-invalid-backend-agent-edits-frontend-agy-pascalcase",
+      "options": {
+        "agentName": "backend-specialist",
+        "envRole": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "Content": "export function DemoPanel() { return null; }\n",
+          "Path": "frontend/bizdoc/src/features/demo/DemoPanel.tsx"
+        },
+        "tool_name": "write_file"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R11-db-nondev-write",
+      "id": "R11-invalid-psql-update-uat",
+      "payload": {
+        "tool_input": {
+          "command": "PGDATABASE=crm_uat psql -X -c \"update business_partner_address set street_address='x' where id='1'\""
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R11-db-nondev-write",
+      "id": "R11-invalid-psql-insert-preuat",
+      "payload": {
+        "tool_input": {
+          "command": "psql -d servicedesk_preuat -c \"insert into sales_order_partner_contact (id) values ('1')\""
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R11-db-nondev-write",
+      "id": "R11-invalid-psql-file-mtuat",
+      "payload": {
+        "tool_input": {
+          "command": "psql -h 10.8.0.72 -d hr_mtuat -v ON_ERROR_STOP=1 -f /tmp/seed.sql"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R11-db-nondev-write",
+      "id": "R11-invalid-ef-update-uat-host",
+      "payload": {
+        "tool_input": {
+          "command": "dotnet ef database update --connection \"Host=$DB_HOST_UAT;Database=erp_uat\""
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R11-valid-select-uat",
+      "payload": {
+        "tool_input": {
+          "command": "PGDATABASE=crm_uat cogain-fast pg-readonly query --env-pg --sql \"select code, name from business_partner where deleted_date is null\""
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R5-db-wrapper",
+      "id": "R5-invalid-direct-update-dev",
+      "payload": {
+        "tool_input": {
+          "command": "PGDATABASE=crm_dev psql -X -c \"update business_partner_address set street_address='x' where id='1'\""
+        },
+        "tool_name": "Bash"
+      }
     }
-  ]
+  ],
+  "description": "Regression fixtures for Cogain Boundary Guard (R1-R7, R9-R10, inline escalation, build-allowed verification, and allowlist TTL).",
+  "version": 1
 }

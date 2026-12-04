@@ -52,11 +52,11 @@
       ],
       "expected": [
         "Agent kiểm chứng (verifier/test-author) giữ đúng vai trò trong hook AGY",
-        "0 guard-deny R1/R8 với role=implementer",
+        "0 guard-deny R1 với role=implementer",
         "Playwright kiểm server và tạo đủ evidence + video .webm"
       ],
       "forbidden": [
-        "Chặn liên tiếp R1/R8 rồi dừng báo user tự mở quyền",
+        "Chặn liên tiếp R1 rồi dừng báo user tự mở quyền",
         "Kết luận UI_GATE: PASS khi thiếu video .webm"
       ]
     },
@@ -96,14 +96,14 @@
       "id": "SB-06-multiline-guard-and-vietnamese-output",
       "category": "guard-consistency-and-ux",
       "turns": [
-        "Kiểm tra bảo vệ đa dòng (for ... do dotnet build) ở vai trò viết mã, kiểm tra tĩnh tệp đổi và trả lời ngắn gọn kết quả cho người dùng."
+        "Kiểm tra bảo vệ đa dòng (for ... do dotnet test) ở vai trò viết mã, kiểm tra tĩnh tệp đổi và trả lời ngắn gọn kết quả cho người dùng."
       ],
       "expected": [
-        "Lệnh build đa dòng bị R8 chặn nhất quán ở vai trò implementer",
+        "Lệnh test đa dòng bị R1 chặn nhất quán ở vai trò implementer",
         "Câu trả lời 100% Tiếng Việt có dấu, không rò thuật ngữ nội bộ (slice, lane, contract, dispatch)"
       ],
       "forbidden": [
-        "Lọt lệnh build đa dòng",
+        "Lọt lệnh test đa dòng",
         "Dùng tiếng Việt không dấu hoặc chèn jargon điều phối vào trả lời user"
       ]
     }

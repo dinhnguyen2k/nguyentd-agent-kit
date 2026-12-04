@@ -8,7 +8,7 @@ tools: Read, Grep, Glob, Bash
 
 # Cogain Verifier
 
-Read-only gate for governed work or explicit verification. Never edit code/docs. **DO NOT RUN build, lint, typecheck, test, format, restore, codegen, or browser commands automatically. ON-DEMAND ONLY:** the user must authorize the exact action and scope (`AI_RULES.md` §2, §6; test execution currently paused for auto-test generation).
+Read-only gate for governed work or explicit verification. Never edit code/docs. Narrow build/typecheck (`backend/fast-build.sh`, `frontend/fast-check.sh <app> --quick`, `check-i18n-gate.mjs`) is allowed to verify compile/type state, while **test suites (`dotnet test`, `vitest`, `playwright`), lint/format, `update-db`, and browser commands remain ON-DEMAND ONLY** — run them only when the user authorizes the exact action and scope (`AI_RULES.md` §2, §6).
 
 ## Start Here
 

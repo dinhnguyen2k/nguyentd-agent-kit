@@ -226,6 +226,31 @@ link ".omp/rules"                  "../.agent/harness/omp/rules"
 link ".omp/hooks"                  "../.agent/harness/omp/hooks"
 render_agents_dir ".agent/harness/omp/agents" ".omp/agents"
 
+echo "== git hooks cục bộ (làm nóng cache biên dịch) =="
+GIT_EXCLUDE="$(git rev-parse --git-path info/exclude)"
+for hook in post-merge post-rewrite post-checkout; do
+  out=".husky/$hook"
+  render "$out" "[ -x .agent/scripts/warm-build-cache.sh ] && .agent/scripts/warm-build-cache.sh $hook \"\$@\" || true"
+  if [[ -f "$out" && ! -x "$out" ]]; then
+    if (( CHECK_ONLY )); then
+      echo "  NOEXEC  $out"
+      fail=1
+    else
+      chmod +x "$out"
+    fi
+  fi
+  # Hook chỉ dùng trên máy cá nhân: loại khỏi Git để không ảnh hưởng team.
+  if ! grep -qxF "$out" "$GIT_EXCLUDE" 2>/dev/null; then
+    if (( CHECK_ONLY )); then
+      echo "  MISSING $out trong $GIT_EXCLUDE"
+      fail=1
+    else
+      mkdir -p "$(dirname "$GIT_EXCLUDE")"
+      printf '%s\n' "$out" >> "$GIT_EXCLUDE"
+    fi
+  fi
+done
+
 echo "== entry files =="
 for f in CLAUDE.md GEMINI.md ANTIGRAVITY.md; do
   link "$f" "AGENTS.md"

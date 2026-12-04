@@ -410,18 +410,44 @@ fi
 fe_shared=0
 changed_under "frontend/shared/" && fe_shared=1
 FE_COMMON_INPUTS="frontend/shared/ $MANIFESTS frontend/fast-check.sh .agent/harness/fastcheck/vite.fastcheck.config.mjs"
+app_needs_routes() {
+  local app="$1"
+  (( STRICT )) || (( PROD_PARITY )) && return 0
+  [[ ! -f "frontend/$app/src/routeTree.gen.ts" ]] && return 0
+  changed_exact "frontend/$app/package.json" && return 0
+  changed_exact "frontend/$app/vite.config.ts" && return 0
+  changed_exact "frontend/$app/tsr.config.json" && return 0
+  changed_exact "frontend/$app/tsconfig.json" && return 0
+  changed_exact "frontend/$app/tsconfig.app.json" && return 0
+  changed_exact "pnpm-lock.yaml" && return 0
+  changed_exact "package.json" && return 0
+  changed_exact "pnpm-workspace.yaml" && return 0
+  local _routes_prefix="frontend/$app/src/routes/"
+  local _f _rel
+  local _ignore_re='(^|/)([-_](components|hooks|lib|utils|types|helpers|schema|schemas|context))(/|\.[jt]sx?$|$)|\.schema\.ts$|-board\.tsx$|\.(test|spec)\.[jt]sx?$'
+  for _f in "${CHANGED[@]}"; do
+    [[ "$_f" == "$_routes_prefix"* ]] || continue
+    _rel="${_f#"$_routes_prefix"}"
+    [[ "$_rel" =~ $_ignore_re ]] && continue
+    return 0
+  done
+  return 1
+}
 for pkg_json in frontend/*/package.json; do
   app="${pkg_json#frontend/}"
   app="${app%/package.json}"
   [[ "$app" == "shared" ]] && continue
   if { (( ! SCOPED_MODE )) || target_matches_scope "frontend/$app/"; } && { (( fe_shared )) || changed_under "frontend/$app/"; }; then
-    # CI luôn generate routes trước build, kể cả khi chỉ dependency hoặc shared đổi.
+    fe_extra_args=()
+    if app_needs_routes "$app"; then
+      fe_extra_args+=(--routes)
+    fi
     if (( STRICT )); then
-      add_target "fe:$app" "frontend/$app/" frontend "$app" --routes --prod-parity --tsc-build --cold
+      add_target "fe:$app" "frontend/$app/" frontend "$app" "${fe_extra_args[@]}" --prod-parity --tsc-build --cold
     elif (( PROD_PARITY )); then
-      add_target "fe:$app" "frontend/$app/" frontend "$app" --routes --prod-parity
+      add_target "fe:$app" "frontend/$app/" frontend "$app" "${fe_extra_args[@]}" --prod-parity
     else
-      add_target "fe:$app" "frontend/$app/" frontend "$app" --routes
+      add_target "fe:$app" "frontend/$app/" frontend "$app" "${fe_extra_args[@]}"
     fi
   fi
 done
@@ -496,6 +522,27 @@ if (( HAS_FRONTEND_OR_LOCKFILE )); then
   fi
 fi
 
+TOOLCHAIN_FILES=(
+  ".agent/scripts/ci-parity.sh"
+  "backend/fast-build.sh"
+  "backend/Directory.Build.props"
+  "backend/.local-aspire/dev-run.slnf"
+  ".editorconfig"
+  "backend/.editorconfig"
+  "frontend/fast-check.sh"
+  ".agent/harness/fastcheck/vite.fastcheck.config.mjs"
+)
+TOOLCHAIN_DIGEST="$(
+  for _tf in "${TOOLCHAIN_FILES[@]}"; do
+    printf '%s\0' "$_tf"
+    if [[ -f "$_tf" ]]; then
+      sha256sum "$_tf" | cut -d' ' -f1
+    else
+      printf 'MISSING\n'
+    fi
+  done | sha256sum | cut -c1-16
+)"
+
 declare -A FE_FP_MAP=()
 precompute_fe_fingerprints() {
   local fe_apps=() i
@@ -516,6 +563,7 @@ precompute_fe_fingerprints() {
       --node "$NODE_VERSION" \
       --pnpm "$PNPM_VERSION" \
       --tsgo "$TSGO_VERSION" \
+      --toolchain "$TOOLCHAIN_DIGEST" \
       --shared-inputs "$FE_COMMON_INPUTS" \
       "${fe_apps[@]}"
   )
@@ -533,7 +581,7 @@ fingerprint() {
     fi
   fi
   {
-    printf 'v%s %s mode=%s strict=%s prod=%s node=%s\n' "$VERSION" "$BASE_SHA" "$RUN_MODE" "$STRICT" "$PROD_PARITY" "$NODE_VERSION"
+    printf 'v%s %s mode=%s strict=%s prod=%s node=%s toolchain=%s\n' "$VERSION" "$BASE_SHA" "$RUN_MODE" "$STRICT" "$PROD_PARITY" "$NODE_VERSION" "$TOOLCHAIN_DIGEST"
     case "$kind" in
       backend)
         printf 'dotnet=%s\n' "$DOTNET_VERSION"
@@ -727,7 +775,7 @@ record_target_result() {
     evidence target "$target_file" "$name" "$fp" pass "$durable_log" "$secs" "$duration_ms" "$target_binlog_ref"
   else
     echo "[run]    $name FAIL ${duration_ms}ms (${secs}s)"
-    tail -n 40 "$durable_log" | sed 's/^/    /'
+    (( ${CI_PARITY_SUPPRESS_FAIL_TAIL:-0} )) || tail -n 40 "$durable_log" | sed 's/^/    /'
     evidence target "$target_file" "$name" "$fp" fail "$durable_log" "$secs" "$duration_ms" "$target_binlog_ref"
     FAILED=1
   fi
@@ -783,14 +831,30 @@ recompute_fe_concurrency() {
   return 0
 }
 
-# Sắp xếp FE_IDXS theo LPT (Longest Processing Time First) từ lịch sử run trước (thuần Rust)
+# Ưu tiên các app FE được sửa trực tiếp trước rồi mới tới app chỉ bị ảnh hưởng gián tiếp qua shared (mỗi nhóm vẫn sắp theo LPT)
 sort_fe_lpt() {
   (( ${#FE_IDXS[@]} > 1 )) || return 0
-  local pairs=() idx
+  local direct_pairs=() indirect_pairs=() idx app
   for idx in "${FE_IDXS[@]}"; do
-    pairs+=("${idx}:${T_NAME[$idx]}")
+    app="${T_NAME[$idx]#fe:}"
+    if changed_under "frontend/$app/"; then
+      direct_pairs+=("${idx}:${T_NAME[$idx]}")
+    else
+      indirect_pairs+=("${idx}:${T_NAME[$idx]}")
+    fi
   done
-  mapfile -t FE_IDXS < <(run_cogain_fast sh-accel lpt-sort --out-dir "$OUT_DIR" --mode "$RUN_MODE" "${pairs[@]}")
+  local sorted_direct=() sorted_indirect=()
+  if (( ${#direct_pairs[@]} > 1 )); then
+    mapfile -t sorted_direct < <(run_cogain_fast sh-accel lpt-sort --out-dir "$OUT_DIR" --mode "$RUN_MODE" "${direct_pairs[@]}")
+  elif (( ${#direct_pairs[@]} == 1 )); then
+    sorted_direct=("${direct_pairs[0]%%:*}")
+  fi
+  if (( ${#indirect_pairs[@]} > 1 )); then
+    mapfile -t sorted_indirect < <(run_cogain_fast sh-accel lpt-sort --out-dir "$OUT_DIR" --mode "$RUN_MODE" "${indirect_pairs[@]}")
+  elif (( ${#indirect_pairs[@]} == 1 )); then
+    sorted_indirect=("${indirect_pairs[0]%%:*}")
+  fi
+  FE_IDXS=("${sorted_direct[@]}" "${sorted_indirect[@]}")
 }
 sort_fe_lpt
 
@@ -926,12 +990,15 @@ if (( fe_shared )) && (( ${#FE_IDXS[@]} >= 2 )); then
     shared_ms=$(( shared_e - shared_s ))
     if (( shared_rc != 0 )); then
       echo "[preflight] fe:shared FAIL ${shared_ms}ms — dừng mở rộng ${#FE_IDXS[@]} app FE"
+      tail -n 40 "$shared_log" | sed 's/^/    /'
+      CI_PARITY_SUPPRESS_FAIL_TAIL=1
       for i in "${FE_IDXS[@]}"; do
         name="${T_NAME[$i]}"
         runtime_log="$RUNTIME_LOG_DIR/${name//[:\/]/_}.log"
         cp "$shared_log" "$runtime_log"
         record_target_result "$i" "$shared_rc" "$shared_ms"
       done
+      CI_PARITY_SUPPRESS_FAIL_TAIL=0
       FE_IDXS=()
     else
       echo "[preflight] fe:shared PASS ${shared_ms}ms"

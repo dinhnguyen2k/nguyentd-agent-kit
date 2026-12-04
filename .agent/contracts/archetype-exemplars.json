@@ -15,7 +15,10 @@
       },
       "backend_exemplars": [
         "backend/src/Services/ServiceDesk/ServiceDesk.API/Controllers/Production/TeamLoansController.cs",
-        "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/Production/TeamLoanService.cs"
+        "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/Production/TeamLoanService.cs",
+        "backend/src/Services/CRM/CRM.Data/Entities/Marketing/Partner/BusinessPartner.cs",
+        "backend/src/Services/CRM/CRM.Services/Implement/Marketing/BusinessPartnerService.cs",
+        "backend/src/Services/MasterData/MasterData.Services/Implement/Project/ProjectService.cs"
       ],
       "caution": [
         "TeamLoanService.cs đang có nợ cũ chờ Đường ray 2 dọn: KHÔNG copy `public override GetById/GetAll/GetPaged`, KHÔNG tự sinh mã bằng `_redisAutoIncrement` trong `BeforeCreateAsync`, KHÔNG gọi gRPC snapshot thủ công hay `catch` nuốt lỗi (phải dùng hook `BaseService` + `AggregateSnapshotService` + bật `EnableWorkItemEditGuard`).",
@@ -67,6 +70,7 @@
         "backend/src/BuildingBlocks/Infrastructure/Snapshots/AggregateSnapshotService.cs",
         "backend/src/BuildingBlocks/Contracts/Snapshots/SnapshotContracts.cs",
         "backend/src/Services/ServiceDesk/ServiceDesk.Data/Entities/SalesOrders/SalesOrder.cs",
+        "backend/src/Services/ServiceDesk/ServiceDesk.Data/Entities/SalesOrders/SalesOrderPartnerContact.cs",
         "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/SalesOrders/SalesOrderService.cs"
       ],
       "frontend_exemplars": [
@@ -77,11 +81,13 @@
         "frontend/bizdoc/src/routes/_app/attendance/leave-ticket/_components/leave-ticket-detail-table.tsx",
         "frontend/bizdoc/src/routes/_app/attendance/leave-ticket/_components/leave-calendar.tsx",
         "frontend/shared/components/resizable-wrap-table.tsx",
-        "frontend/shared/hooks/use-field-row-actions.ts"
+        "frontend/shared/hooks/use-field-row-actions.ts",
+        "frontend/shared/components/form-section.tsx",
+        "frontend/shared/components/custom/form-footer-action.tsx"
       ],
       "caution": [
         "SalesOrderService.cs: chỉ lấy khung AggregateShape/AggregateSnapshotService; KHÔNG copy `public override Create`, field `_currentRefSource`/`_currentRefHeader` trên Scoped service, hay `GetUpdateIncludeString()` viết tay khi đã có AggregateShape.",
-        "labor-order-form.tsx & leave-ticket-form.tsx: chỉ tham khảo luồng nghiệp vụ; KHÔNG copy `useWatch({ name: 'details' })` ở gốc form, không import chéo `_hooks` của route khác, không dùng `z.string()` thay `z.guid()`."
+        "labor-order-form.tsx & leave-ticket-form.tsx: chỉ tham khảo luồng nghiệp vụ; KHÔNG copy `useWatch({ name: 'details' })` ở gốc form, không import chéo `_hooks` của route khác, không dùng `z.string()` thay `z.guid()`; bỏ khung `<section>` nền `bg-[#f9f9f9]` cũ trong `labor-order-form.tsx`, form mới/cập nhật bắt buộc dùng `FormSection` (`@shared/components/form-section`)."
       ],
       "anti_exemplars_notes": [
         "Cấm dùng ReconcileCollections reflection đã deprecated; aggregate root phải khai báo AggregateShape và service override BuildIncomingGraph.",
@@ -363,6 +369,7 @@
         "frontend/shared/ui/dialog.tsx",
         "frontend/shared/ui/sheet.tsx",
         "frontend/shared/ui/form-title.tsx",
+        "frontend/shared/components/form-section.tsx",
         "frontend/shared/components/custom/form-footer-action.tsx"
       ],
       "anti_exemplars_notes": [

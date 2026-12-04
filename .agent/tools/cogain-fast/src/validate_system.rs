@@ -1912,6 +1912,7 @@ fn validate_guard_fixtures_and_allowlist(ctx: &mut ValidatorCtx) {
                         .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                         .unwrap_or_default(),
                     conversation_id: None,
+                    slice_allowed_paths: Vec::new(),
                 };
                 let res = evaluate_boundary_payload(payload.unwrap(), &guard_opts);
                 let got_decision = if res.blocked { "deny" } else { "allow" };

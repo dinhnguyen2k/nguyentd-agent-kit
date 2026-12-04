@@ -1,42 +1,26 @@
-# API Style Selection (2025)
+# Chọn giao thức API trong Cogain
 
-> REST vs GraphQL vs tRPC - Hangi durumda hangisi?
+Tài liệu tham chiếu chọn đúng chuẩn giao tiếp giữa các tầng trong hệ sinh thái .NET 8 + React 19 của Cogain.
 
-## Decision Tree
+## Cây quyết định
 
-```
-Who are the API consumers?
+```text
+Ai đang gọi API?
 │
-├── Public API / Multiple platforms
-│   └── REST + OpenAPI (widest compatibility)
+├── Frontend (React apps / TanStack Query) <-> Microservice API
+│   └── REST JSON chuẩn hóa qua BaseController + Result<T> / PagedResult<T>
 │
-├── Complex data needs / Multiple frontends
-│   └── GraphQL (flexible queries)
+├── Microservice A <-> Microservice B (truy vấn/lệnh đồng bộ cần phản hồi ngay)
+│   └── gRPC + GrpcLookupFetchHelpers.FetchResultAsync (hợp đồng `.proto` trong BuildingBlocks)
 │
-├── TypeScript frontend + backend (monorepo)
-│   └── tRPC (end-to-end type safety)
-│
-├── Real-time / Event-driven
-│   └── WebSocket + AsyncAPI
-│
-└── Internal microservices
-    └── gRPC (performance) or REST (simplicity)
+└── Microservice A -> các service khác (sự kiện/đồng bộ bất đồng bộ hoặc bù trừ)
+    └── MassTransit Event Bus + Outbox/Saga
 ```
 
-## Comparison
+## So sánh nhanh
 
-| Factor | REST | GraphQL | tRPC |
-|--------|------|---------|------|
-| **Best for** | Public APIs | Complex apps | TS monorepos |
-| **Learning curve** | Low | Medium | Low (if TS) |
-| **Over/under fetching** | Common | Solved | Solved |
-| **Type safety** | Manual (OpenAPI) | Schema-based | Automatic |
-| **Caching** | HTTP native | Complex | Client-based |
-
-## Selection Questions
-
-1. Who are the API consumers?
-2. Is the frontend TypeScript?
-3. How complex are the data relationships?
-4. Is caching critical?
-5. Public or internal API?
+| Tiêu chí | REST (`Result<T>`) | gRPC (`.proto`) | MassTransit Event |
+| --- | --- | --- | --- |
+| **Dùng cho** | Frontend <-> API | Service <-> Service (đồng bộ) | Service -> Service (bất đồng bộ) |
+| **Hợp đồng** | DTO C# + TypeScript (`@shared/types`) | Protobuf trong `BuildingBlocks` | Integration Event trong `BuildingBlocks` |
+| **Lỗi nghiệp vụ** | HTTP `400` (`Result.Failure(msg)`) | `IGrpcStatusResponse` (`Success`, `Message`) | Retry / Dead-letter / Compensation |

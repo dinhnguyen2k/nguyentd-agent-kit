@@ -34,7 +34,7 @@ node .agent/skills/playwright-skill/scripts/cogain-browser.cjs cdp-perf --app bi
 node .agent/skills/playwright-skill/scripts/cogain-browser.cjs draft-plan --app bizdoc --route /sales-order --source frontend/bizdoc/src/routes/_app/sales-order/index.tsx --out .agent/reports/ui-evidence/my-task/plan.json
 ```
 
-`--start` / `--start-backend` / `--ensure-stack` are opt-in: FE starts via `pnpm dev --host localhost --port <port> --strictPort`, and BE starts via Aspire `LocalOrchestrator` in `COGAIN_E2E_SAFE_MODE=1` (disables background side-effect workers and local rate limiting) only when no BE host is already listening. The runner never kills user-owned Aspire or Vite servers and cleans up only its own process groups afterward.
+`--start` / `--start-backend` / `--ensure-stack` are opt-in: FE starts via `pnpm dev --host localhost --port <port> --strictPort`, and BE starts via Aspire `LocalOrchestrator` in `COGAIN_E2E_SAFE_MODE=1` (disables rate limiting on `ocelot-api-gw` only; background workers such as outbox, scheduled tasks, Redis TTL, codegen registrar and seeders still run against shared DB/Redis) only when no BE host is already listening. The runner never kills user-owned Aspire or Vite servers and cleans up only its own process groups afterward.
 Browser and UI-gate origins use `http://localhost:<port>`; `detect-servers` probes loopback TCP/HTTP health endpoints.
 Use `--ready-selector` for screen checks and benchmarks so a successful result requires the route's actual content to be visible; wrong destinations, HTTP failures, and visible application/authentication errors fail closed.
 

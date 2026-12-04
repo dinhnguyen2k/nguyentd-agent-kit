@@ -54,6 +54,7 @@ const EXCLUDED_EXACT_OR_PREFIX: &[&str] = &[
 
 const ALLOW_SETTINGS_DOMAIN: &str = concat!("settings", ".", "local");
 const ALLOW_COGAIN_DOMAIN: &str = concat!("cogain", ".", "local");
+const ALLOW_ENV_LOCAL_FILE: &str = concat!("env", ".", "local");
 
 fn domain_leak_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -413,7 +414,10 @@ fn has_internal_content(text: &str) -> bool {
             }
         }
         let lower = m.as_str().to_ascii_lowercase();
-        if lower == ALLOW_SETTINGS_DOMAIN || lower == ALLOW_COGAIN_DOMAIN {
+        if lower == ALLOW_SETTINGS_DOMAIN
+            || lower == ALLOW_COGAIN_DOMAIN
+            || lower == ALLOW_ENV_LOCAL_FILE
+        {
             continue;
         }
         return true;
@@ -501,7 +505,7 @@ fn sanitize_text(raw_text: &str, rel_path: &str, project_root: &Path) -> String 
         raw_text.to_string()
     };
 
-    if eval_case_path_re().is_match(&norm) {
+    if eval_case_path_re().is_match(&norm) || norm == ".agent/evals/guard-fixtures.json" {
         if let Ok(mut parsed) = serde_json::from_str::<Value>(&out) {
             if let Some(cases_val) = parsed.get_mut("cases").and_then(|v| v.as_array_mut()) {
                 let excluded_skills: HashSet<&str> = EXCLUDED_EXACT_OR_PREFIX

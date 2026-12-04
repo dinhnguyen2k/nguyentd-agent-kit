@@ -1183,6 +1183,7 @@ fn run_fe_fingerprints(args: &[String]) -> i32 {
     let mut node_v = String::new();
     let mut pnpm_v = String::new();
     let mut tsgo_v = String::new();
+    let mut toolchain_digest = String::new();
     let mut shared_inputs: Vec<String> = Vec::new();
     let mut apps: Vec<String> = Vec::new();
 
@@ -1197,6 +1198,7 @@ fn run_fe_fingerprints(args: &[String]) -> i32 {
             "--node" if i + 1 < args.len() => { node_v = args[i + 1].clone(); i += 2; }
             "--pnpm" if i + 1 < args.len() => { pnpm_v = args[i + 1].clone(); i += 2; }
             "--tsgo" if i + 1 < args.len() => { tsgo_v = args[i + 1].clone(); i += 2; }
+            "--toolchain" if i + 1 < args.len() => { toolchain_digest = args[i + 1].clone(); i += 2; }
             "--shared-inputs" if i + 1 < args.len() => {
                 shared_inputs = args[i + 1].split_whitespace().map(|s| s.to_string()).collect();
                 i += 2;
@@ -1231,7 +1233,7 @@ fn run_fe_fingerprints(args: &[String]) -> i32 {
             let app_root = vec![format!("frontend/{app}/")];
             let app_hash = hash_roots_git(&base_sha, &app_root)?;
             let payload = format!(
-                "v{version} {base_sha} mode={mode} strict={strict} prod={prod} node={node_v}\npnpm={pnpm_v} tsgo={tsgo_v} shared={shared_fp} app_hash={app_hash}\n"
+                "v{version} {base_sha} mode={mode} strict={strict} prod={prod} node={node_v} toolchain={toolchain_digest}\npnpm={pnpm_v} tsgo={tsgo_v} shared={shared_fp} app_hash={app_hash}\n"
             );
             let fp = sha256_hex(payload.as_bytes())[..16].to_string();
             Ok((app, fp))

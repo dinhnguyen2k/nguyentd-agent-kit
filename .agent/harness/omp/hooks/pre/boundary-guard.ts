@@ -4,14 +4,14 @@
  * sang payload chuẩn rồi đọc quyết định từ binary Rust dùng chung.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 type GuardCheck = {
-	tool_name: "Bash" | "Write";
-	tool_input: { command?: string; file_path?: string; new_content?: string };
+	tool_name: "Bash" | "Write" | "Read" | "Eval";
+	tool_input: { command?: string; code?: string; file_path?: string; path?: string; glob?: string; new_content?: string };
 };
 
 const REGISTRY_REL = join(".agent", "contracts", "agent-registry.json");
@@ -204,6 +204,9 @@ function writes(paths: string[], newContent?: string | null): GuardCheck[] {
 }
 
 function toChecks(toolName: string, input: Record<string, unknown>, isSub: boolean): GuardCheck[] {
+	if (toolName === "read" || toolName === "grep" || /^mcp_+filesystem_+read/.test(toolName)) {
+		return [{ tool_name: "Read", tool_input: input }];
+	}
 	if (toolName === "bash") {
 		const command = str(input.command);
 		return command ? [{ tool_name: "Bash", tool_input: { command } }] : [];
@@ -241,11 +244,74 @@ function toChecks(toolName: string, input: Record<string, unknown>, isSub: boole
 	if (toolName === "eval") {
 		const code = str(input.code);
 		if (!code) return [];
-		const checks = writes(EVAL_WRITE_PATTERNS.flatMap(p => [...code.matchAll(p)].map(m => m[1].trim())));
+		const checks: GuardCheck[] = [{ tool_name: "Eval", tool_input: { code } }, ...writes(EVAL_WRITE_PATTERNS.flatMap(p => [...code.matchAll(p)].map(m => m[1].trim())))];
 		if (EVAL_SPAWNS_PROCESS.test(code)) checks.push({ tool_name: "Bash", tool_input: { command: code.replace(/["'`]/g, " ") } });
 		return checks;
 	}
 	return [];
+}
+
+function extractTextFromMsgContent(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (Array.isArray(content)) {
+		return content
+			.filter(b => b && typeof b === "object" && typeof (b as { text?: unknown }).text === "string")
+			.map(b => String((b as { text: string }).text))
+			.join("\n");
+	}
+	return "";
+}
+
+function parseAllowedPathsFromContractText(root: string, text: string): string[] | null {
+	if (!text) return null;
+	try {
+		const refMatch = text.match(/^contract_ref:[ \t]*(\S+)[ \t]*$/m);
+		if (refMatch) {
+			const abs = resolve(root, refMatch[1]);
+			if (!existsSync(abs)) return null;
+			const doc = readFileSync(abs, "utf8");
+			const fenceMatch = doc.match(/```json[^\n]*\n([\s\S]*?)```/);
+			if (!fenceMatch) return null;
+			const parsed = JSON.parse(fenceMatch[1]) as { allowed_paths?: unknown; scope_files?: unknown };
+			const raw = Array.isArray(parsed.allowed_paths) ? parsed.allowed_paths : Array.isArray(parsed.scope_files) ? parsed.scope_files : null;
+			if (!raw) return null;
+			return raw.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map(x => x.trim());
+		}
+		const inlineMatch = text.match(/```(?:json[ \t]+)?dispatch-contract[ \t]*\n([\s\S]*?)```/m);
+		if (inlineMatch) {
+			const parsed = JSON.parse(inlineMatch[1]) as { allowed_paths?: unknown; scope_files?: unknown };
+			const raw = Array.isArray(parsed.allowed_paths) ? parsed.allowed_paths : Array.isArray(parsed.scope_files) ? parsed.scope_files : null;
+			if (!raw) return null;
+			return raw.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map(x => x.trim());
+		}
+	} catch {
+		return null;
+	}
+	return null;
+}
+
+function extractSliceAllowedPaths(root: string, ctx: unknown): string[] {
+	try {
+		const sm = (ctx as { sessionManager?: { getBranch?: () => Array<Record<string, unknown>> } } | null)?.sessionManager;
+		const branch = typeof sm?.getBranch === "function" ? sm.getBranch() : [];
+		let latest: string[] = [];
+		for (const entry of branch) {
+			if (!entry || typeof entry !== "object") continue;
+			let msgText = "";
+			if (entry.type === "message") {
+				const msg = entry.message as { role?: unknown; content?: unknown } | undefined;
+				if (msg?.role === "user") msgText = extractTextFromMsgContent(msg.content);
+			} else if (entry.type === "custom_message" && entry.customType === "irc:incoming") {
+				const det = entry.details as { fromParent?: unknown; message?: unknown } | undefined;
+				if (det?.fromParent === true && typeof det.message === "string") msgText = det.message;
+			}
+			const found = parseAllowedPathsFromContractText(root, msgText);
+			if (found !== null) latest = found;
+		}
+		return latest;
+	} catch {
+		return [];
+	}
 }
 
 export default function boundaryGuard(pi: ExtensionAPI): void {
@@ -265,12 +331,16 @@ export default function boundaryGuard(pi: ExtensionAPI): void {
 			const isSubLsp = isSub && /^(?:lsp|mcp_+lsp|find_|rename_symbol|get_|prepare_call_hierarchy)/i.test(event.toolName);
 			if (checks.length === 0 && !isSubLsp) return;
 			const agentName = isSub ? ctx.agent?.name : undefined;
+			const scopedWriter =
+				isSub && (agentName === "frontend-specialist" || agentName === "backend-specialist" || agentName === "test-author");
+			const sliceAllowedPaths = scopedWriter && checks.some(c => c.tool_name === "Write") ? extractSliceAllowedPaths(root, ctx) : [];
 			const decision = callOmpGuard(root, {
 				cwd: ctx.cwd,
 				toolName: event.toolName,
 				input,
 				isSub,
 				...(agentName ? { agentName } : {}),
+				...(sliceAllowedPaths.length > 0 ? { sliceAllowedPaths } : {}),
 				checks,
 			});
 			if (decision?.block === true && typeof decision.reason === "string" && decision.reason.length > 0) {

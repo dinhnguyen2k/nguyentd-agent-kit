@@ -5,7 +5,7 @@ Dùng khi tạo mới hoặc mở rộng màn hình, trang chi tiết, form, h�
 ## 1. Kiến trúc E2E 2 Chặng
 
 1. **Chặng 1 - `UI Visual Gate` (chỉ chạy theo yêu cầu rõ của user)**:
-   - Ưu tiên dữ liệu dev hiện có phù hợp. Nếu thiếu, chỉ tạo seed có định danh trên môi trường dev/test đã xác định, trong quyền sở hữu của backend; không xóa dữ liệu tùy tiện, không dùng production, không tạo side effect ngoài phạm vi.
+   - Ưu tiên dữ liệu dev hiện có phù hợp. Nếu thiếu, chỉ seed trên môi trường dev/test đã xác định, trong quyền sở hữu của backend, theo `.agent/rules/dev-data-seed.md` (dữ liệu trông như thật, người tạo là tài khoản thật, nhận diện bằng sổ ghi cục bộ); không xóa dữ liệu tùy tiện, không dùng production, không tạo side effect ngoài phạm vi.
    - Chọn `existing`, `seeded`, `mock` hoặc `mixed` theo bài toán. Chỉ dùng mock khi cần, không sửa mã nguồn ứng dụng hay Vite để kiểm định.
    - Dùng CLI cố định `.agent/skills/playwright-skill/run-ui-gate.cjs` để tạo bằng chứng (**bắt buộc gồm ảnh `.png` + video `.webm` phiên chạy tại `session.webm`**); không viết script tạm, không báo cáo khi thiếu video đối soát. Ghi rõ `UI_GATE`, `UI_PLAN`, `UI_EVIDENCE`, `UI_REVIEW`, `UI_VIDEO` trong bàn giao. Trạng thái `NOT_RUN`, `BLOCKED` hoặc `FAIL` được báo trung thực, không tự chạy lại để ép đạt.
 2. **Chặng 2 - `Business E2E` (chạy sau khi Backend và DB migration đã lên môi trường dev, khi user yêu cầu riêng)**:

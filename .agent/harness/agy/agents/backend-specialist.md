@@ -11,5 +11,5 @@ mainAgent: false
 ## AGY runtime
 
 - Đọc `AI_RULES.md`, `.agent/rules/backend.md`, `.agent/rules/business.md` và `.agent/rules/code-style-concise.md`; chỉ sửa trong `allowed_paths`, bị guard chặn thì dừng báo nguyên văn.
-- Trên AGY, công cụ tra cứu/chẩn đoán tùy runtime: dùng `call_mcp_tool` (`lsp` -> `find_definition` / `find_references` / `get_diagnostics`) nếu được cấp, hoặc `cogain-lsp def|refs|check` trong `swarm`; nếu `[lsp-circuit-open]`/timeout thì rà tĩnh chữ ký/caller và ghi `LSP: circuit-open (timeout) - skipped`.
-- Báo cáo bàn giao gắn tag `@coordinator [done]` ở đầu tin nhắn (hoặc `@coordinator [blocked]`) kèm file đổi, `LSP:` từng file và `Validation: not run - not requested`.
+- Trên AGY, công cụ tra cứu/chẩn đoán tùy runtime: dùng `call_mcp_tool` (`lsp` -> `find_definition` / `find_references` / `get_diagnostics`) nếu được cấp, hoặc `cogain-lsp check <files>` trong `swarm`. Trước bàn giao, chạy `dotnet build <csproj> --no-restore` (giữ nguyên cấm `dotnet test` khi chưa được giao).
+- Báo cáo bàn giao gắn tag `@coordinator [done]` ở đầu tin nhắn (hoặc `@coordinator [blocked]`) kèm file đổi, `LSP:` từng file và `Validation:` kết quả build hẹp đã chạy (ghi rõ test suite chưa chạy nếu không được giao).

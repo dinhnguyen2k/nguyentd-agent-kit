@@ -9,9 +9,10 @@ Chỉ đọc mục được router `.agent/rules/frontend.md` chỉ định trư
 - Đọc props/contract shared trước khi dùng; thiếu capability thì báo Main, không tự tạo implementation riêng.
 - Không dùng `font-mono` (ngoài `CodeWithCopy`); radius khối con phải nhỏ hơn khối cha.
 - `frontend/shared/ui/**` cấm import ngược `@shared/components/` (giữ phân lớp nguyên thủy -> tổ hợp).
+- Cấm ép kiểu `as unknown as`, `@ts-ignore`, tắt `eslint-disable react-hooks/exhaustive-deps`, `useEffectEvent` (React 19.1.1), thẻ `<select>` thô (dùng `Select`/`CustomSelect`/`LazyCombobox`) và `import * as ... from 'lucide-react'` (`R10`).
 - Quyền dùng `@shared/permission` và `useHasPermission`; `X-Employee-Id` do interceptor gán.
 - Text dùng locale key đủ `vi`/`en`, không hardcode hoặc fallback text; nhãn nghiệp vụ tiếng Việt tự nhiên, không rò tên kỹ thuật nội bộ.
-- Không tự chạy validation; tuân thủ `AI_RULES.md` §2 (khi được cấp quyền, `verifier` chọn `./frontend/fast-check.sh <app> --quick` hoặc `./frontend/fast-check.sh <app>`).
+- Không tự chạy test suite (`R1`); kiểm type/i18n/build sau khi hoàn tất thay đổi bằng `cogain-lsp check`, `check-i18n-gate.mjs --baseline HEAD --file`, và `bash frontend/fast-check.sh <app> --quick` (hoặc `<app>`).
 - Co-location vs tách tệp theo ngân sách rõ ràng:
   - Giữ gọn cùng file (`< 350` dòng) nếu logic gắn kết chỉ phục vụ một màn hình đơn giản; CẤM tách vụn helper 3-5 dòng dùng một lần.
   - BẮT BUỘC tách sub-component, dialog con, trình dựng công thức, columns hoặc pure schema/mapper sang `_components/` hoặc `_schema/` khi tệp vượt `450-500` dòng, có `> 10 useState`, hoặc tái sử dụng từ 2 nơi trở lên.
@@ -65,6 +66,7 @@ import { ChartContainer } from '@shared/ui/chart';
 - Thư mục không phải route dùng `_components`, `_hooks`, `_schema`, `_utils`.
 - Không lạm dụng tạo hàng loạt file con lắt nhắt trong `_components`, `_hooks`, `_utils` nếu logic chỉ phục vụ nội bộ một màn hình/form; giữ logic tập trung để dễ theo dõi và bảo trì toàn bộ luồng.
 - Form dùng React Hook Form + `zodResolver`; form/search schema đặt trong `*.schema.ts`.
+- Zod 4 dùng `z.guid()` thay cho `.uuid()` khi validate ID .NET; `SearchSchema` của route dùng `.optional()` thay cho `.catch('')`; cấm import `_components`/`-components`/`_hooks`/`-hooks` của route khác (chỉ dùng của chính route hiện tại hoặc route tổ tiên).
 - Schema có thông báo dịch dùng factory nhận `t: TFunction`; form type suy ra bằng `z.infer`.
 - Đổi nguồn `RefDocumentSelector` qua `requestSourceContextChange` và reset trường phụ thuộc.
 - Phiếu có nguồn cấu hình qua WorkItemCategory (`category_reference`) phải lấy dữ liệu phiếu nguồn từ `refDocData`/`isRefDocLoading` của `useRefDocSelector`.
@@ -75,7 +77,8 @@ import { ChartContainer } from '@shared/ui/chart';
   - Tab/component con nhận `refDocData`, `isRefDocLoading` qua props optional từ form, không tự fetch lại.
   - Key xử lý chờ (autofill theo nguồn) gắn với `refDocId`, không gắn id theo loại phiếu.
   - Lọc combobox theo danh sách id dùng `id|=a,b`; không dùng `=in=` vì AutoFilter không hỗ trợ và bỏ qua điều kiện đó.
-- Tiêu đề form (SheetTitle/DialogTitle) dùng `FormTitle` shared, không viết tay ternary `mode === 'create'`.
+- Tiêu đề form (`SheetTitle`/`DialogTitle`) dùng `FormTitle` shared (không viết tay ternary `mode === 'create'`), nhóm trường dùng `FormSection` (`@shared/components/form-section`), thanh nút cuối form/sheet dùng `FormFooterAction` (`@shared/components/custom/form-footer-action`).
+- Nhãn và options của enum BE trong form/select bắt buộc dùng `useEnumLabel` / `useEnumOptions` (`@shared/hooks/master-data/use-enum-labels`), cấm hardcode nhãn tiếng Việt.
 
 ## Data flow và shared contracts
 - Luồng `routes -> hooks -> services -> api-client`; route/component không gọi trực tiếp fetch/axios.

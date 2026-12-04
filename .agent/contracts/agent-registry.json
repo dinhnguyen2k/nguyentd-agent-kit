@@ -3,7 +3,7 @@
   "version": 3,
   "invariants": {
     "test_authorship_separation": "An agent that writes production code must never create or modify test files, and must never weaken an existing assertion to make a build pass. Test authorship belongs to `test-author` only. Enforced at runtime by `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`, rule R2), not by prose.",
-    "execution_role_separation": "DO NOT RUN build, lint, typecheck, format, restore, code generation, or tests automatically. ON-DEMAND ONLY: the user must explicitly request the action. Test suites remain restricted to verifier/test-author by rule R1. CI parity chỉ chạy qua verifier/maintainer khi user yêu cầu CI/build; build trực tiếp của main/worker vẫn bị rule R8 chặn."
+    "execution_role_separation": "Agent được phép và nên chạy kiểm tra biên dịch/kiểu/i18n phạm vi hẹp sau khi hoàn tất sửa mã (frontend/fast-check.sh <app> --quick hoặc <app>, node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file ..., backend/fast-build.sh <Svc>.API.csproj, hoặc .agent/scripts/ci-parity.sh cuối đợt). Test suites vẫn chỉ dành cho verifier/test-author qua luật R1; lệnh DB phá huỷ (R6) và migration thủ công/update-db (R7/R9) vẫn bị chặn."
   },
   "test_paths": [
     "backend/tests/**",
@@ -179,11 +179,41 @@
         ],
         "allowed_roles": [],
         "echo_command": false,
-        "deny_message": "Permission Denied: lệnh viết thẳng credential trên dòng lệnh, credential sẽ lộ vào transcript và shell history (AI_RULES.md §4). Cách đúng: đọc password từ file cấu hình vào env ngay trong lệnh, ví dụ `PGPASSWORD=\"$(jq -r '.ConnectionStrings.DefaultConnection' <appsettings.json> | sed -E 's/.*Password=([^;]*).*/\\1/')\" psql -h <host> -U <user> -d <db> -c '<SELECT ...>'`, hoặc dùng ~/.pgpass; không echo/in giá trị.",
+        "deny_message": "Permission Denied (R5): cấm đưa credential vào lệnh hoặc transcript. Truy vấn PostgreSQL qua `cogain-fast pg-readonly`; không tự đọc cấu hình, in mật khẩu hoặc vòng qua khi wrapper báo lỗi.",
         "patterns": [
           "(^|[\\s;&|(])PGPASSWORD=(['\"]?)[^\\s'\"$\\[{(;&|]+\\2([\\s;&|]|$)",
           "\\bpostgres(ql)?://[^\\s/:@]+:[^\\s/@$]+@",
           "\\bpassword=[^\\s;\"'$\\[{()<>\\\\*]"
+        ]
+      },
+      "secret_source": {
+        "id": "R5",
+        "echo_command": false,
+        "deny_message": "Permission Denied (R5): cấm đọc trực tiếp nguồn credential bằng tool, shell hoặc eval. Dùng `cogain-fast pg-readonly` cho PostgreSQL; thiếu cấu hình thì dừng, không đọc appsettings hoặc tệp bí mật để vòng qua.",
+        "patterns": [
+          "(?:^|[/\\\\\\s\"'`=:(])(?:appsettings[^/\\\\\\r\\n\"'`]*\\.json(?:[^\\w.]|$)|\\.env[.\\w*-]*(?:[^\\w.-]|$)|\\.pgpass(?:[^\\w.]|$)|\\.cogain-e2e\\.env(?:[^\\w.]|$))"
+        ]
+      },
+      "secret_reader": {
+        "id": "R5",
+        "echo_command": false,
+        "patterns": [
+          "(?:^|[;&|\\n]|\\$\\()\\s*(?:(?:env|command|sudo|exec)\\s+)*[\"']?(?:[^\\s\"'`;&|]*/)?(?:cat|jq|rg|grep|sed|head|tail|awk|less|more|bat|xxd|od|strings|base64|dd|tee|source|python[23]?|node|bun|perl|ruby)[\"']?\\b",
+          "\\b(?:read|open|readFile(?:Sync)?|read_text|read_bytes|read_to_string|require|import)\\s*\\(",
+          "\\b(?:Bun\\.file|Path)\\s*\\(",
+          "(?:\\bBun\\.\\$|\\bsh|\\$)\\s*`",
+          "(?:^|[;&|\\n])\\s*\\.\\s+"
+        ]
+      },
+      "db_direct_client": {
+        "id": "R5",
+        "echo_command": false,
+        "deny_message": "Permission Denied (R5): không gọi psql trực tiếp từ tool. Dùng `cogain-fast pg-readonly`, công cụ chuẩn tự nạp credential vào tiến trình psql.",
+        "patterns": [
+          "(?:^|[;&|\\n]|\\$\\()\\s*(?:(?:env|command|sudo|exec)\\s+)*(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;]+\\s+)*[\"']?(?:[^\\s\"'`;&|]*/)?psql[\"']?(?:\\s|$)",
+          "\\b(?:sh|spawn(?:Sync)?|exec(?:File)?(?:Sync)?|system|popen)\\s*\\(\\s*[\"'](?:[^\"']*/)?psql(?:\\s|[\"'])",
+          "(?:\\bBun\\.\\$|\\bsh|\\$)\\s*`\\s*(?:[^\\s`]+/)?psql(?:\\s|`)",
+          "\\bsubprocess\\.(?:run|Popen|call|check_output|check_call)\\s*\\(\\s*(?:\\[\\s*)?[\"'](?:[^\"']*/)?psql(?:\\s|[\"'])"
         ]
       },
       "db_destructive": {
@@ -202,29 +232,18 @@
           "\\bdotnet\\s+ef\\s+database\\s+(drop|update\\s+0)\\b"
         ]
       },
-      "build_runner": {
-        "id": "R8",
+      "db_nondev_write": {
+        "id": "R11",
         "applies_to": [
           "Bash"
         ],
-        "allowed_roles": [
-          "verifier",
-          "test-author",
-          "maintainer"
-        ],
+        "allowed_roles": [],
         "echo_command": true,
-        "deny_message": "Permission Denied: build/typecheck trực tiếp trong lúc code chỉ chạy khi user yêu cầu rõ (ON-DEMAND ONLY; CI parity qua verifier/maintainer, còn cổng biên dịch trước khi tạo/merge MR Ready tự chạy bên trong cogain-fast gitlab-mr). Worker và main không tự gọi build lẻ.",
-        "patterns": [
-          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*dotnet\\s+(?:build|publish|msbuild)\\b(?!-)",
-          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*msbuild\\b",
-          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:bash|sh|zsh)\\s+(?:-[exuo]+\\s+|-c\\s+['\"]?)?|(?:source|\\.)\\s+)?(?:\\./|[\\w./-]*/)?fast-build\\.sh(?:\\s|[;&|)'\"]|$)",
-          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:bash|sh|zsh)\\s+(?:-[exuo]+\\s+|-c\\s+['\"]?)?|(?:source|\\.)\\s+)?(?:\\./|[\\w./-]*/)?fast-check\\.sh(?:\\s|[;&|)'\"]|$)",
-          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:bash|sh|zsh)\\s+(?:-[exuo]+\\s+|-c\\s+['\"]?)?|(?:source|\\.)\\s+)?(?:\\./|[\\w./-]*/)?ci-parity\\.sh(?:\\s|[;&|)'\"]|$)",
-          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+)?vite\\s+build\\b",
-          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+(?:--prefix\\s+\\S+\\s+)?|(?:pnpm|npm|yarn)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:exec|dlx)\\s+)?(?:\\./node_modules/\\.bin/)?tsc\\b[^;&|\\n]*\\s(-b|--build|-p|--project|--noEmit)\\b",
-          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:pnpm|npm|yarn)\\b[^;&|\\n]*\\s(run\\s+)?build(:|\\s|[;&|)'\"]|$)",
-          "(?m)(?:^|[;&|(`\\n]|\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+)?(?:nx|turbo)\\b[^;&|\\n]*\\sbuild\\b"
-        ]
+        "deny_message": "Permission Denied (R11): chỉ được seed/sửa dữ liệu trên DB dev (*_dev). DB preuat/uat/mtuat/staging/prod chỉ được đọc (select); ghi dữ liệu, chạy file SQL, restore hay migration trên các môi trường này do người dùng tự làm (.agent/rules/dev-data-seed.md).",
+        "note": "Chặn khi lệnh khớp cả 3: client_pattern (công cụ DB), target_pattern (DB/host ngoài dev), write_pattern (thao tác ghi hoặc chạy file SQL).",
+        "client_pattern": "\\b(?:psql|pgcli|pg_restore|efbundle|update-db|dotnet\\s+ef\\s+database)\\b",
+        "target_pattern": "\\w+_(?:pre_?uat|mt_?uat|uat|staging|prod|production)\\b|\\b(?:pre_?uat|mt_?uat|uat)\\b|\\bpg-uat\\b|appsettings\\.(?:staging|production|uat|pre_?uat)\\.json",
+        "write_pattern": "\\binsert\\s+into\\b|\\bupdate\\s+[\\w.\"]+\\s+set\\b|\\bdelete\\s+from\\b|\\btruncate\\b|\\bdrop\\s+\\w|\\balter\\s+\\w|\\bcreate\\s+(?:or\\s+replace\\s+|unique\\s+)?(?:table|index|schema|database|role|user|extension|view|function|trigger|sequence)\\b|\\bgrant\\b|\\brevoke\\b|\\bcopy\\s+[\\w.\"]+(?:\\s*\\([^)]*\\))?\\s+from\\b|\\bmerge\\s+into\\b|\\bread\\s+write\\b|\\bcall\\s+\\w|\\bdatabase\\s+update\\b|\\bupdate-db\\b|\\bpg_restore\\b|\\befbundle\\b|\\bpsql\\b[^\\n;|&]*\\s(?:-f|--file)\\b|\\\\i\\b|\\\\copy\\b"
       },
       "migration_runner": {
         "id": "R9",
@@ -519,10 +538,12 @@
     }
   },
   "command_policy": {
-    "note": "Whitelist mô tả ý định; cưỡng chế thật nằm ở enforcement.rules và permissions trong .claude/settings.json.",
+    "note": "Cưỡng chế thật nằm ở enforcement.rules (R1-R7, R9, R10) và permissions trong .claude/settings.json.",
     "build_only": [
-      ".agent/scripts/ci-parity.sh (verifier/maintainer, chỉ khi user yêu cầu CI/build, R8)",
-      "backend/fast-build.sh <tests project> (test-author/verifier, R8)",
+      ".agent/scripts/ci-parity.sh",
+      "frontend/fast-check.sh <app> --quick",
+      "node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file ...",
+      "backend/fast-build.sh <Service>.API.csproj",
       "dotnet format style --verify-no-changes",
       "eslint <changed files>"
     ],
@@ -550,10 +571,13 @@
         "research"
       ],
       "commands": {
-        "allow": [],
+        "allow": [
+          ".agent/scripts/ci-parity.sh",
+          "frontend/fast-check.sh",
+          "backend/fast-build.sh"
+        ],
         "deny": [
-          "dotnet test",
-          "dotnet build"
+          "dotnet test"
         ]
       }
     },
@@ -581,17 +605,18 @@
       ],
       "commands": {
         "allow": [
+          "cogain-lsp check <files>",
+          "backend/fast-build.sh <Service>.API.csproj",
           "dotnet format style",
           "dotnet restore"
         ],
         "deny": [
           "dotnet test",
           "dotnet ef database update",
-          "add-migration",
-          "build/typecheck (R8: chỉ verifier/maintainer chạy CI parity khi user yêu cầu)"
+          "add-migration"
         ]
       },
-      "handoff": "HAND OFF IMPLEMENTATION WITHOUT WAITING FOR UNREQUESTED VALIDATION. DO NOT RUN build, format, restore, or tests automatically. ON-DEMAND ONLY: the user must explicitly request the action."
+      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files> và backend/fast-build.sh <Service>.API.csproj sau khi hoàn tất thay đổi (không tự chạy dotnet test khi user chưa yêu cầu)."
     },
     {
       "name": "frontend-specialist",
@@ -621,15 +646,17 @@
       ],
       "commands": {
         "allow": [
+          "cogain-lsp check <files>",
+          "node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file <files>",
+          "frontend/fast-check.sh <app> --quick",
           "eslint <changed files>"
         ],
         "deny": [
           "vitest",
-          "playwright test",
-          "tsc/vite build/fast-check.sh (R8: chỉ verifier/maintainer chạy CI parity khi user yêu cầu)"
+          "playwright test"
         ]
       },
-      "handoff": "HAND OFF IMPLEMENTATION WITHOUT WAITING FOR UNREQUESTED VALIDATION. DO NOT RUN lint, typecheck, route generation, build, browser checks, or tests automatically. ON-DEMAND ONLY: the user must explicitly request the validation action by name. Use `verified` only with command evidence."
+      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files>, check-i18n-gate.mjs --baseline HEAD --file <files> và frontend/fast-check.sh <app> --quick sau khi hoàn tất thay đổi (chỉ chạy test suite khi user yêu cầu)."
     },
     {
       "name": "test-author",

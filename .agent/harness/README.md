@@ -70,9 +70,16 @@ cogain-fast guard --sandbox --check-write frontend/erp/src/a.tsx --content "z.st
 
 exit 0 là cho phép, exit 2 là bị chặn kèm lý do ở stderr.
 Chế độ `--sandbox` bỏ qua `roleFile` trên đĩa và không ghi `boundary-guard.log` hay `last-hook-payload.json`, dùng để kiểm thử mẫu đúng/sai trong `.agent/evals/guard-fixtures.json`.
-Luật thực thi gồm: R1 chạy test, R2 ghi cây test, R3 sửa file enforcement, R4 ranh giới ghi theo role, R5 credential literal trên dòng lệnh, R6 lệnh DB phá huỷ, R7 ghi file migration EF Core, R8 build/typecheck nặng chỉ chạy khi user yêu cầu (verifier, test-author, maintainer), R9 chạy lệnh migration EF Core, R10 chặn mẫu code vi phạm quy ước (và hỗ trợ miễn trừ có thời hạn `expires_at` tại `enforcement.allowlist` trong `agent-registry.json`).
-R5/R6/R8/R9 khai báo bằng pattern và chạy trước các luật khác; R5 không in lệnh vào log.
-R5 cho phép đọc password từ file cấu hình vào env ngay trong lệnh, ví dụ `PGPASSWORD="$(jq -r '.ConnectionStrings.DefaultConnection' <appsettings.json> | sed -E 's/.*Password=([^;]*).*/\1/')" psql ...`, hoặc dùng `~/.pgpass`; không echo/in giá trị.
+Luật thực thi gồm: R1 chạy test, R2 ghi cây test, R3 sửa file enforcement, R4 ranh giới ghi theo role, R5 credential trên dòng lệnh, đọc nguồn bí mật và gọi `psql` ngoài wrapper, R6 lệnh DB phá huỷ, R7 ghi file migration EF Core, R9 chạy lệnh migration EF Core, R10 chặn mẫu code vi phạm quy ước (và hỗ trợ miễn trừ có thời hạn `expires_at` tại `enforcement.allowlist` trong `agent-registry.json`).
+R5/R6/R9 khai báo bằng pattern và chạy trước các luật khác; R5 không in lệnh vào log.
+R5 không cho phép tự đọc password từ tệp cấu hình rồi đưa vào biến môi trường hoặc lệnh.
+Truy vấn PostgreSQL chỉ được dùng wrapper `cogain-fast pg-readonly`, wrapper nạp credential trực tiếp vào môi trường tiến trình `psql` và chỉ chạy truy vấn chỉ đọc.
+Nếu cấu hình thiếu hoặc wrapper báo lỗi, phải dừng và báo lỗi; không dùng `jq`, `cat` hay cách khác để vòng qua wrapper.
+Guard chặn đường đọc trực tiếp `appsettings*.json`, `.env*`, `.pgpass` và tệp cấu hình auth E2E cục bộ qua tool đọc, shell và eval nhận diện tĩnh; không mở các tệp này để kiểm tra nội dung.
+Lệnh `psql --help` và `psql --version` được phép, nhưng gọi kết nối/query trực tiếp kể cả sau wrapper trong lệnh ghép bị chặn.
+R5 không ghi câu lệnh hoặc đầu vào nhạy cảm vào telemetry.
+Đây là cổng nhận diện đầu vào tĩnh, không phải sandbox cho mọi chương trình tự dựng đường dẫn hoặc mã động.
+Sau khi biên dịch và cài binary Rust mới, mở phiên harness mới để nạp adapter và matcher đọc tệp đã cập nhật.
 Harness nào có cơ chế chạy lệnh trước mỗi tool call thì nối vào đây, không viết lại luật lần thứ hai.
 Nâng cấp luật/skill/harness thực hiện theo chu trình 6 bước `/upgrade-agent` (`.agent/workflows/upgrade-agent.md`) từ hộp thư `.agent/reports/agent-friction.jsonl` và `cogain-fast summarize-friction`.
 
@@ -90,8 +97,8 @@ OMP: cả 6 vai trò (`backend-specialist`, `frontend-specialist`, `test-author`
   - `test-author`: nạp `testing-patterns`, `tdd-workflow` cho việc viết và sửa test.
   - `researcher`: nạp `research` cho điều tra mã nguồn và tài liệu chỉ đọc.
 - Đăng ký và profile OMP mới chỉ có hiệu lực ở phiên mới; profile sinh ra không thay đổi phiên đang chạy.
-- Lane `fast` và `standard` được bảo tồn cho công việc đơn giản/cục bộ mà không áp đặt quy trình manifest; lệnh validation chỉ chạy khi user yêu cầu đích danh.
-- Kiểm tra CI bất biến qua `ci-parity.sh` (luật R8) chỉ chạy khi user yêu cầu rõ ràng (do `verifier`/`maintainer` hoặc user tự chạy).
+- Lane `fast` và `standard` được bảo tồn cho công việc đơn giản/cục bộ mà không áp đặt quy trình manifest; build/typecheck hẹp được phép trước khi báo xong, còn lệnh chạy test suite chỉ chạy khi user yêu cầu đích danh.
+- Kiểm tra CI đầy đủ qua `ci-parity.sh` chạy khi user yêu cầu rõ ràng hoặc trước khi submit/merge MR (do `verifier`/`maintainer`, `gitlab-mr`, hoặc user tự chạy).
 
 AGY: cả 6 vai trò (`backend-specialist`, `frontend-specialist`, `test-author`, `verifier`, `researcher`, `reviewer`) được sinh vào `.agents/agents/*.md` bằng cách ghép header mỏng tại `.agent/harness/agy/agents/<name>.md` với thân chung `.agent/agents/<name>.md` qua `install-harness-wiring.sh`.
 Các profile AGY bật `subagent: true`, giữ `model: inherit` và không khai báo cứng mảng `tools:` khác tên giữa Antigravity CLI và Antigravity App (như `call_mcp_tool`, `view_file`, `grep_search`) để tránh lỗi khởi tạo executor và kế thừa trọn vẹn MCP (`lsp`, `context7`, `filesystem`); ranh giới chỉ đọc của `verifier`, `reviewer`, `researcher` được cưỡng chế cứng qua hook `boundary-guard` (`R4-gate-readonly`).
@@ -101,7 +108,7 @@ Các profile AGY bật `subagent: true`, giữ `model: inherit` và không khai 
 | File nguồn | Vai trò trên OMP |
 | --- | --- |
 | `.omp/RULES.md` (`omp/RULES.md`) | Symlink trỏ thẳng về `AI_RULES.md` (`.omp/RULES.md -> ../AI_RULES.md`, `.agent/harness/omp/RULES.md -> ../../../AI_RULES.md`), đi kèm mọi request kể cả subagent để dùng chung một nguồn luật duy nhất |
-| `omp/rules/omp-routing.md` | Rule `alwaysApply: true`, `agents: main` giữ gọn các cơ chế đặc thù runtime OMP (`xd://lsp`, `contract_ref` + `contract_version`, xử lý `advisor` blocker và `/compact`); định tuyến và luật gốc tuân theo `AI_RULES.md` và `AGENTS.md` |
+| `omp/rules/omp-routing.md` | Rule `alwaysApply: true`, `agents: main` giữ gọn các cơ chế đặc thù runtime OMP (`cogain-lsp`, `contract_ref` + `contract_version`, xử lý `advisor` blocker và `/compact`); định tuyến và luật gốc tuân theo `AI_RULES.md` và `AGENTS.md` |
 | `omp/hooks/pre/boundary-guard.ts` | Dịch `bash`/`edit`/`apply_patch`/`write`/`ast_edit`/`eval`/MCP filesystem sang payload `Bash`/`Write` (trích cả dòng `+` của `apply_patch` cho R10) rồi gọi `cogain-fast hook omp-guard` (lõi `guard.rs`). Role subagent lấy từ `ctx.agent.name` |
 | `omp/hooks/pre/dispatch-contract.ts` | Chặn `task` tới ba lane viết code khi thiếu recipe/evidence hoặc lệch TASK canonical; `write agent://<handle>` tới handle bất kỳ chỉ validate khi mang explicit contract (canonical hai dòng hoặc fence dispatch-contract), không chặn tin nhắn delta/hỏi đáp tự do |
 | `omp/hooks/pre/workflow-context.ts` | Lưu decision events (`task`, `write`, `todo`, `plan_armed`, `audit_wave`) thành custom entry (`cogain.workflow`), chặn gọi `ask` đồng bộ khi còn nhánh độc lập, khóa trần tối đa 2 đợt `reviewer`/`security-reviewer` mỗi lượt user (`[audit-loop-cap]`), giới hạn tối đa 3 vòng `write agent://<id>` trên một handle (`[handle-retirement-cap]`), ghim quy tắc Tiếng Việt + roadmap `TASK-*.md` chưa làm khi `session.compacting`, và nối `session_stop` vào `cogain-fast hook omp-lifecycle` |
@@ -113,7 +120,7 @@ Các profile AGY bật `subagent: true`, giữ `model: inherit` và không khai 
 
 Rule trong `.agent/rules/` dùng frontmatter kép để tương thích đồng thời với Antigravity, Claude Code và OMP.
 Chỉ giữ `trigger: glob` cho các rule thực sự cần gắn tự động theo file code đang chạm (`backend.md`, `frontend.md`, `business.md`, `code-style-concise.md`, `backend-excel-import.md`).
-Các rule `solution-complexity`, `domain-parity`, `system-update` dùng `model_decision` để chỉ nạp khi quyết định cần đến thay vì bơm thụ động vào mọi lượt.
+Các rule `solution-complexity`, `domain-parity`, `system-update`, `dev-data-seed` dùng `model_decision` để chỉ nạp khi quyết định cần đến thay vì bơm thụ động vào mọi lượt.
 Các mẫu antipattern R10 (`no-zod-uuid`, `no-double-cast-unknown`, ...) thực thi trực tiếp bằng regex/semantic guard trong `agent-registry.json` & `guard.rs` thay vì bơm văn bản thụ động.
 
 Mọi LLM dùng chung duy nhất `AI_RULES.md` và `AGENTS.md` qua hệ thống symlink (`CLAUDE.md`, `GEMINI.md`, `ANTIGRAVITY.md`, `.agent/GEMINI.md` -> `AGENTS.md`; `.omp/RULES.md` -> `../AI_RULES.md`).
@@ -128,7 +135,7 @@ Hook kiểm field bắt buộc, đường dẫn/khoảng dòng evidence, phạm 
 Dispatch hook chỉ là structural check kiểm cấu trúc contract/evidence paths/version, không thực hiện semantic approval và không chứng minh evidence đúng ngữ nghĩa hay `mapping: null` được khai đúng.
 Nếu `.omp/hooks` và `.omp/config.yml` đã nối đúng nguồn thì thay đổi này không cần generate profile; dùng phiên OMP mới để nạp hook/config, không coi phiên hiện tại đã được bảo vệ.
 
-Chẩn đoán LSP trước bàn giao thuộc trách nhiệm worker theo `omp/rules/omp-routing.md` (`task.enableLsp: true` đã cấp tool).
+Chẩn đoán LSP trước bàn giao thuộc trách nhiệm worker theo `omp/rules/omp-routing.md` (`task.enableLsp: false` trong `omp/config.yml`, thống nhất kiểm qua Warm Daemon `cogain-lsp check` và `fast-check.sh`/`dotnet build --no-restore`).
 Gating bằng chứng LSP trước bàn giao và gating chặn kết quả khi có advisor blocker (blocker-success gating) hiện vẫn là policy ràng buộc trách nhiệm, chưa có hook cưỡng chế ở runtime.
 Main không lặp diagnostics của revision worker vừa bàn giao; thiếu bằng chứng thì trả đúng owner.
 Đổi routing rule không cần generate profile; dùng phiên OMP mới để nạp.

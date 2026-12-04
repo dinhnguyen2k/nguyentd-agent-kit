@@ -671,7 +671,6 @@ fn build_draft_description(target: &str, remote: &str, skip_fetch: bool) -> (Ins
         "masterdata-api",
         "workflow-api",
         "servicedesk-api",
-        "bizdoc-api",
         "erp-api",
         "crm-api",
         "apigw",
@@ -895,45 +894,42 @@ fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &
         if !ci_parity.exists() {
             fail_json("Thiếu script .agent/scripts/ci-parity.sh để chạy cổng biên dịch trước MR.", None);
         }
+        let ci_base_sha = run_git_opt(&["merge-base", &sha, &base_sha], false)
+            .ok()
+            .and_then(|s| normalize_sha(Some(&s)))
+            .unwrap_or_else(|| base_sha.clone());
         eprintln!(
             "[pre-mr-compile-gate] Kiểm tra biên dịch qua ci-parity.sh (base {} -> HEAD {})...",
-            &base_sha[..8],
+            &ci_base_sha[..8],
             &sha[..8]
         );
-        let mut last_status = None;
-        let mut last_tail = String::new();
-        for _ in 0..6 {
-            let out = Command::new("bash")
-                .args([".agent/scripts/ci-parity.sh", "--base", &base_sha])
-                .current_dir(repo_root)
-                .stdin(Stdio::null())
-                .output();
-            match out {
-                Ok(o) => {
-                    let code = o.status.code();
-                    if code == Some(75) {
-                        thread::sleep(Duration::from_secs(5));
-                        continue;
-                    }
-                    last_status = code;
-                    let comb = redact_secrets(&format!(
-                        "{}\n{}",
-                        String::from_utf8_lossy(&o.stdout),
-                        String::from_utf8_lossy(&o.stderr)
-                    ));
-                    let lines: Vec<&str> = comb.lines().collect();
-                    last_tail = lines[lines.len().saturating_sub(60)..].join("\n");
-                    if o.status.success() {
-                        write_stamp("ci-parity", json!(["ci-parity"]));
-                        return json!({ "status": "pass", "cached": false, "mode": "ci-parity", "targets": ["ci-parity"] });
-                    }
-                    break;
+        // Chờ khoá thay vì thoát 75 ngay: có thể đang làm nóng cache nền sau merge hoặc lần chạy khác.
+        let out = Command::new("bash")
+            .args([".agent/scripts/ci-parity.sh", "--base", &ci_base_sha, "--wait-lock", "1200"])
+            .current_dir(repo_root)
+            .stdin(Stdio::null())
+            .output();
+        let (last_status, last_tail) = match out {
+            Ok(o) => {
+                if o.status.success() {
+                    write_stamp("ci-parity", json!(["ci-parity"]));
+                    return json!({ "status": "pass", "cached": false, "mode": "ci-parity", "targets": ["ci-parity"] });
                 }
-                Err(e) => {
-                    last_tail = e.to_string();
-                    break;
-                }
+                let comb = redact_secrets(&format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                ));
+                let lines: Vec<&str> = comb.lines().collect();
+                (o.status.code(), lines[lines.len().saturating_sub(60)..].join("\n"))
             }
+            Err(e) => (None, e.to_string()),
+        };
+        if last_status == Some(75) {
+            fail_json(
+                "Đã chờ khoá ci-parity 20 phút nhưng vẫn bận (đang làm nóng cache nền hoặc lần chạy khác). Xem .agent/scratch/.runtime/warm-build-cache.json rồi chạy lại.",
+                Some(json!({ "mode": "ci-parity", "exit_code": 75, "output_tail": last_tail })),
+            );
         }
         fail_json(
             "Cổng biên dịch cục bộ (ci-parity.sh) thất bại trước khi đẩy/merge MR. Hãy sửa sạch lỗi biên dịch rồi chạy lại.",
@@ -942,10 +938,68 @@ fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &
     }
 
     if app_changes.iter().any(|(_, f)| frontend_or_lock_re().is_match(f)) {
-        fail_json(
-            "Working tree đang có tệp chưa commit (hoặc HEAD khác commit MR) trong khi MR thay đổi Frontend/lockfile. Hãy commit trọn phạm vi hoặc stash phần dở dang trước khi tạo/merge MR để ci-parity.sh kiểm tra chính xác.",
-            Some(json!({ "dirty_sample": dirty_app_files.iter().take(15).collect::<Vec<_>>() })),
-        );
+        let now_millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let ws_val = fs::read_to_string(
+            repo_root.join(".agent").join("scratch").join(".runtime").join("workflow-state.json"),
+        )
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+
+        let dirty_set: BTreeSet<&str> = dirty_app_files.iter().map(|s| s.as_str()).collect();
+        let mut foreign_sessions: Vec<Value> = Vec::new();
+        let mut matched_foreign_files: BTreeSet<String> = BTreeSet::new();
+
+        if let Some(sessions) = ws_val.as_ref().and_then(|v| v.get("sessions")).and_then(|v| v.as_object()) {
+            for (sid, sess) in sessions {
+                let mut sess_matches: BTreeSet<String> = BTreeSet::new();
+                for key in ["editedFiles", "dirtyFiles"] {
+                    if let Some(arr) = sess.get(key).and_then(|v| v.as_array()) {
+                        for item in arr {
+                            if let Some(p) = item.as_str() {
+                                if dirty_set.contains(p) {
+                                    sess_matches.insert(p.to_string());
+                                    matched_foreign_files.insert(p.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                if !sess_matches.is_empty() {
+                    let updated = sess.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let mins_ago = if updated > 0 && now_millis >= updated {
+                        (now_millis - updated) / 60_000
+                    } else {
+                        0
+                    };
+                    foreign_sessions.push(json!({
+                        "sessionId": sid,
+                        "minutesAgo": mins_ago,
+                        "matchedFiles": sess_matches.into_iter().take(10).collect::<Vec<_>>(),
+                    }));
+                }
+            }
+        }
+
+        let foreign_sample: Vec<String> = matched_foreign_files.iter().take(5).cloned().collect();
+        let details = json!({
+            "dirty_sample": dirty_app_files.iter().take(15).collect::<Vec<_>>(),
+            "foreign_file_count": matched_foreign_files.len(),
+            "foreign_sessions": foreign_sessions,
+            "warning": "Nếu đây là thay đổi của phiên/luồng khác, TUYỆT ĐỐI KHÔNG chạy git stash hoặc hoàn tác tệp ngoài scope; hãy phối hợp hoặc tách worktree Treehouse.",
+        });
+        let msg = if matched_foreign_files.is_empty() {
+            "Working tree đang có tệp chưa commit (hoặc HEAD khác commit MR) trong khi MR thay đổi Frontend/lockfile. Hãy commit trọn phạm vi MR hoặc phối hợp tách worktree Treehouse (KHÔNG tự ý git stash thay đổi của phiên khác).".to_string()
+        } else {
+            format!(
+                "Working tree có {} tệp dirty khớp phiên khác trong workflow-state ({}) trong khi MR thay đổi Frontend/lockfile. TUYỆT ĐỐI KHÔNG chạy `git stash` hay hoàn tác tệp của phiên khác; hãy tách worktree Treehouse hoặc phối hợp commit riêng.",
+                matched_foreign_files.len(),
+                foreign_sample.join(", ")
+            )
+        };
+        fail_json(&msg, Some(details));
     }
 
     let mut targets_set = BTreeSet::new();
@@ -1612,7 +1666,7 @@ fn print_tag_help() {
         "Cogain GitLab Tag CLI (tối đa {MAX_CONCURRENT_TAGS} tag/đợt)
 
 Cách dùng:
-  cogain-fast gitlab-tag <merged-mr-iid> [--batch-size 1..4] [--services s1,s2] [--no-wait]
+  cogain-fast gitlab-tag <merged-mr-iid> [--batch-size 1..4] [--services s1,s2] [--no-wait] [--yes|-y]
   cogain-fast gitlab-tag --help"
     );
 }
@@ -1668,12 +1722,15 @@ pub fn run_tag(args: &[String]) -> i32 {
     let mut batch_size = MAX_CONCURRENT_TAGS;
     let mut only_services: Option<Vec<String>> = None;
     let mut no_wait = false;
+    let mut auto_yes = false;
 
     let mut i = 0usize;
     while i < args.len() {
         let arg = &args[i];
         if arg == "--no-wait" {
             no_wait = true;
+        } else if arg == "--yes" || arg == "-y" {
+            auto_yes = true;
         } else if arg == "--batch-size" && i + 1 < args.len() {
             i += 1;
             let n: usize = args[i].parse().unwrap_or(0);
@@ -1696,7 +1753,7 @@ pub fn run_tag(args: &[String]) -> i32 {
         i += 1;
     }
     let Some(iid) = iid_text.filter(|s| s.chars().all(|c| c.is_ascii_digit()) && s.parse::<u64>().unwrap_or(0) >= 1) else {
-        tag_fail("Cách dùng: gitlab-tag <merged-mr-iid> [--batch-size 1..4] [--services s1,s2] [--no-wait]");
+        tag_fail("Cách dùng: gitlab-tag <merged-mr-iid> [--batch-size 1..4] [--services s1,s2] [--no-wait] [--yes|-y]");
     };
 
     let (token, _) = require_token();
@@ -1782,9 +1839,6 @@ pub fn run_tag(args: &[String]) -> i32 {
         plan.push((svc, old_tag, new_tag));
     }
 
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        tag_fail("Cần terminal tương tác để xác nhận. Không có tag nào được tạo.");
-    }
     let all_batches: Vec<&[(String, String, String)]> = plan.chunks(batch_size).collect();
     let run_batches = if no_wait { &all_batches[..1] } else { &all_batches[..] };
     let deferred = if no_wait && all_batches.len() > 1 { &all_batches[1..] } else { &[] };
@@ -1803,14 +1857,21 @@ pub fn run_tag(args: &[String]) -> i32 {
             println!("    - {s}: {old_t} -> {new_t} @ {sha}");
         }
     }
-    print!("Tạo tag theo kế hoạch chia đợt trên? [y/N] ");
-    let _ = io::stdout().flush();
-    let mut ans = String::new();
-    let _ = io::stdin().read_line(&mut ans);
-    let a = ans.trim().to_ascii_lowercase();
-    if a != "y" && a != "yes" {
-        println!("Đã hủy; không tạo tag nào.");
-        return EXIT_OK;
+    if auto_yes {
+        println!("Đã xác nhận tự động (--yes); tiến hành tạo tag...");
+    } else {
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            tag_fail("Cần terminal tương tác hoặc truyền `--yes` (khi user đã duyệt kế hoạch) để xác nhận. Không có tag nào được tạo.");
+        }
+        print!("Tạo tag theo kế hoạch chia đợt trên? [y/N] ");
+        let _ = io::stdout().flush();
+        let mut ans = String::new();
+        let _ = io::stdin().read_line(&mut ans);
+        let a = ans.trim().to_ascii_lowercase();
+        if a != "y" && a != "yes" {
+            println!("Đã hủy; không tạo tag nào.");
+            return EXIT_OK;
+        }
     }
 
     let mut created = Vec::new();

@@ -13,13 +13,14 @@ Tài liệu này khóa giao thức lập kế hoạch, chia slice, giao việc (
 3. **Phân tầng Vùng Xanh - Vàng - Đỏ (`AI_RULES.md` §3)**:
    - **Vùng Xanh**: Chi tiết kỹ thuật cục bộ, mẫu chuẩn từ `.agent/contracts/archetype-exemplars.json`, tối ưu hiệu năng/bộ nhớ theo `OPINION.md`, hoặc doc/comment cũ lệch runtime code mà code thực tế đã rõ -> tự tra cứu và chốt ngay.
    - **Vùng Vàng (Cửa 2 chiều khả nghịch)**: Giá trị hiển thị mặc định, thứ tự cột phụ, chi tiết UI phục vụ tiện ích người dùng không đổi công thức nghiệp vụ hay schema -> tự chọn phương án tương thích ngược tối ưu, ghi tối đa 5 mục vào bảng `Quyết định kỹ thuật đã tự chốt` khi bàn giao.
-   - **Vùng Đỏ (Cửa 1 chiều)**: Công thức tiền/lương/quyền/tồn kho/mốc hiệu lực chưa có tiền lệ, phá vỡ public contract, schema DB/migration phá hủy -> cấm đoán; đóng gói câu hỏi có chứng cứ vào `Hộp thư Quyết định`, **chỉ treo riêng nhánh vướng Vùng Đỏ hoặc lỗi công cụ/worktree/guard cục bộ**, tiếp tục chạy xuyên suốt các nhánh độc lập khác thay vì dừng cả phiên.
-4. **Cổng Validation**: Kế hoạch/contract không tự cấp quyền chạy build, lint, typecheck, format hay test; mặc định `permitted_checks: []` và chỉ điền lệnh hẹp khi user đã cho phép hành động và phạm vi cụ thể. Riêng khi user đã cấp quyền test, điền sẵn lệnh test/build hẹp vào `permitted_checks` cho `test-author`.
+   - **Vùng Đỏ (Cửa 1 chiều)**: Công thức tiền/lương/quyền/tồn kho/mốc hiệu lực chưa có tiền lệ, phá vỡ public contract, schema DB/migration phá hủy; thêm cột/quan hệ DB chỉ hỏi xác nhận 1 câu khi yêu cầu thật sự mơ hồ giữa >= 2 mô hình dữ liệu/cardinality khác hẳn nhau (khi ngữ cảnh/tiền lệ đã rõ bảng sở hữu và chỉ thêm cột nullable tương thích ngược thì tự chốt) -> cấm đoán; đóng gói câu hỏi có chứng cứ vào `Hộp thư Quyết định`, **chỉ treo riêng nhánh vướng Vùng Đỏ hoặc lỗi công cụ/worktree/guard cục bộ**, tiếp tục chạy xuyên suốt các nhánh độc lập khác thay vì dừng cả phiên. Cấm hỏi điều đã nêu rõ trong yêu cầu, Vùng Vàng, hoặc nhồi câu hỏi phụ vào lượt hỏi Vùng Đỏ.
+4. **Cổng Validation**: Build/typecheck/i18n phạm vi hẹp ĐƯỢC PHÉP và khuyến khích chạy ngay sau khi hoàn tất thay đổi mã nguồn (`AI_RULES.md` §2). Riêng test suite (`dotnet test`, `vitest`, `playwright`) và `update-db` vẫn bị khóa mặc định (`permitted_checks: []`) và chỉ điền lệnh test hẹp khi user đã yêu cầu đích danh hành động và phạm vi cụ thể.
 
 ## 2. Discovery Theo Rủi ro & 5 Bất biến Nghiệp vụ
 
 1. **Đọc đủ ngữ cảnh sống (Runtime Fact vs Pattern Authority)**:
    - Đọc mã nguồn trực tiếp tại điểm chạm, caller/consumer liên quan để nắm đúng hợp đồng đang chạy; **không sao chép pattern kiến trúc từ các tệp lân cận chưa kiểm định** (`AI_RULES.md` §3). Mọi cấu trúc thiết kế mới phải bám theo `.agent/contracts/archetype-exemplars.json` (có lưu ý trường `caution` nếu mẫu đang chờ dọn).
+   - **Kiểm tra thực tế miền trước khi chốt thiết kế**: (a) đọc trực tiếp file Entity/DTO hiện có để xác định rõ cột nằm ở header hay bảng con (không suy đoán); (b) xem nhanh `git log -n 10 --oneline -- <service/module>` để nắm thay đổi/quy ước vừa merge gần nhất; (c) kiểm tra `BaseService` / `AggregateShape` / `@shared/*` xem đã có sẵn helper/component chưa trước khi thiết kế mới.
    - Khi quy tắc nghiệp vụ có nhiều luồng song hành (tạo, cập nhật, tab con, import Excel, preview/submit, chuyển bước duyệt), bắt buộc đối chiếu hết tất cả các luồng cùng sở hữu quy tắc đó trước khi chốt recipe.
    - Khi bài toán cần kiểm kê rộng (`DEEP`), dùng `cogain-fast inventory` (`--mode hotspots|mechanisms|agent-system|frontend-ux-drift`) kết hợp `lsp` (`find_definition`, `find_references`) và `context7`.
 2. **5 Bất biến Nghiệp vụ Bắt buộc (khi tạo/mở rộng màn hình, form, luồng duyệt hoặc báo cáo)**:
@@ -46,7 +47,7 @@ Tài liệu này khóa giao thức lập kế hoạch, chia slice, giao việc (
    - `source_paths` đã đọc kèm `file:line` đối chứng khai báo gốc (signature, prop, nullability).
    - `execution`: `changes` (cần làm gì, từng bước cụ thể), `preserve` (bất biến phải giữ), `mapping` (mapping BE<->FE nếu có, hoặc `null`).
    - `acceptance`: tiêu chí định lượng kiểm được trên code.
-   - `permitted_checks`: `[]` nếu user chưa cấp quyền build/test.
+   - `permitted_checks`: `[]` nếu user chưa cấp quyền chạy test suite (build/typecheck hẹp trước bàn giao vẫn được phép theo `AI_RULES.md` §2).
    - *Với persisted TASK*: đặt tại `.agent/planning/YYYY-MM-DD-<slug>/TASK-<NN>-<slug>.md` kèm đúng 1 fence `json task-contract` theo `$defs.contract` của `.agent/contracts/task-manifest.schema.json`, và `00-OVERVIEW.md` cùng thư mục giữ đúng 1 fence `json task-lifecycle` theo `$defs.lifecycle` (tránh lặp prose metadata ra ngoài fence).
    - *Ký hiệu máy đọc khi dispatch có TASK*: ghi đủ 2 dòng riêng `contract_ref: <đường dẫn TASK thực tế>` và `contract_version: <số nguyên>` trong `tasks[].task` (OMP tự trích và kiểm hợp đồng từ 2 dòng này; harness khác gửi kèm trích đoạn khớp chính xác `TASK` + `version`).
 
@@ -64,7 +65,7 @@ Tài liệu này khóa giao thức lập kế hoạch, chia slice, giao việc (
    - **3 Mức Bằng chứng Bắt buộc Tách bạch**:
      - `Source`: đối chiếu mã nguồn tĩnh đã đọc đủ.
      - `LSP / AST`: chẩn đoán cú pháp/type/token tĩnh trên tệp sửa (không suy ra runtime đúng).
-     - `Runtime / Visual`: chạy thực tế build/test/trình duyệt (chỉ thực hiện khi user yêu cầu rõ; không thì ghi `Validation: not run - not requested`).
+     - `Runtime / Visual`: chạy thực tế build/typecheck hẹp (được phép khi xong code) và test suite/trình duyệt (chỉ thực hiện khi user yêu cầu đích danh; không thì ghi `Validation: not run - not requested` hoặc trạng thái build hẹp đã chạy).
 
 ## 5. Phân loại Rework, Giới hạn Vòng & Supersession
 

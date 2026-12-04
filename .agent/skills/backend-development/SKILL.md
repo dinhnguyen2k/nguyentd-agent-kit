@@ -27,4 +27,4 @@ metadata:
 ## Execution Discipline
 - Load the smallest skill set satisfying mandatory triggers; inspect affected source, callers (`cogain-fast inventory --mode callers`), and verified `archetype-exemplars.json` (`AI_RULES.md` §3: distinguish Runtime Fact from Pattern Authority; never blindly copy unvetted neighbor patterns).
 - Workers implement settled recipes within `allowed_paths`; return `file:line`, expected/actual, and open decision to Main on missing design or source mismatch.
-- Never invent endpoints/hooks/contracts, never assume local rollback reverses remote writes, never auto-run build/format/restore/tests (`Validation: not run - not requested` when unrequested, `AI_RULES.md` §2, §6).
+- Never invent endpoints/hooks/contracts, never assume local rollback reverses remote writes, never auto-run test suites (`dotnet test`) or `update-db` (`AI_RULES.md` §2, §6); compile affected service via `cogain-lsp check` and `backend/fast-build.sh <Svc>.API.csproj` after edits.

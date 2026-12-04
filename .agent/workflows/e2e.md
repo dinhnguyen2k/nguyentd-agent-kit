@@ -13,7 +13,7 @@ Không dừng phiên để báo "BE chưa chạy" hoặc "FE chưa chạy" khi c
 ## Quy Tắc An Toàn Cốt Lõi
 
 - **Không đụng phiên dev của người dùng**: Nếu Frontend hoặc Backend đang chạy sẵn và khớp mã nguồn hiện tại thì tái sử dụng nguyên trạng. Nếu Backend của người dùng đang chạy bản cũ so với mã nguồn mới sửa (`stale_user_backend`), báo rõ đúng danh sách dịch vụ cần khởi động lại chứ tuyệt đối không tự tắt tiến trình Aspire của người dùng (trừ khi người dùng cho phép khởi động lại).
-- **Bảo vệ DB và Redis dùng chung**: Khi phiên E2E tự khởi chạy Backend cục bộ, luôn chạy qua chế độ an toàn `COGAIN_E2E_SAFE_MODE=1` (tắt các worker chạy nền như outbox, scheduled task, Redis TTL, codegen registrar, seeder và tắt rate limit cục bộ).
+- **Chế độ an toàn khi tự khởi chạy Backend**: Khi phiên E2E tự khởi chạy Backend cục bộ, luôn chạy qua `COGAIN_E2E_SAFE_MODE=1`; chế độ này chỉ tắt rate limit ở gateway `ocelot-api-gw`, còn các worker chạy nền (outbox, scheduled task, Redis TTL, codegen registrar, seeder) vẫn chạy bình thường và có thể ghi vào DB, Redis dùng chung.
 - **Không tự chạy migration DB**: Giữ nguyên quy tắc cấm `update-db` lên DB dùng chung.
 - **Bắt buộc video đối soát**: Mọi lượt kiểm tra Playwright đều phải quay video `.webm` kèm SHA-256 và đường dẫn hợp lệ.
 
@@ -22,8 +22,8 @@ Không dừng phiên để báo "BE chưa chạy" hoặc "FE chưa chạy" khi c
 1. **Bước 1 - Kiểm tra hiện trạng (`Preflight`)**:
    - Chạy `node .agent/skills/playwright-skill/scripts/cogain-browser.cjs detect-servers --all --json` để kiểm tra đồng thời 7 cổng Frontend (`3001..3007`), 7 host Backend (`/health` và `/health/ready`), và độ mới của DLL so với mã nguồn trên đĩa (gồm cả `BuildingBlocks` và file chưa commit).
 2. **Bước 2 - Build Backend có chọn lọc nếu thiếu hoặc cũ (`needs_build`)**:
-   - Nếu Backend chưa chạy và `missingDlls`, `staleDlls`, hoặc `orchestratorNeedsBuild` khác rỗng: giao cho `verifier` chạy `bash backend/fast-build.sh` trên đúng `.csproj` cần thiết (hoặc `backend/.local-aspire/dev-run.slnf` khi sửa `BuildingBlocks`) và `LocalOrchestrator.csproj`.
-   - Phiên chính (`implementer`) giữ nguyên ranh giới R8, không tự chạy `dotnet build` trực tiếp.
+   - Nếu Backend chưa chạy và `missingDlls`, `staleDlls`, hoặc `orchestratorNeedsBuild` khác rỗng: chạy `bash backend/fast-build.sh` trên đúng `.csproj` cần thiết (hoặc `backend/.local-aspire/dev-run.slnf` khi sửa `BuildingBlocks`) và `LocalOrchestrator.csproj`.
+   - Vẫn giữ nguyên ranh giới R1/R9: không tự chạy test suite không được giao hay `update-db`.
 3. **Bước 3 - Tự khởi chạy stack cục bộ an toàn và chạy Playwright**:
    - Với kiểm tra nhanh hoặc đo hiệu năng (`probe` / `cdp-perf`): truyền `--ensure-stack` cho `cogain-browser.cjs` (tự bật Aspire với `COGAIN_E2E_SAFE_MODE=1` nếu Backend chưa chạy, và tự bật `pnpm dev --strictPort` nếu Frontend chưa chạy).
    - Với kiểm định giao diện 2 chặng (`UI Visual Gate`): truyền `--ensure-stack` (hoặc `--start` khi dùng `data.mode: "mock"`) cho `run-ui-gate.cjs capture`, sau đó mở ảnh `.png` và video `session.webm` để chạy `review` độc lập rồi đối chiếu bằng `cogain-fast validate-ui-evidence --root "$PWD"`.

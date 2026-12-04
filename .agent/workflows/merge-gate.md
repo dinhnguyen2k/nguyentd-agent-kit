@@ -12,7 +12,7 @@ Không tự động chặn hay tự động chạy sau mỗi task viết code th
 
 - **On-demand only**: Mặc định `main` nghiệm thu trực tiếp kết quả từ specialist bằng source evidence mà không tự động mở merge gate hay spawn agent review.
 - **Read-only review**: Đối chiếu diff hiện tại với Rubric D1-D11 bên dưới và checklist tại `.agent/skills/code-reviewer/SKILL.md`. Chỉ spawn `reviewer` khi user yêu cầu rõ ràng hoặc phạm vi review độc lập được yêu cầu.
-- **CI Parity (ON-DEMAND ONLY)**: Mặc định không chạy build/CI. Chỉ khi user yêu cầu đích danh kiểm tra CI/build (`run ci`, `build`, `verify`), chạy `.agent/scripts/ci-parity.sh` dưới role `verifier` hoặc `maintainer` (`AI_RULES.md` §2); guard R8 chặn build trực tiếp của main/worker.
+- **CI Parity (ON-DEMAND ONLY)**: Mặc định khi sửa xong chỉ chạy build/typecheck hẹp theo phạm vi đổi. Khi user yêu cầu đích danh kiểm tra CI đầy đủ (`run ci`, `verify`, `/merge-gate`), chạy `.agent/scripts/ci-parity.sh` (`AI_RULES.md` §2).
 
 ## 2. Quy trình thực hiện khi được gọi
 

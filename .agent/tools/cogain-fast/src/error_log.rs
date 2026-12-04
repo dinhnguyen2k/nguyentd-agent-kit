@@ -361,9 +361,9 @@ fn print_feedback_help() {
         "Cogain Feedback CLI (Rust, .planning/errors/FEEDBACK.jsonl)
 
 Cách dùng:
-  cogain-fast feedback add --source <manual-test|review|merge-gate|guard-fp|prod> --symptom <text> [--path <p>]... [--archetype <a>] [--expected <text>] [--recurrence-key <k>] [--escaped|--no-escaped] [--errors-ref <r>] [--event-ref <r>] [--root <dir>] [--json]
-  cogain-fast feedback triage --id <FB-ID> --status <triaged|approved|done|wontfix> [--layer <L1|L2|L3|L4|task-local>] [--layer-reason <text>] [--control-type <abstraction|exemplar|cleanup|r10|test-case|ui-gate|skill|none>] [--control-ref <ref>] [--acceptance <check>]... [--recurrence-key <k>] [--root <dir>] [--json]
-  cogain-fast feedback list [--status <open|triaged|approved|done|wontfix|all>] [--layer <L1|L2|L3|L4|task-local>] [--root <dir>] [--json]
+  cogain-fast feedback add --source <manual-test|review|merge-gate|guard-fp|prod|user-decision> --symptom <text> [--path <p>]... [--archetype <a>] [--expected <text>] [--recurrence-key <k>] [--escaped|--no-escaped] [--errors-ref <r>] [--event-ref <r>] [--root <dir>] [--json]
+  cogain-fast feedback triage --id <FB-ID> --status <triaged|approved|done|wontfix> [--layer <L1|L2|L3|L4|task-local>] [--layer-reason <text>] [--control-type <abstraction|exemplar|cleanup|r10|test-case|ui-gate|skill|opinion|rule|none>] [--control-ref <ref>] [--acceptance <check>]... [--recurrence-key <k>] [--root <dir>] [--json]
+  cogain-fast feedback list [--source <src>] [--status <open|triaged|approved|done|wontfix|all>] [--layer <L1|L2|L3|L4|task-local>] [--root <dir>] [--json]
   cogain-fast feedback stats [--root <dir>] [--json]"
     );
 }
@@ -639,12 +639,12 @@ pub fn run_feedback(args: &[String]) -> i32 {
     match sub {
         "add" => {
             let src = match source {
-                Some(s) if matches!(s.as_str(), "manual-test" | "review" | "merge-gate" | "guard-fp" | "prod") => s,
+                Some(s) if matches!(s.as_str(), "manual-test" | "review" | "merge-gate" | "guard-fp" | "prod" | "user-decision") => s,
                 _ => {
                     return feedback_error(
                         want_json,
                         "invalid_args",
-                        "Subcommand 'add' yêu cầu --source manual-test|review|merge-gate|guard-fp|prod",
+                        "Subcommand 'add' yêu cầu --source manual-test|review|merge-gate|guard-fp|prod|user-decision",
                         EXIT_INVALID_ARGS,
                     );
                 }
@@ -671,7 +671,7 @@ pub fn run_feedback(args: &[String]) -> i32 {
                 .unwrap_or(0)
                 + 1;
             let new_id = format!("{prefix}{next_num:02}");
-            let escaped = escaped_opt.unwrap_or(src != "guard-fp");
+            let escaped = escaped_opt.unwrap_or(!matches!(src.as_str(), "guard-fp" | "user-decision"));
 
             let rec = json!({
                 "v": 1,
@@ -744,12 +744,12 @@ pub fn run_feedback(args: &[String]) -> i32 {
             if let Some(ref ct) = control_type {
                 if !matches!(
                     ct.as_str(),
-                    "abstraction" | "exemplar" | "cleanup" | "r10" | "test-case" | "ui-gate" | "skill" | "none"
+                    "abstraction" | "exemplar" | "cleanup" | "r10" | "test-case" | "ui-gate" | "skill" | "opinion" | "rule" | "none"
                 ) {
                     return feedback_error(
                         want_json,
                         "invalid_args",
-                        "--control-type không hợp lệ (abstraction|exemplar|cleanup|r10|test-case|ui-gate|skill|none)",
+                        "--control-type không hợp lệ (abstraction|exemplar|cleanup|r10|test-case|ui-gate|skill|opinion|rule|none)",
                         EXIT_INVALID_ARGS,
                     );
                 }
@@ -872,6 +872,7 @@ pub fn run_feedback(args: &[String]) -> i32 {
         "list" => {
             let filter_status = status_arg.as_deref();
             let filter_layer = layer_arg.as_deref();
+            let filter_source = source.as_deref();
             let filtered: Vec<Value> = records
                 .into_iter()
                 .filter(|r| {
@@ -883,7 +884,11 @@ pub fn run_feedback(args: &[String]) -> i32 {
                         None => true,
                         Some(l) => r.get("layer").and_then(|v| v.as_str()) == Some(l),
                     };
-                    st_ok && lay_ok
+                    let src_ok = match filter_source {
+                        None => true,
+                        Some(s) => r.get("source").and_then(|v| v.as_str()) == Some(s),
+                    };
+                    st_ok && lay_ok && src_ok
                 })
                 .collect();
             if want_json {
@@ -918,10 +923,15 @@ pub fn run_feedback(args: &[String]) -> i32 {
                 println!("{}", serde_json::to_string_pretty(&stats).unwrap());
             } else {
                 println!(
-                    "=== Feedback Stats: total={} escaped={} repeat_after_done={} ===",
+                    "=== Feedback Stats: total={} escaped={} repeat_after_done={} user_decisions_open={} promotable_keys={} ===",
                     stats["total"],
                     stats["escaped_count"],
-                    stats["repeat_after_done"]
+                    stats["repeat_after_done"],
+                    stats["user_decisions_open"],
+                    stats["promotable_user_decision_keys"]
+                        .as_array()
+                        .map(|a| a.len())
+                        .unwrap_or(0)
                 );
             }
             EXIT_OK
@@ -936,12 +946,20 @@ pub fn compute_feedback_stats(records: &[Value], malformed: usize) -> Value {
     let mut by_source: BTreeMap<String, u64> = BTreeMap::new();
     let mut by_layer: BTreeMap<String, u64> = BTreeMap::new();
     let mut escaped_count = 0u64;
+    let mut user_decisions_open = 0u64;
+    let mut user_decision_key_counts: BTreeMap<String, u64> = BTreeMap::new();
     let mut done_closed: BTreeMap<String, (String, String)> = BTreeMap::new();
 
     for r in records {
         let st = r.get("status").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
         let src = r.get("source").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
         let lay = r.get("layer").and_then(|v| v.as_str()).unwrap_or("unassigned").to_string();
+        if src == "user-decision" && !matches!(st.as_str(), "done" | "wontfix") {
+            user_decisions_open += 1;
+            if let Some(rk) = r.get("recurrence_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                *user_decision_key_counts.entry(rk.to_string()).or_insert(0) += 1;
+            }
+        }
         *by_status.entry(st.clone()).or_insert(0) += 1;
         *by_source.entry(src).or_insert(0) += 1;
         *by_layer.entry(lay).or_insert(0) += 1;
@@ -985,6 +1003,12 @@ pub fn compute_feedback_stats(records: &[Value], malformed: usize) -> Value {
         }
     }
 
+    let promotable_user_decision_keys: Vec<String> = user_decision_key_counts
+        .into_iter()
+        .filter(|(_, count)| *count >= 2)
+        .map(|(k, _)| k)
+        .collect();
+
     json!({
         "schema_version": SCHEMA_VERSION,
         "total": records.len(),
@@ -994,7 +1018,9 @@ pub fn compute_feedback_stats(records: &[Value], malformed: usize) -> Value {
         "by_source": by_source,
         "by_layer": by_layer,
         "repeat_after_done": repeat_after_done,
-        "repeat_after_done_keys": repeat_keys
+        "repeat_after_done_keys": repeat_keys,
+        "user_decisions_open": user_decisions_open,
+        "promotable_user_decision_keys": promotable_user_decision_keys
     })
 }
 
@@ -1119,6 +1145,63 @@ mod tests {
         assert_eq!(malformed, 0);
         assert_eq!(loaded.len(), 2);
         assert_eq!(run_feedback(&s(&["stats", "--root", &root_str])), EXIT_OK);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn user_decision_three_tier_filter_and_promotion() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let tmp = std::env::temp_dir().join(format!("cogain-ud-test-{uniq}"));
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("OPINION.md"), "# Test Opinion\n").unwrap();
+        let root_str = tmp.to_string_lossy().to_string();
+
+        for sym in [
+            "Chốt lưu Guid? + snapshot text ngay trên SalesOrderPartnerContact",
+            "User nhắc lại mẫu bảng con liên service giữ trên entity có sẵn",
+        ] {
+            assert_eq!(
+                run_feedback(&s(&[
+                    "add",
+                    "--source", "user-decision",
+                    "--symptom", sym,
+                    "--recurrence-key", "rk-child-snapshot",
+                    "--root", &root_str,
+                ])),
+                EXIT_OK
+            );
+        }
+
+        assert_eq!(
+            run_feedback(&s(&["list", "--source", "user-decision", "--root", &root_str])),
+            EXIT_OK
+        );
+
+        let fb_file = tmp.join(".planning/errors/FEEDBACK.jsonl");
+        let (loaded, malformed) = read_feedback_records(&fb_file).unwrap();
+        assert_eq!(malformed, 0);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0]["escaped"], Value::Bool(false));
+
+        let stats = compute_feedback_stats(&loaded, malformed);
+        assert_eq!(stats["user_decisions_open"], json!(2));
+        assert_eq!(stats["promotable_user_decision_keys"], json!(["rk-child-snapshot"]));
+
+        let first_id = loaded[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            run_feedback(&s(&[
+                "triage",
+                "--id", &first_id,
+                "--status", "done",
+                "--layer", "L4",
+                "--control-type", "opinion",
+                "--control-ref", "OPINION.md",
+                "--acceptance", "check OPINION.md",
+                "--root", &root_str,
+            ])),
+            EXIT_OK
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

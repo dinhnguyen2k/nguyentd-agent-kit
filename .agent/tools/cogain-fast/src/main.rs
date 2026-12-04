@@ -1,4 +1,5 @@
 mod api_probe;
+mod arch_graph;
 mod archetype;
 mod bench;
 mod codemod;
@@ -43,6 +44,7 @@ Cách dùng:
 
 Subcommands:
   query-key-graph     Quét song song producer/consumer TanStack Query bằng oxc_parser
+  arch-graph          Phân tích đồ thị phụ thuộc FE/BE, sở hữu Shared, vòng lặp & xếp hạng dọn nợ
   codemod             AST Codemod (list | preview | apply | verify-fixtures) cho 5 transform chuẩn Cogain
   check-parity        Kiểm tra parity BE enum <-> FE enum hoặc tương thích .proto
   inspect-hooks       Quét hook virtual của BaseService và nơi đang override
@@ -60,6 +62,7 @@ Subcommands:
   summarize-friction  Tổng hợp agent-friction.jsonl, boundary-guard.log & allowlist
   report-context      Đo ngân sách ngữ cảnh từ context-budget.json
   pg-readonly         Truy vấn PostgreSQL chỉ đọc qua psql (tables|columns|indexes|constraints|sample|explain|query)
+  pg-dev-exec         Thực thi file SQL bulk an toàn trên DB *_dev qua psql (ON_ERROR_STOP, 1 transaction)
   check-dispatch      Kiểm pre-flight & chống chồng lấn allowed_paths trước khi dispatch specialist
   api-probe           Gửi HTTP GET chỉ đọc tới dev API loopback kèm redact secret
   prune-state         Thu gọn state/log/planning cũ quá N ngày (mặc định 10 ngày)
@@ -134,6 +137,7 @@ fn main() {
     }
     let code = match args[0].as_str() {
         "query-key-graph" => query_key_graph::run(&args[1..]),
+        "arch-graph" => arch_graph::run(&args[1..]),
         "codemod" => codemod::run(&args[1..]),
         "check-parity" => parity::run(&args[1..]),
         "inspect-hooks" => hooks::run(&args[1..]),
@@ -151,6 +155,7 @@ fn main() {
         "summarize-friction" => ops::run_summarize_friction(&args[1..]),
         "report-context" => ops::run_report_context(&args[1..]),
         "pg-readonly" => pg_readonly::run(&args[1..]),
+        "pg-dev-exec" => pg_readonly::run_dev_exec(&args[1..]),
         "check-dispatch" => dispatch_check::run(&args[1..]),
         "api-probe" => api_probe::run(&args[1..]),
         "prune-state" => prune_state::run(&args[1..]),

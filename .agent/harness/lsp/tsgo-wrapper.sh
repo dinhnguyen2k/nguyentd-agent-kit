@@ -18,4 +18,14 @@ if [ -d "$HOME/.cache/pnpm/dlx" ]; then
   fi
 fi
 
-exec "$SCRIPT_DIR/node_modules/.bin/typescript-language-server" --stdio "$@"
+TS_LANG_SERVER="$SCRIPT_DIR/node_modules/.bin/typescript-language-server"
+if [ -x "$TS_LANG_SERVER" ]; then
+  exec "$TS_LANG_SERVER" --stdio "$@"
+fi
+
+if command -v typescript-language-server >/dev/null 2>&1; then
+  exec typescript-language-server --stdio "$@"
+fi
+
+echo "tsgo-wrapper: không tìm thấy tsgo hoặc typescript-language-server" >&2
+exit 127

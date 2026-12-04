@@ -18,7 +18,7 @@ Tài liệu này là cổng thiết kế bắt buộc trước khi viết UI m�
 | --- | --- | --- |
 | Tạo/sửa danh mục gọn, xác nhận, đổi trạng thái nhanh | `Dialog` (`@shared/ui/dialog`, `DialogBody`) | Tối đa `<= 10-12` trường, không nhét bảng con phức tạp |
 | Xem/sửa form trung bình cần giữ ngữ cảnh danh sách nền | `Sheet` (`@shared/ui/sheet`) | Rộng tối đa hợp lý, dùng `FormTabsSection` khi chia 2-3 nhóm |
-| Chứng từ nhiều tab, bảng con CRUD, cấu hình trường/quy trình | Route Detail Page (`PageLayout` / `WorkItemDetailLayout`) | Bắt buộc tách file theo tab/section/dialog |
+| Chứng từ nhiều tab, bảng con CRUD, cấu hình trường/quy trình | Route Detail Page (`PageLayout` / `WorkItemDetailLayout`) | Tách file theo tab/section/dialog khi vượt ngưỡng 450-500 dòng (dưới 350 dòng giữ gọn cùng file theo §4) |
 | Chọn dòng xem chi tiết ngay bên dưới mà giữ 100% bề rộng bảng | `MasterDetailLayout` | Chia dọc, không bóp bề ngang bảng chính |
 | Báo cáo đa kỳ, chỉ số tổng hợp + bảng chi tiết | `ReportLayout` + `ReportPanel` | Không tự chế shell báo cáo riêng |
 

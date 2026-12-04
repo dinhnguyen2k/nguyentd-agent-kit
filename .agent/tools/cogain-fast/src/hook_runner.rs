@@ -3,9 +3,10 @@ use crate::contracts::prepare_dispatch_assignment;
 use crate::guard::{evaluate_boundary_checks_detailed, GuardOptions};
 use crate::lifecycle::{
     arm_session_continuation, build_changed_lines_map_from_checks, check_lsp_circuit,
-    check_subagent_stop_gate, evaluate_main_stop_gate, format_warm_lsp_errors,
-    get_compaction_summary, inspect_plan_dir_remaining, mark_session_files_checked,
-    normalize_tool_checks, query_warm_lsp_check, record_lsp_outcome, record_session_dispatch,
+    check_subagent_stop_gate, detect_recent_other_sessions, evaluate_main_stop_gate,
+    format_warm_lsp_errors, get_compaction_summary, inspect_plan_dir_remaining,
+    mark_session_checked_from_command, mark_session_files_checked, normalize_tool_checks,
+    query_warm_lsp_check, record_lsp_outcome, record_session_bg_task, record_session_dispatch,
     record_session_edit, record_session_slice_completed, record_session_swarm_active,
     record_session_ui_evidence, reset_session_turn_counters, run_post_edit_tsx_ux_check,
     update_session_todo_state,
@@ -14,7 +15,7 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -55,6 +56,8 @@ fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
             || n.starts_with("verifier-")
             || n.starts_with("ver-")
             || n.starts_with("verify-")
+            || (n.starts_with("ver")
+                && n[3..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
         {
             return Some("verifier");
         }
@@ -62,6 +65,8 @@ fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
             || n.starts_with("test-author-")
             || n.starts_with("test-")
             || n.starts_with("tests-")
+            || (n.starts_with("ta")
+                && n[2..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
         {
             return Some("test-author");
         }
@@ -94,7 +99,20 @@ fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
             return Some("frontend-specialist");
         }
     }
-    let head: String = brief.chars().take(600).collect::<String>().to_ascii_lowercase();
+    let head: String = brief.chars().take(1200).collect::<String>().to_ascii_lowercase();
+    static ROLE_TAG_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let role_re = ROLE_TAG_RE.get_or_init(|| Regex::new(r"\[role:\s*([a-z-]+)\]").unwrap());
+    if let Some(cap) = role_re.captures(&head) {
+        return match &cap[1] {
+            "backend-specialist" => Some("backend-specialist"),
+            "frontend-specialist" => Some("frontend-specialist"),
+            "test-author" => Some("test-author"),
+            "verifier" => Some("verifier"),
+            "researcher" => Some("researcher"),
+            "reviewer" | "code-reviewer" => Some("reviewer"),
+            _ => None,
+        };
+    }
     for (needle, role) in [
         ("backend-specialist", "backend-specialist"),
         ("frontend-specialist", "frontend-specialist"),
@@ -111,15 +129,35 @@ fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
     None
 }
 
-fn read_first_line_prefix(path: &Path, max_bytes: usize) -> Option<String> {
-    let mut f = fs::File::open(path).ok()?;
-    let mut buf = vec![0u8; max_bytes];
-    let n = f.read(&mut buf).ok()?;
-    if n == 0 {
-        return None;
+fn read_transcript_head_lines(
+    path: &Path,
+    max_lines: usize,
+    max_total_bytes: usize,
+) -> Vec<String> {
+    let Ok(f) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut reader = BufReader::new(f);
+    let mut lines = Vec::new();
+    let mut total_bytes = 0usize;
+    for _ in 0..max_lines {
+        let mut line = String::new();
+        let Ok(n) = reader.read_line(&mut line) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(n);
+        let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+        if !trimmed.is_empty() {
+            lines.push(trimmed);
+        }
+        if total_bytes >= max_total_bytes {
+            break;
+        }
     }
-    let s = String::from_utf8_lossy(&buf[..n]);
-    Some(s.lines().next().unwrap_or("").to_string())
+    lines
 }
 
 fn cache_agy_conv_role(root: &Path, conv_id: &str, role: &str, worker_name: Option<&str>) {
@@ -139,6 +177,43 @@ fn cache_agy_conv_role(root: &Path, conv_id: &str, role: &str, worker_name: Opti
     }
     convs.insert(conv_id.to_string(), obj);
     save_agy_sessions(root, &state);
+}
+
+fn resolve_role_from_transcript_path(transcript: &Path) -> Option<(String, Option<String>)> {
+    static BOARD_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = BOARD_RE.get_or_init(|| {
+        Regex::new(r"recorded on the board as #\d+ for @([a-z0-9_-]+)").unwrap()
+    });
+    for line in read_transcript_head_lines(transcript, 5, 256 * 1024) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let step_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        if step_type == "USER_INPUT" {
+            return Some(("main".to_string(), None));
+        }
+        if step_type == "SYSTEM_MESSAGE" {
+            let content = v.get("content").and_then(|x| x.as_str()).unwrap_or("");
+            if let Some(cap) = re.captures(content) {
+                let wname = cap[1].to_string();
+                if let Some(role) = infer_role_from_swarm_name(&wname, content) {
+                    return Some((role.to_string(), Some(wname)));
+                }
+            }
+            if content.to_ascii_lowercase().contains("[role:") {
+                if let Some(role) = infer_role_from_swarm_name("", content) {
+                    return Some((role.to_string(), None));
+                }
+            }
+            // Fallback for invoke_subagent system prompt when role marker appears in head lines
+            if let Some(role) = infer_role_from_swarm_name("", content) {
+                if matches!(role, "verifier" | "researcher" | "reviewer") {
+                    return Some((role.to_string(), None));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn resolve_agy_conversation_role(root: &Path, conv_id: &str) -> Option<String> {
@@ -162,37 +237,17 @@ fn resolve_agy_conversation_role(root: &Path, conv_id: &str) -> Option<String> {
         .join(".gemini/antigravity-cli/brain")
         .join(conv_id)
         .join(".system_generated/logs/transcript.jsonl");
-    let first_line = read_first_line_prefix(&transcript, 16 * 1024)?;
-    let Ok(v) = serde_json::from_str::<Value>(&first_line) else {
-        return None;
-    };
-    let step_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-    if step_type == "USER_INPUT" {
-        cache_agy_conv_role(root, conv_id, "main", None);
-        return None;
-    }
-    if step_type == "SYSTEM_MESSAGE" {
-        let content = v.get("content").and_then(|x| x.as_str()).unwrap_or("");
-        static BOARD_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-        let re = BOARD_RE.get_or_init(|| {
-            Regex::new(r"recorded on the board as #\d+ for @([a-z0-9_-]+)").unwrap()
-        });
-        if let Some(cap) = re.captures(content) {
-            let wname = cap[1].to_string();
-            if let Some(role) = infer_role_from_swarm_name(&wname, content) {
-                cache_agy_conv_role(root, conv_id, role, Some(&wname));
-                return Some(role.to_string());
-            }
+    match resolve_role_from_transcript_path(&transcript) {
+        Some((role, _)) if role == "main" => {
+            cache_agy_conv_role(root, conv_id, "main", None);
+            None
         }
-        // Fallback for invoke_subagent system prompt when role marker appears in first line
-        if let Some(role) = infer_role_from_swarm_name("", content) {
-            if matches!(role, "verifier" | "researcher" | "reviewer") {
-                cache_agy_conv_role(root, conv_id, role, None);
-                return Some(role.to_string());
-            }
+        Some((role, wname)) => {
+            cache_agy_conv_role(root, conv_id, &role, wname.as_deref());
+            Some(role)
         }
+        None => None,
     }
-    None
 }
 
 fn record_hook_friction(root: &Path, kind: &str, role: &str, rule_id: &str, target: &str, summary: &str) {
@@ -635,6 +690,200 @@ fn maybe_record_ui_evidence(root: &Path, session_id: &str, tool_name: &str, args
     }
 }
 
+fn has_payload_error(payload: &Value) -> bool {
+    match payload.get("error") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(m)) => !m.is_empty(),
+        Some(_) => true,
+    }
+}
+
+fn extract_tool_output_text(payload: &Value) -> String {
+    let Some(val) = payload
+        .get("toolResult")
+        .or_else(|| payload.get("tool_response"))
+        .or_else(|| payload.get("output"))
+    else {
+        return String::new();
+    };
+    match val {
+        Value::String(s) => s.clone(),
+        Value::Object(map) => {
+            for key in ["output", "text", "stdout", "content"] {
+                if let Some(s) = map.get(key).and_then(|v| v.as_str()) {
+                    if !s.is_empty() {
+                        return s.to_string();
+                    }
+                }
+            }
+            serde_json::to_string(val).unwrap_or_default()
+        }
+        Value::Null => String::new(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn extract_bg_task_id(output: &str) -> Option<String> {
+    static BG_TASK_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = BG_TASK_RE.get_or_init(|| {
+        Regex::new(r"(?i)background task with task id:\s*([^\s\x22'<>]+)").unwrap()
+    });
+    re.captures(output)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+}
+
+fn read_last_assistant_text_from_transcript(conv_id: &str) -> String {
+    if conv_id.is_empty() {
+        return String::new();
+    }
+    let Ok(home) = std::env::var("HOME") else {
+        return String::new();
+    };
+    let path = PathBuf::from(home)
+        .join(".gemini/antigravity-cli/brain")
+        .join(conv_id)
+        .join(".system_generated/logs/transcript.jsonl");
+    let Ok(mut f) = fs::File::open(path) else {
+        return String::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let tail_bytes: u64 = 64 * 1024;
+    let seeked = len > tail_bytes;
+    if seeked && f.seek(SeekFrom::Start(len - tail_bytes)).is_err() {
+        return String::new();
+    }
+    let mut buf = String::new();
+    if f.read_to_string(&mut buf).is_err() {
+        return String::new();
+    }
+    let mut lines = buf.lines();
+    if seeked {
+        let _ = lines.next();
+    }
+    for line in lines.collect::<Vec<_>>().into_iter().rev() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let is_model = v.get("type").and_then(|x| x.as_str()) == Some("PLANNER_RESPONSE")
+            || v.get("source").and_then(|x| x.as_str()) == Some("MODEL");
+        if !is_model {
+            continue;
+        }
+        for key in ["content", "text", "response"] {
+            if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+                if !s.trim().is_empty() {
+                    return s.to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn has_active_bg_task_in_transcript_str(text: &str) -> bool {
+    static STARTED_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static FINISHED_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static KILLED_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static STATUS_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+
+    let started_re = STARTED_RE.get_or_init(|| {
+        Regex::new(r"(?i)Tool is running as a background task with task id:\s*([a-z0-9-]+/task-\d+|task-\d+)").unwrap()
+    });
+    let finished_re = FINISHED_RE.get_or_init(|| {
+        Regex::new(r#"(?i)Task id "([^"]+)" (?:finished|was canceled)"#).unwrap()
+    });
+    let killed_re = KILLED_RE.get_or_init(|| {
+        Regex::new(r#"(?i)Task "([^"]+)" cancelled"#).unwrap()
+    });
+    let status_re = STATUS_RE.get_or_init(|| {
+        Regex::new(r"(?i)Task:\s*([^\s\r\n]+)\r?\nStatus:\s*(?:DONE|FAILED|CANCELLED|ERROR)").unwrap()
+    });
+
+    let mut active: HashSet<String> = HashSet::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('{') {
+            let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let entry_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if !matches!(entry_type, "GENERIC" | "SYSTEM_MESSAGE") {
+                continue;
+            }
+            let Some(content) = v.get("content").and_then(|x| x.as_str()) else {
+                continue;
+            };
+            if entry_type == "GENERIC" {
+                for caps in started_re.captures_iter(content) {
+                    if let Some(m) = caps.get(1) {
+                        active.insert(m.as_str().to_string());
+                    }
+                }
+            }
+            for re in [&finished_re, &killed_re, &status_re] {
+                for caps in re.captures_iter(content) {
+                    if let Some(m) = caps.get(1) {
+                        active.remove(m.as_str());
+                    }
+                }
+            }
+        } else {
+            for caps in started_re.captures_iter(trimmed) {
+                if let Some(m) = caps.get(1) {
+                    active.insert(m.as_str().to_string());
+                }
+            }
+            for re in [&finished_re, &killed_re, &status_re] {
+                for caps in re.captures_iter(trimmed) {
+                    if let Some(m) = caps.get(1) {
+                        active.remove(m.as_str());
+                    }
+                }
+            }
+        }
+    }
+    !active.is_empty()
+}
+
+fn has_active_bg_task_in_transcript(conv_id: &str) -> bool {
+    if conv_id.is_empty() {
+        return false;
+    }
+    let Ok(home) = std::env::var("HOME") else {
+        return false;
+    };
+    let path = PathBuf::from(home)
+        .join(".gemini/antigravity-cli/brain")
+        .join(conv_id)
+        .join(".system_generated/logs/transcript.jsonl");
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let tail_bytes: u64 = 1024 * 1024;
+    let seeked = len > tail_bytes;
+    if seeked && f.seek(SeekFrom::Start(len - tail_bytes)).is_err() {
+        return false;
+    }
+    let mut buf = String::new();
+    if f.read_to_string(&mut buf).is_err() {
+        return false;
+    }
+    let slice = if seeked {
+        buf.split_once('\n').map(|(_, rest)| rest).unwrap_or("")
+    } else {
+        buf.as_str()
+    };
+    has_active_bg_task_in_transcript_str(slice)
+}
+
 pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
     let event_name = payload
         .get("hookEventName")
@@ -666,15 +915,10 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 if sw_action.eq_ignore_ascii_case("add") {
-                    let has_err = payload.get("error").is_some_and(|v| !v.is_null())
-                        || payload
-                            .get("toolResult")
-                            .or_else(|| payload.get("output"))
-                            .and_then(|v| v.as_str())
-                            .is_some_and(|s| {
-                                s.contains("initialized by another opener")
-                                    || s.contains("Encountered error")
-                            });
+                    let tool_out = extract_tool_output_text(payload);
+                    let has_err = has_payload_error(payload)
+                        || tool_out.contains("initialized by another opener")
+                        || tool_out.contains("Encountered error");
                     if !has_err {
                         let names = compute_swarm_names(&args);
                         if !names.is_empty() {
@@ -726,17 +970,66 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 }
             }
             maybe_record_ui_evidence(&root, conv_id, &tool_name, &args);
+            let mut notices = Vec::new();
+            if matches!(tool_lower.as_str(), "run_command" | "bash" | "schedule") {
+                let failed = has_payload_error(payload)
+                    || payload.get("isError").and_then(|v| v.as_bool()) == Some(true)
+                    || payload
+                        .pointer("/toolResult/exitCode")
+                        .and_then(|v| v.as_i64())
+                        .is_some_and(|c| c != 0);
+                let tool_out = extract_tool_output_text(payload);
+                if let Some(tid) = extract_bg_task_id(&tool_out) {
+                    record_session_bg_task(&root, conv_id, &tid, true);
+                }
+                if !failed && matches!(tool_lower.as_str(), "run_command" | "bash") {
+                    if let Some(cmd) = args
+                        .get("CommandLine")
+                        .or_else(|| args.get("command"))
+                        .and_then(|v| v.as_str())
+                    {
+                        mark_session_checked_from_command(&root, conv_id, cmd);
+                    }
+                }
+            } else if tool_lower == "manage_task" {
+                let act = args
+                    .get("Action")
+                    .or_else(|| args.get("action"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let tid = args
+                    .get("TaskId")
+                    .or_else(|| args.get("taskId"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !tid.is_empty() {
+                    let tool_out = extract_tool_output_text(payload);
+                    let terminal = act.eq_ignore_ascii_case("kill")
+                        || (act.eq_ignore_ascii_case("status")
+                            && (tool_out.contains("Status: DONE")
+                                || tool_out.contains("Status: FAILED")
+                                || tool_out.contains("Status: CANCELLED")
+                                || tool_out.contains("Status: ERROR")));
+                    if terminal {
+                        record_session_bg_task(&root, conv_id, tid, false);
+                    }
+                }
+            }
             let base_cwd = cwd_s
                 .or(ws_s)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| root.clone());
             let checks = normalize_tool_checks(&tool_name, &args, &base_cwd);
-            let mut notices = Vec::new();
             let mut touched_files = Vec::new();
             for chk in &checks {
                 if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
                     record_session_edit(&root, conv_id, fp);
                     touched_files.push(fp.to_string());
+                }
+            }
+            if !touched_files.is_empty() {
+                if let Some(warn) = detect_recent_other_sessions(&root, conv_id, 20 * 60 * 1000, true) {
+                    notices.push(warn);
                 }
             }
             if !checks.is_empty() {
@@ -758,7 +1051,11 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                         if !errs.is_empty() {
                             notices.push(format!("[warm-lsp]\n{errs}"));
                         }
-                        mark_session_files_checked(&root, conv_id, Some(&lsp_targets));
+                        let is_ok = resp.get("ok").and_then(|v| v.as_bool()) == Some(true);
+                        let checked_cnt = resp.get("checked").and_then(|v| v.as_u64()).unwrap_or(0);
+                        if is_ok && checked_cnt > 0 {
+                            mark_session_files_checked(&root, conv_id, Some(&lsp_targets));
+                        }
                     }
                 }
             }
@@ -769,17 +1066,25 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
             }
         }
         "Stop" => {
-            let txt = payload
+            if has_active_bg_task_in_transcript(conv_id) {
+                return json!({});
+            }
+            let txt_raw = payload
                 .get("lastAssistantMessage")
                 .or_else(|| payload.get("last_assistant_message"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            let txt_owned = if txt_raw.trim().is_empty() {
+                read_last_assistant_text_from_transcript(conv_id)
+            } else {
+                txt_raw.to_string()
+            };
             let active = payload
                 .get("stopHookActive")
                 .or_else(|| payload.get("stop_hook_active"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            if let Some(reason) = evaluate_main_stop_gate(&root, conv_id, txt, active) {
+            if let Some(reason) = evaluate_main_stop_gate(&root, conv_id, &txt_owned, active) {
                 json!({ "decision": "block", "reason": reason })
             } else {
                 json!({})
@@ -880,23 +1185,49 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
         "PostToolUse" => {
             let (tool_name, args) = extract_agy_tool(payload);
             maybe_record_ui_evidence(&root, session_id, &tool_name, &args);
+            let mut notices = Vec::new();
+            if tool_name.eq_ignore_ascii_case("Bash") {
+                let failed = payload.get("error").is_some_and(|v| !v.is_null())
+                    || payload.get("is_error").and_then(|v| v.as_bool()) == Some(true)
+                    || payload
+                        .pointer("/tool_response/exitCode")
+                        .and_then(|v| v.as_i64())
+                        .is_some_and(|c| c != 0);
+                if !failed {
+                    if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
+                        mark_session_checked_from_command(&root, session_id, cmd);
+                    }
+                }
+            }
             let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
             let checks = normalize_tool_checks(&tool_name, &args, &base_cwd);
+            let mut edited_any = false;
             for chk in &checks {
                 if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
                     record_session_edit(&root, session_id, fp);
+                    edited_any = true;
+                }
+            }
+            if edited_any {
+                if let Some(warn) =
+                    detect_recent_other_sessions(&root, session_id, 20 * 60 * 1000, true)
+                {
+                    notices.push(warn);
                 }
             }
             let changed = build_changed_lines_map_from_checks(&root, &checks);
             if let Some(ux) = run_post_edit_tsx_ux_check(&root, &checks, Some(&changed)) {
+                notices.push(format!("[ui-ux-ast]\n{ux}"));
+            }
+            if notices.is_empty() {
+                json!({})
+            } else {
                 json!({
                     "hookSpecificOutput": {
                         "hookEventName": "PostToolUse",
-                        "additionalContext": format!("[ui-ux-ast]\n{ux}")
+                        "additionalContext": notices.join("\n\n")
                     }
                 })
-            } else {
-                json!({})
             }
         }
         "PreCompact" => {
@@ -1001,10 +1332,20 @@ pub fn evaluate_omp_guard(payload: &Value) -> Value {
     if checks.is_empty() {
         return json!({});
     }
+    let slice_allowed_paths: Vec<String> = payload
+        .get("sliceAllowedPaths")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
     let opts = GuardOptions {
         root: Some(root),
         agent_name,
         check_fs: true,
+        slice_allowed_paths,
         ..Default::default()
     };
     let decision = evaluate_boundary_checks_detailed(&checks, &opts);
@@ -1064,7 +1405,11 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
         "reset_turn" => {
             let prompt = payload.get("userPrompt").and_then(|v| v.as_str());
             reset_session_turn_counters(&root, sid, prompt);
-            json!({ "ok": true })
+            if let Some(warn) = detect_recent_other_sessions(&root, sid, 20 * 60 * 1000, true) {
+                json!({ "ok": true, "concurrentWarning": warn })
+            } else {
+                json!({ "ok": true })
+            }
         }
         "plan_remaining" => {
             let plan_dir = payload.get("planDir").and_then(|v| v.as_str()).unwrap_or("");
@@ -1084,6 +1429,12 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
         "tool_result" => {
             let tool_name = payload.get("toolName").and_then(|v| v.as_str()).unwrap_or("");
             let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
+            if tool_name == "bash" && payload.get("isError").and_then(|v| v.as_bool()) != Some(true)
+            {
+                if let Some(cmd) = input.get("command").and_then(|v| v.as_str()) {
+                    mark_session_checked_from_command(&root, sid, cmd);
+                }
+            }
             let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
             let checks = normalize_tool_checks(tool_name, &input, &base_cwd);
             let mut notices = Vec::new();
@@ -1107,6 +1458,7 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as usize;
             update_session_todo_state(&root, sid, open_cnt);
+            arm_session_continuation(&root, sid, open_cnt > 0);
             json!({ "ok": true })
         }
         "record_dispatch" => {
@@ -1134,14 +1486,37 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
             record_lsp_outcome(&root, ok, reason);
             json!({ "ok": true })
         }
+        "subagent_stop_gate" => {
+            let active = payload
+                .get("stopHookActive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if active {
+                return json!({});
+            }
+            let agent_name = payload
+                .get("agentName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let txt = payload
+                .get("lastAssistantText")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if let Some(reason) = check_subagent_stop_gate(&root, agent_name, sid, txt) {
+                json!({ "decision": "block", "reason": reason })
+            } else {
+                json!({})
+            }
+        }
         "stop_gate" => {
             let txt = payload
                 .get("lastAssistantText")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let active = payload
-                .get("signalAborted")
+                .get("stopHookActive")
                 .and_then(|v| v.as_bool())
+                .or_else(|| payload.get("signalAborted").and_then(|v| v.as_bool()))
                 .unwrap_or(false);
             if let Some(reason) = evaluate_main_stop_gate(&root, sid, txt, active) {
                 json!({ "decision": "block", "reason": reason })
@@ -1190,4 +1565,200 @@ pub fn run(args: &[String]) -> i32 {
     }
     let _ = (to_posix_rel, Map::<String, Value>::new());
     EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_temp_transcript(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "cogain-fast-hook-test-{}-{}-{name}.jsonl",
+            std::process::id(),
+            nanos
+        ))
+    }
+
+    #[test]
+    fn infer_role_supports_wave_prefixes_and_role_marker() {
+        assert_eq!(infer_role_from_swarm_name("ta1-e2e", ""), Some("test-author"));
+        assert_eq!(infer_role_from_swarm_name("test-e2e", ""), Some("test-author"));
+        assert_eq!(infer_role_from_swarm_name("ver1-check", ""), Some("verifier"));
+        assert_eq!(infer_role_from_swarm_name("be1-seed", ""), Some("backend-specialist"));
+        assert_eq!(infer_role_from_swarm_name("fe2-ui", ""), Some("frontend-specialist"));
+        let padded_brief = format!("{}[role: test-author]\nallowed_paths: foo", "a".repeat(300));
+        assert_eq!(infer_role_from_swarm_name("custom-worker", &padded_brief), Some("test-author"));
+    }
+
+    #[test]
+    fn resolve_role_reads_second_line_for_agy_swarm_worker() {
+        let path = unique_temp_transcript("swarm-worker");
+        let line1 = json!({
+            "step_index": 0,
+            "type": "SYSTEM_MESSAGE",
+            "content": "<SYSTEM_MESSAGE>\n[Message] content=[swarm] new board message #1\n</SYSTEM_MESSAGE>"
+        });
+        let line2 = json!({
+            "step_index": 1,
+            "type": "SYSTEM_MESSAGE",
+            "content": "You have just started. Your assignment (recorded on the board as #1 for @ta1-e2e):\n\n[role: test-author]"
+        });
+        fs::write(&path, format!("{line1}\n{line2}\n")).unwrap();
+        let resolved = resolve_role_from_transcript_path(&path);
+        let _ = fs::remove_file(&path);
+        assert_eq!(resolved, Some(("test-author".to_string(), Some("ta1-e2e".to_string()))));
+    }
+
+    #[test]
+    fn resolve_role_detects_main_on_user_input() {
+        let path = unique_temp_transcript("main-user");
+        let line1 = json!({
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "content": "hello"
+        });
+        fs::write(&path, format!("{line1}\n")).unwrap();
+        let resolved = resolve_role_from_transcript_path(&path);
+        let _ = fs::remove_file(&path);
+        assert_eq!(resolved, Some(("main".to_string(), None)));
+    }
+
+    fn unique_temp_repo(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "cogain-fast-repo-test-{}-{}-{name}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = fs::create_dir_all(root.join(".agent/contracts"));
+        fs::write(root.join(".agent/contracts/agent-registry.json"), "{}").unwrap();
+        root
+    }
+
+    #[test]
+    fn has_payload_error_ignores_empty_string_and_false() {
+        assert!(!has_payload_error(&json!({})));
+        assert!(!has_payload_error(&json!({ "error": null })));
+        assert!(!has_payload_error(&json!({ "error": "" })));
+        assert!(!has_payload_error(&json!({ "error": "   " })));
+        assert!(!has_payload_error(&json!({ "error": false })));
+        assert!(has_payload_error(&json!({ "error": true })));
+        assert!(has_payload_error(&json!({ "error": "boom" })));
+    }
+
+    #[test]
+    fn agy_lifecycle_exempts_stop_gate_while_background_task_running_and_resumes_after_done() {
+        let root = unique_temp_repo("bg-task");
+        let conv = "conv-bg-test";
+        let _ = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "PostToolUse",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "toolCall": {
+                "name": "update_steps",
+                "args": { "steps": [{ "title": "Wait seed", "status": "in_progress" }] }
+            }
+        }));
+        let blocked_before = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "Stop",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "lastAssistantMessage": "working"
+        }));
+        assert_eq!(blocked_before.get("decision").and_then(|v| v.as_str()), Some("block"));
+
+        let _ = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "PostToolUse",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "error": "",
+            "toolCall": { "name": "run_command", "args": { "CommandLine": "node seed.cjs" } },
+            "toolResult": "Tool is running as a background task with task id: conv-bg-test/task-1037\n"
+        }));
+        let allowed_while_running = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "Stop",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "lastAssistantMessage": "waiting for background seed"
+        }));
+        assert!(allowed_while_running.as_object().map(|m| m.is_empty()).unwrap_or(false));
+
+        let _ = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "PostToolUse",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "toolCall": {
+                "name": "manage_task",
+                "args": { "Action": "status", "TaskId": "conv-bg-test/task-1037" }
+            },
+            "toolResult": "Task: conv-bg-test/task-1037\nStatus: DONE\n"
+        }));
+        let blocked_after_done = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "Stop",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "lastAssistantMessage": "still need next steps"
+        }));
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(blocked_after_done.get("decision").and_then(|v| v.as_str()), Some("block"));
+    }
+
+    #[test]
+    fn agy_lifecycle_swarm_add_with_empty_error_records_active_worker() {
+        let root = unique_temp_repo("swarm-err");
+        let conv = "conv-swarm-test";
+        let _ = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "PostToolUse",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "error": "",
+            "toolCall": {
+                "name": "swarm",
+                "args": { "action": "add", "name": "be1-seed", "brief": "[role: backend-specialist]" }
+            },
+            "toolResult": { "output": "{\"status\":\"added\",\"name\":\"be1-seed\"}" }
+        }));
+        let wf_raw = fs::read_to_string(root.join(".agent/scratch/.runtime/workflow-state.json")).unwrap();
+        let wf: Value = serde_json::from_str(&wf_raw).unwrap();
+        let workers = wf
+            .pointer(&format!("/sessions/{conv}/activeSwarmWorkers"))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let _ = fs::remove_dir_all(&root);
+        assert!(workers.iter().any(|v| v.as_str() == Some("be1-seed")));
+    }
+
+    #[test]
+    fn transcript_bg_task_active_when_unclosed() {
+        let log = concat!(
+            r#"{"type":"PLANNER_RESPONSE","content":"docs: Tool is running as a background task with task id: conv-1/task-999"}"#,
+            "\n",
+            r#"{"type":"GENERIC","content":"Created At: 2026-12-04\nTool is running as a background task with task id: conv-1/task-100\nTask logs..."}"#,
+            "\n"
+        );
+        assert!(has_active_bg_task_in_transcript_str(log));
+    }
+
+    #[test]
+    fn transcript_bg_task_cleared_when_finished_or_canceled() {
+        let finished = concat!(
+            r#"{"type":"GENERIC","content":"Tool is running as a background task with task id: conv-1/task-101\n"}"#,
+            "\n",
+            r#"{"type":"SYSTEM_MESSAGE","content":"[Message] content=Task id \"conv-1/task-101\" finished with result:\nexit 0"}"#,
+            "\n",
+            r#"{"type":"GENERIC","content":"Tool is running as a background task with task id: conv-1/task-102\n"}"#,
+            "\n",
+            r#"{"type":"GENERIC","content":"Task \"conv-1/task-102\" cancelled."}"#,
+            "\n"
+        );
+        assert!(!has_active_bg_task_in_transcript_str(finished));
+    }
 }

@@ -55,4 +55,4 @@ rg -n "\.uuid\(|\.catch\(['\"]{2}\)" frontend/ --glob "*.ts*"
 
 - Nếu phát hiện mẫu lệch hệ cũ nằm ngoài các file trong phạm vi task, tách riêng thành mục tồn đọng để xử lý ở đợt dọn kỹ thuật thay vì tự ý mở rộng phạm vi sửa.
 - Với mỗi finding xếp hạng **Hỏng** hoặc **Lệch hệ**, báo cáo phải ghi rõ hạng, `file:line` bị ảnh hưởng và `file:line` của mẫu chuẩn cần dùng lại.
-- Không tự chạy `tsc`, `vite build`, `eslint`, `vitest` hoặc probe trình duyệt khi chưa có yêu cầu rõ của người dùng (`AI_RULES.md` §2).
+- Không tự chạy `vitest`, `playwright` hoặc `vite build` toàn bộ khi chưa có yêu cầu rõ của người dùng (`AI_RULES.md` §2); riêng chẩn đoán tĩnh `cogain-lsp check` và typecheck hẹp (`fast-check.sh <app> --quick`) được phép sau khi sửa code.

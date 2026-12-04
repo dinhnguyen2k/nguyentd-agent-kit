@@ -1,4 +1,6 @@
-use crate::common::{resolve_target_root, to_posix_rel, EXIT_FAIL, EXIT_OK, EXIT_POLICY_DENY};
+use crate::common::{
+    append_with_rotation, resolve_target_root, to_posix_rel, EXIT_FAIL, EXIT_OK, EXIT_POLICY_DENY,
+};
 use crate::guard::evaluate_boundary_checks;
 use crate::guard::GuardOptions;
 use crate::ui_audit::{audit_tsx_ux_with_options, format_findings_compact};
@@ -209,6 +211,26 @@ pub fn normalize_tool_checks(tool_name: &str, tool_input: &Value, cwd: &Path) ->
         return checks;
     };
 
+    let lower = tool_name.to_ascii_lowercase();
+    if lower == "call_mcp_tool" {
+        let nested_name = obj.get("ToolName").or_else(|| obj.get("tool_name")).and_then(Value::as_str);
+        let nested_input = obj.get("Arguments").or_else(|| obj.get("arguments")).or_else(|| obj.get("args"));
+        if let (Some(name), Some(input)) = (nested_name, nested_input) {
+            if name != tool_name {
+                let parsed = input.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
+                return normalize_tool_checks(name, parsed.as_ref().unwrap_or(input), cwd);
+            }
+        }
+    }
+    if matches!(lower.as_str(), "read" | "read_file" | "view_file" | "grep" | "grep_search")
+        || (lower.contains("filesystem") && lower.contains("read"))
+    {
+        checks.push(json!({ "tool_name": "Read", "tool_input": tool_input }));
+        return checks;
+    }
+    if lower == "eval" {
+        checks.push(json!({ "tool_name": "Eval", "tool_input": tool_input }));
+    }
     if is_readonly_tool_name(tool_name, obj) {
         return checks;
     }
@@ -513,6 +535,8 @@ fn ensure_session<'a>(data: &'a mut Value, session_id: &str) -> &'a mut serde_js
             "sessionId": sid,
             "updatedAt": now_ms() as u64,
             "dirtyFiles": [],
+            "editedFiles": [],
+            "concurrentWarned": false,
             "frontendEdited": false,
             "backendEdited": false,
             "dispatchedAgents": [],
@@ -549,7 +573,214 @@ pub fn record_session_edit(root: &Path, session_id: &str, file_path: &str) {
             arr.push(json!(rel));
         }
     }
+    let edited = sess.entry("editedFiles").or_insert_with(|| json!([]));
+    if let Some(arr) = edited.as_array_mut() {
+        if !arr.iter().any(|v| v.as_str() == Some(&rel)) {
+            arr.push(json!(rel));
+            if arr.len() > 80 {
+                let excess = arr.len() - 80;
+                arr.drain(0..excess);
+            }
+        }
+    }
     write_all_sessions(root, &data);
+}
+
+pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command: &str) {
+    if !(command.contains("cogain-lsp")
+        || command.contains("lsp-cli")
+        || command.contains("fast-check.sh")
+        || command.contains("dotnet build")
+        || command.contains("fast-build.sh")
+        || command.contains("ci-parity.sh"))
+    {
+        return;
+    }
+    let data = read_all_sessions(root);
+    let sid = if session_id.trim().is_empty() {
+        "default"
+    } else {
+        session_id.trim()
+    };
+    let dirty_files: Vec<String> = data
+        .pointer(&format!("/sessions/{sid}/dirtyFiles"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if dirty_files.is_empty() {
+        return;
+    }
+
+    let clause_re = Regex::new(r"\s*(?:&&|\|\||;|\|)\s*").unwrap();
+    let clauses = clause_re.split(command);
+    let mut matched: Vec<String> = Vec::new();
+    let mut clear_all = false;
+    let fe_apps = [
+        "bizdoc",
+        "crm",
+        "erp",
+        "helpdesk",
+        "hrm",
+        "interactive",
+        "workflow",
+        "shared",
+    ];
+
+    for clause in clauses {
+        let tokens: Vec<String> = clause
+            .split_whitespace()
+            .map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == '`').to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        let joined = tokens.join(" ");
+        if joined.contains("ci-parity.sh") {
+            clear_all = true;
+            break;
+        }
+        if joined.contains("cogain-lsp check") || joined.contains("lsp-cli check") {
+            for tok in &tokens {
+                if tok.starts_with('-') {
+                    continue;
+                }
+                let lower = tok.to_ascii_lowercase();
+                if lower.ends_with(".ts") || lower.ends_with(".tsx") || lower.ends_with(".cs") {
+                    matched.push(tok.clone());
+                }
+            }
+        }
+        if joined.contains("fast-check.sh") {
+            if tokens.iter().any(|t| t == "--all") {
+                for df in &dirty_files {
+                    if df.starts_with("frontend/") {
+                        matched.push(df.clone());
+                    }
+                }
+            } else {
+                for app in fe_apps {
+                    if tokens.iter().any(|t| t == app) {
+                        let prefix = format!("frontend/{app}/");
+                        for df in &dirty_files {
+                            if df.starts_with(&prefix) {
+                                matched.push(df.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if joined.contains("dotnet build") || joined.contains("fast-build.sh") {
+            let mut specific_service_prefixes: Vec<String> = Vec::new();
+            for tok in &tokens {
+                if tok.ends_with(".csproj") {
+                    let norm = normalize_slash(tok);
+                    if let Some(rest) = norm.split("Services/").nth(1) {
+                        if let Some(svc) = rest.split('/').next() {
+                            specific_service_prefixes
+                                .push(format!("backend/src/Services/{svc}/"));
+                        }
+                    }
+                }
+            }
+            if !specific_service_prefixes.is_empty() {
+                for df in &dirty_files {
+                    if specific_service_prefixes
+                        .iter()
+                        .any(|p| df.starts_with(p.as_str()))
+                    {
+                        matched.push(df.clone());
+                    }
+                }
+            } else {
+                for df in &dirty_files {
+                    if df.starts_with("backend/") {
+                        matched.push(df.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    if clear_all {
+        mark_session_files_checked(root, session_id, None);
+    } else if !matched.is_empty() {
+        mark_session_files_checked(root, session_id, Some(&matched));
+    }
+}
+
+pub fn detect_recent_other_sessions(
+    root: &Path,
+    current_session_id: &str,
+    window_ms: u128,
+    mark_warned: bool,
+) -> Option<String> {
+    let mut data = read_all_sessions(root);
+    let sid = if current_session_id.trim().is_empty() {
+        "default"
+    } else {
+        current_session_id.trim()
+    };
+    let sessions = data.get("sessions").and_then(|v| v.as_object())?;
+    if mark_warned
+        && sessions
+            .get(sid)
+            .and_then(|s| s.get("concurrentWarned"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+    {
+        return None;
+    }
+
+    let now = now_ms();
+    let mut active_lines: Vec<String> = Vec::new();
+    for (other_id, sess) in sessions {
+        if other_id == sid {
+            continue;
+        }
+        let updated = sess.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0) as u128;
+        if updated == 0 || now.saturating_sub(updated) > window_ms {
+            continue;
+        }
+        let mut files: Vec<String> = Vec::new();
+        for key in ["dirtyFiles", "editedFiles"] {
+            if let Some(arr) = sess.get(key).and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(p) = item.as_str() {
+                        if !files.iter().any(|x| x == p) {
+                            files.push(p.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if files.is_empty() {
+            continue;
+        }
+        let mins = now.saturating_sub(updated) / 60_000;
+        let sample: Vec<&str> = files.iter().take(5).map(|s| s.as_str()).collect();
+        active_lines.push(format!(
+            "- Phiên `{other_id}` (cách đây {mins} phút): {}",
+            sample.join(", ")
+        ));
+    }
+    if active_lines.is_empty() {
+        return None;
+    }
+    if mark_warned {
+        let cur = ensure_session(&mut data, sid);
+        cur.insert("concurrentWarned".to_string(), json!(true));
+        write_all_sessions(root, &data);
+    }
+    Some(format!(
+        "[concurrent-session-warning] Phát hiện phiên khác vừa sửa mã trong 20 phút gần đây trên cùng workspace:\n{}\nHãy cân nhắc tách worktree bằng `cogain-fast treehouse` và TUYỆT ĐỐI KHÔNG tự ý `git stash` hoặc hoàn tác tệp của phiên khác.",
+        active_lines.join("\n")
+    ))
 }
 
 pub fn mark_session_files_checked(root: &Path, session_id: &str, checked_paths: Option<&[String]>) {
@@ -671,6 +902,34 @@ pub fn record_session_swarm_active(
                     .map(|s| !drop_set.contains(s))
                     .unwrap_or(true)
             });
+        }
+    }
+    write_all_sessions(root, &data);
+}
+
+pub fn record_session_bg_task(root: &Path, session_id: &str, task_id: &str, active: bool) {
+    if task_id.trim().is_empty() {
+        return;
+    }
+    let mut data = read_all_sessions(root);
+    let sess = ensure_session(&mut data, session_id);
+    let now = now_ms();
+    let cutoff = now.saturating_sub(30 * 60 * 1000);
+    let arr = sess
+        .entry("activeBackgroundTasks")
+        .or_insert_with(|| json!([]))
+        .as_array_mut();
+    if let Some(list) = arr {
+        list.retain(|item| {
+            let ts = item.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0) as u128;
+            let keep_id = item.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            ts >= cutoff && !keep_id.is_empty() && keep_id != task_id
+        });
+        if active {
+            list.push(json!({
+                "id": task_id,
+                "updatedAt": now as u64,
+            }));
         }
     }
     write_all_sessions(root, &data);
@@ -887,18 +1146,31 @@ pub fn evaluate_main_stop_gate(
         .get("todoOpenCount")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    let has_explicit_blocker = stripped.contains("Hộp thư Quyết định")
-        || stripped.contains("[blocked]")
-        || stripped.contains("Vùng Đỏ");
+    let has_explicit_blocker = stripped.contains("[blocked]")
+        || Regex::new(r"(?im)^(?:#{1,3}\s*|\*\*)?Hộp thư Quyết định\b")
+            .unwrap()
+            .is_match(&stripped);
     let active_swarm = sess
         .get("activeSwarmWorkers")
         .and_then(|v| v.as_array())
         .map(|a| !a.is_empty())
         .unwrap_or(false);
+    let now = now_ms();
+    let has_active_bg_task = sess
+        .get("activeBackgroundTasks")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter().any(|item| {
+                let ts = item.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0) as u128;
+                ts > 0 && now.saturating_sub(ts) <= 30 * 60 * 1000
+            })
+        })
+        .unwrap_or(false);
     if open_todos > 0
         && sess.get("continuationArmed").and_then(|v| v.as_bool()) == Some(true)
         && !has_explicit_blocker
         && !active_swarm
+        && !has_active_bg_task
     {
         return Some(format!(
             "[stop-gate] Còn {open_todos} mục todo đang mở; tiếp tục xử lý hoặc đóng gọn trước khi kết thúc."
@@ -937,6 +1209,57 @@ pub fn check_subagent_stop_gate(
                 "[subagent-stop-gate] Chưa có bằng chứng trong `.agent/reports/ui-evidence/` cho `UI_GATE: PASS`."
                     .to_string(),
             );
+        }
+    }
+    if matches!(agent_name, "frontend-specialist" | "backend-specialist") {
+        let is_exempt = stripped.contains("[blocked]")
+            || Regex::new(r"(?im)^(?:#{1,3}\s*|\*\*)?Hộp thư Quyết định\b")
+                .unwrap()
+                .is_match(&stripped)
+            || stripped.contains("ngoài phạm vi")
+            || Regex::new(r"(?i)\[(?:blocked|partial|incomplete)\]|(?:^|\n)\s*(?:status|trạng thái)\s*:\s*(?:blocked|partial|incomplete)\b|\bout\s+of\s+scope\b")
+                .unwrap()
+                .is_match(&stripped);
+        if !is_exempt {
+            let dirty_files: Vec<String> = sess
+                .get("dirtyFiles")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .filter(|rel| {
+                            let lower = rel.to_ascii_lowercase();
+                            let ext_match = if agent_name == "frontend-specialist" {
+                                lower.ends_with(".ts") || lower.ends_with(".tsx")
+                            } else {
+                                lower.ends_with(".cs")
+                            };
+                            ext_match && root.join(rel).is_file()
+                        })
+                        .map(|s| s.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !dirty_files.is_empty() {
+                let files_arg: String = dirty_files
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if agent_name == "frontend-specialist" {
+                    let app_hint = dirty_files
+                        .iter()
+                        .find_map(|p| p.strip_prefix("frontend/").and_then(|r| r.split('/').next()))
+                        .unwrap_or("<app>");
+                    return Some(format!(
+                        "[subagent-stop-gate] Tệp TS/TSX vừa sửa chưa qua kiểm tra kiểu/LSP: {files_arg}. Hãy chạy `cogain-lsp check {files_arg}` hoặc `bash frontend/fast-check.sh {app_hint} --quick` (kèm `node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file {files_arg}` nếu sửa text/UI) trước khi bàn giao; nếu bị chặn/dừng dở hãy ghi rõ `[blocked]` hoặc `partial`."
+                    ));
+                }
+                return Some(format!(
+                    "[subagent-stop-gate] Tệp C# vừa sửa chưa qua kiểm tra biên dịch/LSP: {files_arg}. Hãy chạy `cogain-lsp check {files_arg}` hoặc `dotnet build <csproj> --no-restore` trước khi bàn giao; nếu bị chặn/dừng dở hãy ghi rõ `[blocked]` hoặc `partial`."
+                ));
+            }
         }
     }
     None
@@ -1037,11 +1360,75 @@ pub fn query_warm_lsp_check(root: &Path, files: &[String]) -> Result<Value, Stri
     })();
     match probe {
         Ok(val) => {
-            record_circuit_outcome_at(root, WARM_LSP_CIRCUIT_REL, true, None);
-            Ok(val)
+            let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            let checked = val.get("checked").and_then(|v| v.as_u64()).unwrap_or(0);
+            let errs = val
+                .get("errors")
+                .and_then(|v| v.as_array())
+                .map(|a| a.as_slice())
+                .unwrap_or(&[]);
+            let infra_err = errs.iter().find_map(|e| {
+                let line = e.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
+                let msg = e.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                if line == 0
+                    && (msg.contains("LSP server exited")
+                        || msg.contains("LSP timeout")
+                        || msg.contains("Spawn ")
+                        || msg.contains("connect failed"))
+                {
+                    Some(msg.to_string())
+                } else {
+                    None
+                }
+            });
+            let is_infra_failure = (!ok && checked == 0) || infra_err.is_some();
+            if is_infra_failure {
+                let reason = infra_err
+                    .or_else(|| {
+                        val.get("error")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_else(|| "warm lsp checked=0".to_string());
+                record_circuit_outcome_at(root, WARM_LSP_CIRCUIT_REL, false, Some(&reason));
+                let fric_path = root.join(".agent/reports/agent-friction.jsonl");
+                let ts = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let entry = json!({
+                    "v": 2,
+                    "ts": format!("{ts}"),
+                    "kind": "lsp-error",
+                    "role": "warm-lsp",
+                    "rule_id": "warm-lsp-check",
+                    "target": files.first().cloned().unwrap_or_default(),
+                    "summary": reason,
+                });
+                let _ = append_with_rotation(&fric_path, &entry.to_string(), 2 * 1024 * 1024);
+                Err(reason)
+            } else {
+                record_circuit_outcome_at(root, WARM_LSP_CIRCUIT_REL, true, None);
+                Ok(val)
+            }
         }
         Err(err) => {
             record_circuit_outcome_at(root, WARM_LSP_CIRCUIT_REL, false, Some(&err));
+            let fric_path = root.join(".agent/reports/agent-friction.jsonl");
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let entry = json!({
+                "v": 2,
+                "ts": format!("{ts}"),
+                "kind": "lsp-error",
+                "role": "warm-lsp",
+                "rule_id": "warm-lsp-check",
+                "target": files.first().cloned().unwrap_or_default(),
+                "summary": err,
+            });
+            let _ = append_with_rotation(&fric_path, &entry.to_string(), 2 * 1024 * 1024);
             Err(err)
         }
     }
@@ -1230,4 +1617,78 @@ pub fn run(args: &[String]) -> i32 {
             .unwrap()
     );
     EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_lifecycle_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "cogain-lifecycle-{tag}-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn subagent_stop_gate_requires_fe_be_check_and_exempts_blocked() {
+        let root = temp_lifecycle_root("stop-gate");
+        let tsx_rel = "frontend/bizdoc/src/sample.tsx";
+        fs::create_dir_all(root.join("frontend/bizdoc/src")).unwrap();
+        fs::write(root.join(tsx_rel), "export const x = 1;\n").unwrap();
+
+        record_session_edit(&root, "fe-1", tsx_rel);
+        let blk = check_subagent_stop_gate(&root, "frontend-specialist", "fe-1", "Done.");
+        assert!(blk.is_some(), "unchecked tsx must block handoff");
+
+        let exempt = check_subagent_stop_gate(&root, "frontend-specialist", "fe-1", "[blocked] Missing API");
+        assert!(exempt.is_none(), "[blocked] handoff must be exempt");
+
+        let loose_red_zone = check_subagent_stop_gate(
+            &root,
+            "frontend-specialist",
+            "fe-1",
+            "Không chạm Vùng Đỏ hay allowed_paths nào khác, đã xong.",
+        );
+        assert!(
+            loose_red_zone.is_some(),
+            "loose mention of Vùng Đỏ / allowed_paths must NOT bypass stop gate"
+        );
+
+        mark_session_checked_from_command(&root, "fe-1", "bash frontend/fast-check.sh bizdoc --quick");
+        let after = check_subagent_stop_gate(&root, "frontend-specialist", "fe-1", "Done.");
+        assert!(after.is_none(), "fast-check command must clear dirty tsx files");
+
+        let cs_rel = "backend/src/Services/ERP/ERP.API/Sample.cs";
+        fs::create_dir_all(root.join("backend/src/Services/ERP/ERP.API")).unwrap();
+        fs::write(root.join(cs_rel), "class Sample {}\n").unwrap();
+        record_session_edit(&root, "be-1", cs_rel);
+        assert!(check_subagent_stop_gate(&root, "backend-specialist", "be-1", "Done.").is_some());
+        mark_session_checked_from_command(
+            &root,
+            "be-1",
+            "dotnet build backend/src/Services/ERP/ERP.API/ERP.API.csproj --no-restore",
+        );
+        assert!(check_subagent_stop_gate(&root, "backend-specialist", "be-1", "Done.").is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_session_warning_fires_once_per_session() {
+        let root = temp_lifecycle_root("concurrent");
+        record_session_edit(&root, "other-sess", "frontend/hrm/src/emp.tsx");
+        let w1 = detect_recent_other_sessions(&root, "cur-sess", 20 * 60 * 1000, true);
+        assert!(w1.is_some(), "first check must warn about recent other session");
+        assert!(w1.unwrap().contains("frontend/hrm/src/emp.tsx"));
+
+        let w2 = detect_recent_other_sessions(&root, "cur-sess", 20 * 60 * 1000, true);
+        assert!(w2.is_none(), "second check in same session must not repeat warning");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

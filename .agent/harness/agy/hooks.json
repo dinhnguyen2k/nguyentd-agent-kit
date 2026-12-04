@@ -2,7 +2,7 @@
   "cogain-boundary-guard": {
     "PreToolUse": [
       {
-        "matcher": "^(run_command|bash|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|create_file|delete_file|edit|write|apply_patch|notebook_edit|call_mcp_tool|mcp_+filesystem_(write|edit|create|move|delete).*|mcp_+lsp_rename_.*|run_workflow|eval|invoke_subagent|swarm)$",
+        "matcher": "^(run_command|bash|read|read_file|view_file|grep|grep_search|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|create_file|delete_file|edit|write|apply_patch|notebook_edit|call_mcp_tool|mcp_+filesystem_(read|write|edit|create|move|delete).*|mcp_+lsp_rename_.*|run_workflow|eval|invoke_subagent|swarm)$",
         "hooks": [
           {
             "type": "command",
@@ -14,12 +14,12 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^(write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|create_file|delete_file|edit|write|apply_patch|notebook_edit|call_mcp_tool|mcp_+filesystem_(write|edit|create|move|delete).*|mcp_+lsp_rename_.*|invoke_subagent|swarm|update_steps|run_command|bash)$",
+        "matcher": "^(write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|create_file|delete_file|edit|write|apply_patch|notebook_edit|call_mcp_tool|mcp_+filesystem_(write|edit|create|move|delete).*|mcp_+lsp_rename_.*|invoke_subagent|swarm|update_steps|run_command|bash|schedule|manage_task)$",
         "hooks": [
           {
             "type": "command",
             "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook agy-lifecycle; for s in ./.agent/scripts/cogain-fast.sh ../.agent/scripts/cogain-fast.sh; do [ -f \"$s\" ] && exec bash \"$s\" hook agy-lifecycle; done; printf '{}\\n'",
-            "timeout": 10
+            "timeout": 20
           }
         ]
       }

@@ -61,11 +61,7 @@ Batch independent `Read`/`Grep`/`Glob` calls in parallel (max 4-6 files or <=1,5
 
 ## Validation
 
-**DO NOT RUN build or tests automatically unless authorized.** When the user or the
-dispatch assignment (`permitted_checks`) authorizes test execution for the session,
-you **MUST** compile the affected test project and run the filtered tests to verify
-every touched test passes **before** yielding back to Main (never hand off blind test
-edits for `verifier` to debug round-by-round):
+**DO NOT RUN test suites automatically unless authorized.** Narrow `backend/fast-build.sh` / `fast-check.sh` compile checks are allowed on touched files, and when the user or dispatch assignment (`permitted_checks`) authorizes test execution for the session, you **MUST** compile the affected test project and run the filtered tests to verify every touched test passes **before** yielding back to Main (never hand off blind test edits for `verifier` to debug round-by-round):
 
 ```
 backend/fast-build.sh backend/tests/<Project>/<Project>.csproj -v q
