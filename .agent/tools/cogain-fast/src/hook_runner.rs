@@ -5,8 +5,8 @@ use crate::lifecycle::{
     arm_session_continuation, build_changed_lines_map_from_checks, check_lsp_circuit,
     check_subagent_stop_gate, detect_recent_other_sessions, evaluate_main_stop_gate,
     format_warm_lsp_errors, get_compaction_summary, inspect_plan_dir_remaining,
-    mark_session_checked_from_command, mark_session_files_checked, normalize_tool_checks,
-    query_warm_lsp_check, record_lsp_outcome, record_session_bg_task, record_session_dispatch,
+    mark_session_files_checked, normalize_tool_checks, query_warm_lsp_check, record_lsp_outcome,
+    record_session_bg_task, record_session_check_outcome, record_session_dispatch,
     record_session_edit, record_session_slice_completed, record_session_swarm_active,
     record_session_ui_evidence, reset_session_turn_counters, run_post_edit_tsx_ux_check,
     safe_session_filename, update_session_todo_state,
@@ -990,13 +990,15 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 if let Some(tid) = extract_bg_task_id(&tool_out) {
                     record_session_bg_task(&root, conv_id, &tid, true);
                 }
-                if !failed && matches!(tool_lower.as_str(), "run_command" | "bash") {
+                if matches!(tool_lower.as_str(), "run_command" | "bash") {
                     if let Some(cmd) = args
                         .get("CommandLine")
                         .or_else(|| args.get("command"))
                         .and_then(|v| v.as_str())
                     {
-                        mark_session_checked_from_command(&root, conv_id, cmd);
+                        if let Some(premise) = record_session_check_outcome(&root, conv_id, cmd, failed) {
+                            notices.push(premise);
+                        }
                     }
                 }
             } else if tool_lower == "manage_task" {
@@ -1201,9 +1203,9 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
                         .pointer("/tool_response/exitCode")
                         .and_then(|v| v.as_i64())
                         .is_some_and(|c| c != 0);
-                if !failed {
-                    if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
-                        mark_session_checked_from_command(&root, session_id, cmd);
+                if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
+                    if let Some(premise) = record_session_check_outcome(&root, session_id, cmd, failed) {
+                        notices.push(premise);
                     }
                 }
             }
@@ -1437,15 +1439,17 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
         "tool_result" => {
             let tool_name = payload.get("toolName").and_then(|v| v.as_str()).unwrap_or("");
             let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
-            if tool_name == "bash" && payload.get("isError").and_then(|v| v.as_bool()) != Some(true)
-            {
+            let is_err = payload.get("isError").and_then(|v| v.as_bool()) == Some(true);
+            let mut notices = Vec::new();
+            if tool_name == "bash" {
                 if let Some(cmd) = input.get("command").and_then(|v| v.as_str()) {
-                    mark_session_checked_from_command(&root, sid, cmd);
+                    if let Some(premise) = record_session_check_outcome(&root, sid, cmd, is_err) {
+                        notices.push(premise);
+                    }
                 }
             }
             let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
             let checks = normalize_tool_checks(tool_name, &input, &base_cwd);
-            let mut notices = Vec::new();
             for chk in &checks {
                 if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
                     record_session_edit(&root, sid, fp);

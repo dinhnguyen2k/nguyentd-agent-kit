@@ -1,5 +1,6 @@
 use crate::common::{
-    append_with_rotation, resolve_target_root, to_posix_rel, EXIT_FAIL, EXIT_OK, EXIT_POLICY_DENY,
+    append_with_rotation, resolve_target_root, sha256_hex, to_posix_rel, EXIT_FAIL, EXIT_OK,
+    EXIT_POLICY_DENY,
 };
 use crate::guard::evaluate_boundary_checks;
 use crate::guard::GuardOptions;
@@ -669,6 +670,96 @@ pub fn record_session_edit(root: &Path, session_id: &str, file_path: &str) {
         }
     }
     write_single_session(root, session_id, &val);
+}
+
+pub fn classify_check_family(command: &str) -> Option<&'static str> {
+    if command.contains("cogain-lsp") || command.contains("lsp-cli") {
+        Some("lsp")
+    } else if command.contains("fast-check.sh") {
+        Some("fe-check")
+    } else if command.contains("fast-build.sh") || command.contains("dotnet build") {
+        Some("be-build")
+    } else if command.contains("ci-parity.sh") {
+        Some("ci-parity")
+    } else if command.contains("check-i18n-gate") {
+        Some("i18n")
+    } else if command.contains("cargo test") || command.contains("cargo build") {
+        Some("cargo")
+    } else {
+        None
+    }
+}
+
+fn compute_session_edit_fingerprint(root: &Path, family: &str, sess: &Value) -> String {
+    let mut parts = vec![family.to_string()];
+    if let Some(arr) = sess.get("editedFiles").and_then(|v| v.as_array()) {
+        for rel in arr.iter().filter_map(|v| v.as_str()).take(30) {
+            let mtime = fs::metadata(root.join(rel))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            parts.push(format!("{rel}:{mtime}"));
+        }
+    }
+    sha256_hex(parts.join("|").as_bytes())
+        .chars()
+        .take(12)
+        .collect()
+}
+
+pub fn record_session_check_outcome(
+    root: &Path,
+    session_id: &str,
+    command: &str,
+    failed: bool,
+) -> Option<String> {
+    let family = classify_check_family(command)?;
+    if !failed {
+        let mut val = read_single_session(root, session_id);
+        let sess = ensure_session_obj(&mut val, session_id);
+        if let Some(cf) = sess.get_mut("checkFailures").and_then(|v| v.as_object_mut()) {
+            cf.remove(family);
+        }
+        write_single_session(root, session_id, &val);
+        mark_session_checked_from_command(root, session_id, command);
+        return None;
+    }
+
+    let mut val = read_single_session(root, session_id);
+    let fp = compute_session_edit_fingerprint(root, family, &val);
+    let sess = ensure_session_obj(&mut val, session_id);
+    let cf_map = sess
+        .entry("checkFailures")
+        .or_insert_with(|| json!({}))
+        .as_object_mut();
+    let mut count = 1u64;
+    if let Some(map) = cf_map {
+        let prev = map
+            .get(family)
+            .and_then(|v| v.get("count"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        count = prev + 1;
+        map.insert(
+            family.to_string(),
+            json!({
+                "count": count,
+                "lastFingerprint": fp,
+                "updatedAt": now_ms() as u64,
+            }),
+        );
+    }
+    write_single_session(root, session_id, &val);
+
+    if count >= 3 {
+        Some(format!(
+            "[PREMISE-CHECK] Lệnh kiểm tra nhóm '{family}' đã thất bại {count} lần liên tiếp; hãy dừng vá triệu chứng, dùng `cogain-fast why` và kiểm tra lại giả thuyết gốc trước khi sửa tiếp."
+        ))
+    } else {
+        None
+    }
 }
 
 pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command: &str) {
@@ -1753,6 +1844,21 @@ mod tests {
         let w2 = detect_recent_other_sessions(&root, "cur-sess", 20 * 60 * 1000, true);
         assert!(w2.is_none(), "second check in same session must not repeat warning");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn premise_trigger_fires_after_three_consecutive_failures_and_resets_on_pass() {
+        let root = temp_lifecycle_root("premise");
+        let cmd = "bash frontend/fast-check.sh bizdoc --quick";
+        assert!(record_session_check_outcome(&root, "p1", cmd, true).is_none());
+        assert!(record_session_check_outcome(&root, "p1", cmd, true).is_none());
+        let notice = record_session_check_outcome(&root, "p1", cmd, true);
+        assert!(notice.is_some());
+        assert!(notice.unwrap().contains("[PREMISE-CHECK]"));
+
+        assert!(record_session_check_outcome(&root, "p1", cmd, false).is_none());
+        assert!(record_session_check_outcome(&root, "p1", cmd, true).is_none());
         let _ = fs::remove_dir_all(&root);
     }
 }

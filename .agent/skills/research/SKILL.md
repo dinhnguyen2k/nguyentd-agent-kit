@@ -20,3 +20,4 @@ Tuân thủ `AI_RULES.md` §3 & §5. Chi tiết điều phối & chia nhánh n�
 - **Pha 1**: `1-2` nhánh `researcher` (đơn miền) đến `6` nhánh trực giao (liên phân hệ), giữ model mạnh phiên chính, đọc hết 100% đầu ra `truncated`, nộp **Sổ Kiểm kê Không Mất Mát**.
 - **Pha 2**: `1` nhánh `Gap-Auditor` độc lập đối chiếu Bản nháp + Bước 0 với cây mã nguồn để lấp kín phần khuyết trước khi trả lời.
 - Ghi rõ `fact`, `reported-experience`, `inference`, `open-question` và điều kiện đảo ngược kết luận; khoảng trống lặp `>= 2` lần ghi `.agent/reports/agent-friction.jsonl`.
+- Dùng `cogain-fast spec check|graph <spec.tla>` khi cần kiểm chứng bất biến máy trạng thái, đồng thời hoặc luồng bù trừ bằng TLC; dùng `cogain-fast panel` khi cần phản biện chéo hãng cho quyết định kiến trúc lớn.

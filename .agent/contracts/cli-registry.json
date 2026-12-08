@@ -170,6 +170,26 @@
       "help_check": true
     },
     {
+      "id": "spec",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["spec"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "panel",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["panel"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
       "id": "arch-graph",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",

@@ -1,0 +1,1005 @@
+use crate::common::{
+    lexically_normalize, resolve_target_root, sha256_hex, to_posix_rel, EXIT_DEGRADED, EXIT_FAIL,
+    EXIT_INVALID_ARGS, EXIT_OK, SCHEMA_VERSION,
+};
+use regex::Regex;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const DEFAULT_SPECS_DIR_REL: &str = ".agent/specs";
+const DEFAULT_TIMEOUT_SECS: u64 = 60;
+const DEFAULT_MAX_STATES: usize = 200;
+const DEFAULT_TLA2TOOLS_VERSION: &str = "v1.8.0";
+const DEFAULT_TLA2TOOLS_URL: &str =
+    "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar";
+const DEFAULT_TLA2TOOLS_SHA256: &str =
+    "28db9aefb82351b746c3d87cfab58a9c82ae704ebcc9ee7544b79e68462d6f1b";
+
+fn spec_name_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z][A-Za-z0-9_]*$").unwrap())
+}
+
+pub(crate) fn validate_spec_name(name: &str) -> Result<(), String> {
+    if spec_name_re().is_match(name) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Tên module TLA+ '{name}' không hợp lệ (chỉ dùng [A-Za-z][A-Za-z0-9_]*)."
+        ))
+    }
+}
+
+fn default_tla_jar_dest() -> Option<PathBuf> {
+    if let Ok(xdg) = env::var("XDG_DATA_HOME") {
+        if !xdg.trim().is_empty() {
+            return Some(PathBuf::from(xdg.trim()).join("cogain-agent/tools/tla2tools.jar"));
+        }
+    }
+    env::var("HOME")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .map(|h| PathBuf::from(h.trim()).join(".local/share/cogain-agent/tools/tla2tools.jar"))
+}
+
+fn resolve_tlc_jar(explicit: Option<&str>) -> Option<PathBuf> {
+    if let Some(raw) = explicit {
+        let p = PathBuf::from(raw);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for env_key in ["COGAIN_TLA2TOOLS_JAR", "TLA2TOOLS_JAR"] {
+        if let Ok(val) = env::var(env_key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    if let Some(def) = default_tla_jar_dest() {
+        if def.is_file() {
+            return Some(def);
+        }
+    }
+    let sys_p = PathBuf::from("/usr/local/share/tla2tools/tla2tools.jar");
+    if sys_p.is_file() {
+        return Some(sys_p);
+    }
+    None
+}
+
+fn check_java_available() -> Option<String> {
+    let out = Command::new("java")
+        .arg("-version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    combined
+        .lines()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
+fn run_cmd_with_timeout(
+    mut cmd: Command,
+    timeout_secs: u64,
+) -> Result<(i32, String, String, bool, u128), String> {
+    let start = Instant::now();
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Không khởi chạy được tiến trình TLC: {e}"))?;
+
+    let deadline = start + Duration::from_secs(timeout_secs.max(1));
+    let mut timed_out = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("Lỗi chờ tiến trình TLC: {e}"));
+            }
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Lỗi đọc output TLC: {e}"))?;
+    let elapsed_ms = start.elapsed().as_millis();
+    let code = output.status.code().unwrap_or(if timed_out { 124 } else { 1 });
+    Ok((
+        code,
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        timed_out,
+        elapsed_ms,
+    ))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TlcParsedOutcome {
+    pub status: String,
+    pub states_generated: Option<u64>,
+    pub distinct_states: Option<u64>,
+    pub depth: Option<u64>,
+    pub violated_invariant: Option<String>,
+    pub counterexample: Vec<Value>,
+}
+
+pub(crate) fn parse_tlc_output(stdout: &str, stderr: &str, exit_code: i32, timed_out: bool) -> TlcParsedOutcome {
+    let combined = if stderr.trim().is_empty() {
+        stdout.to_string()
+    } else if stdout.trim().is_empty() {
+        stderr.to_string()
+    } else {
+        format!("{stdout}\n{stderr}")
+    };
+
+    static STATS_RE: OnceLock<Regex> = OnceLock::new();
+    let stats_re = STATS_RE.get_or_init(|| {
+        Regex::new(r"(\d+)\s+states\s+generated,\s+(\d+)\s+distinct\s+states\s+found").unwrap()
+    });
+    let mut states_generated = None;
+    let mut distinct_states = None;
+    for cap in stats_re.captures_iter(&combined) {
+        states_generated = cap[1].parse::<u64>().ok();
+        distinct_states = cap[2].parse::<u64>().ok();
+    }
+
+    static DEPTH_RE: OnceLock<Regex> = OnceLock::new();
+    let depth_re = DEPTH_RE.get_or_init(|| {
+        Regex::new(r"The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search\s+is\s+(\d+)").unwrap()
+    });
+    let depth = depth_re
+        .captures(&combined)
+        .and_then(|c| c[1].parse::<u64>().ok());
+
+    static INV_RE: OnceLock<Regex> = OnceLock::new();
+    let inv_re = INV_RE.get_or_init(|| Regex::new(r"Error:\s*Invariant\s+([^\s]+)\s+is\s+violated\.").unwrap());
+    let violated_invariant = inv_re.captures(&combined).map(|c| c[1].to_string());
+
+    static STATE_HDR_RE: OnceLock<Regex> = OnceLock::new();
+    let state_hdr_re = STATE_HDR_RE.get_or_init(|| Regex::new(r"^State\s+(\d+):\s*(.*)$").unwrap());
+    let mut counterexample: Vec<Value> = Vec::new();
+    let mut cur_step: Option<u64> = None;
+    let mut cur_label = String::new();
+    let mut cur_lines: Vec<String> = Vec::new();
+    let flush_step = |step_opt: &mut Option<u64>, label: &mut String, lines: &mut Vec<String>, out: &mut Vec<Value>| {
+        if let Some(step) = step_opt.take() {
+            out.push(json!({
+                "step": step,
+                "label": label.trim(),
+                "state": lines.join("\n").trim().to_string(),
+            }));
+            label.clear();
+            lines.clear();
+        }
+    };
+    for line in combined.lines() {
+        let t = line.trim();
+        if let Some(cap) = state_hdr_re.captures(t) {
+            flush_step(&mut cur_step, &mut cur_label, &mut cur_lines, &mut counterexample);
+            cur_step = cap[1].parse::<u64>().ok();
+            cur_label = cap[2].trim().to_string();
+            continue;
+        }
+        if cur_step.is_some() {
+            if t.starts_with("Finished in ") || t.starts_with("Error:") || t.is_empty() && cur_lines.is_empty() {
+                if t.starts_with("Finished in ") || t.starts_with("Error:") {
+                    flush_step(&mut cur_step, &mut cur_label, &mut cur_lines, &mut counterexample);
+                }
+                continue;
+            }
+            cur_lines.push(t.to_string());
+        }
+    }
+    flush_step(&mut cur_step, &mut cur_label, &mut cur_lines, &mut counterexample);
+
+    let status = if timed_out {
+        "timeout"
+    } else if violated_invariant.is_some() {
+        "invariant_violation"
+    } else if combined.contains("Error: Deadlock reached.") {
+        "deadlock"
+    } else if combined.contains("Parsing or semantic analysis failed")
+        || combined.contains("Fatal errors while parsing")
+        || combined.contains("SANY") && exit_code != 0
+    {
+        "parse_error"
+    } else if exit_code == 0 && combined.contains("Model checking completed. No error has been found.") {
+        "pass"
+    } else if exit_code == 0 {
+        "pass"
+    } else {
+        "error"
+    };
+
+    TlcParsedOutcome {
+        status: status.to_string(),
+        states_generated,
+        distinct_states,
+        depth,
+        violated_invariant,
+        counterexample,
+    }
+}
+
+pub(crate) fn dot_to_mermaid_state_diagram(dot: &str, max_states: usize) -> (String, usize, usize, bool) {
+    static NODE_RE: OnceLock<Regex> = OnceLock::new();
+    static EDGE_RE: OnceLock<Regex> = OnceLock::new();
+    let node_re = NODE_RE.get_or_init(|| {
+        Regex::new(r#"^\s*"?(-?[A-Za-z0-9_]+)"?\s*\[(.*)\]\s*;?\s*$"#).unwrap()
+    });
+    let edge_re = EDGE_RE.get_or_init(|| {
+        Regex::new(r#"^\s*"?(-?[A-Za-z0-9_]+)"?\s*->\s*"?(-?[A-Za-z0-9_]+)"?(?:\s*\[(.*)\])?\s*;?\s*$"#).unwrap()
+    });
+    static LABEL_RE: OnceLock<Regex> = OnceLock::new();
+    let label_re = LABEL_RE.get_or_init(|| Regex::new(r#"label\s*=\s*"((?:\\"|[^"])*)""#).unwrap());
+
+    let mut labels: BTreeMap<String, String> = BTreeMap::new();
+    let mut initial_nodes: BTreeSet<String> = BTreeSet::new();
+    let mut edges: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut all_nodes: BTreeSet<String> = BTreeSet::new();
+
+    for line in dot.lines() {
+        if let Some(cap) = edge_re.captures(line) {
+            let from = cap[1].to_string();
+            let to = cap[2].to_string();
+            let attrs = cap.get(3).map(|m| m.as_str()).unwrap_or("");
+            let lbl = label_re
+                .captures(attrs)
+                .map(|c| c[1].replace("\\n", " ").replace('"', "'").trim().to_string())
+                .filter(|s| !s.is_empty());
+            all_nodes.insert(from.clone());
+            all_nodes.insert(to.clone());
+            edges.push((from, to, lbl));
+        } else if let Some(cap) = node_re.captures(line) {
+            let nid = cap[1].to_string();
+            let attrs = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+            if attrs.contains("style = filled") || attrs.contains("style=filled") {
+                initial_nodes.insert(nid.clone());
+            }
+            if let Some(lcap) = label_re.captures(attrs) {
+                let cleaned = lcap[1]
+                    .replace("\\n", " | ")
+                    .replace("/\\", "")
+                    .replace('"', "'")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                labels.insert(nid.clone(), cleaned.chars().take(120).collect());
+            }
+            all_nodes.insert(nid);
+        }
+    }
+
+    let total_nodes = all_nodes.len();
+    let truncated = total_nodes > max_states;
+    let kept_nodes: BTreeSet<String> = all_nodes.into_iter().take(max_states).collect();
+    let mut alias_map: BTreeMap<String, String> = BTreeMap::new();
+    for (idx, nid) in kept_nodes.iter().enumerate() {
+        alias_map.insert(nid.clone(), format!("s{idx}"));
+    }
+
+    let mut out = vec!["stateDiagram-v2".to_string()];
+    for nid in &kept_nodes {
+        let alias = &alias_map[nid];
+        let lbl = labels.get(nid).map(|s| s.as_str()).unwrap_or(nid.as_str());
+        out.push(format!("  state \"{lbl}\" as {alias}"));
+    }
+    for init_id in &initial_nodes {
+        if let Some(alias) = alias_map.get(init_id) {
+            out.push(format!("  [*] --> {alias}"));
+        }
+    }
+    let mut edge_count = 0usize;
+    for (from, to, lbl) in &edges {
+        if let (Some(fa), Some(ta)) = (alias_map.get(from), alias_map.get(to)) {
+            if let Some(l) = lbl {
+                out.push(format!("  {fa} --> {ta} : {l}"));
+            } else {
+                out.push(format!("  {fa} --> {ta}"));
+            }
+            edge_count += 1;
+        }
+    }
+    (out.join("\n"), kept_nodes.len(), edge_count, truncated)
+}
+
+fn resolve_spec_and_cfg(
+    root: &Path,
+    spec_raw: &str,
+    cfg_raw: Option<&str>,
+) -> Result<(PathBuf, PathBuf), (String, i32)> {
+    let p = Path::new(spec_raw);
+    let spec_abs = if p.is_absolute() {
+        lexically_normalize(p)
+    } else {
+        lexically_normalize(&root.join(p))
+    };
+    if !spec_abs.is_file() {
+        return Err((format!("Không tìm thấy tệp TLA+ '{spec_raw}'."), EXIT_INVALID_ARGS));
+    }
+    let cfg_abs = if let Some(c) = cfg_raw {
+        let cp = Path::new(c);
+        if cp.is_absolute() {
+            lexically_normalize(cp)
+        } else {
+            lexically_normalize(&root.join(cp))
+        }
+    } else {
+        spec_abs.with_extension("cfg")
+    };
+    if !cfg_abs.is_file() {
+        return Err((
+            format!("Không tìm thấy tệp cấu hình TLC (.cfg): {}", cfg_abs.display()),
+            EXIT_INVALID_ARGS,
+        ));
+    }
+    Ok((spec_abs, cfg_abs))
+}
+
+fn temp_workdir(prefix: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+fn run_status(args: &[String]) -> i32 {
+    let mut dir_arg = DEFAULT_SPECS_DIR_REL.to_string();
+    let mut jar_arg: Option<String> = None;
+    let mut root_arg: Option<String> = None;
+    let mut want_json = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" if i + 1 < args.len() => {
+                i += 1;
+                dir_arg = args[i].clone();
+            }
+            "--jar" if i + 1 < args.len() => {
+                i += 1;
+                jar_arg = Some(args[i].clone());
+            }
+            "--root" if i + 1 < args.len() => {
+                i += 1;
+                root_arg = Some(args[i].clone());
+            }
+            "--json" => want_json = true,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let root = match resolve_target_root(root_arg.as_deref()) {
+        Ok(r) => r,
+        Err((msg, code)) => {
+            eprintln!("✖ {msg}");
+            return code;
+        }
+    };
+    let java_ver = check_java_available();
+    let jar_path = resolve_tlc_jar(jar_arg.as_deref());
+    let specs_dir = root.join(&dir_arg);
+    let mut specs = Vec::new();
+    if specs_dir.is_dir() {
+        if let Ok(rd) = fs::read_dir(&specs_dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("tla") {
+                    specs.push(json!({
+                        "path": to_posix_rel(&root, &p),
+                        "has_cfg": p.with_extension("cfg").is_file(),
+                    }));
+                }
+            }
+        }
+    }
+
+    let payload = json!({
+        "schema_version": SCHEMA_VERSION,
+        "status": "ok",
+        "java": { "available": java_ver.is_some(), "version": java_ver },
+        "tlc": {
+            "available": jar_path.is_some(),
+            "jar": jar_path.as_ref().map(|p| p.display().to_string()),
+            "default_version": DEFAULT_TLA2TOOLS_VERSION,
+            "install_hint": "cogain-fast spec install-tlc",
+        },
+        "specs_dir": dir_arg,
+        "specs": specs,
+    });
+    if want_json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else {
+        println!("=== cogain-fast spec status ===");
+        println!("Java   : {}", payload["java"]["version"].as_str().unwrap_or("Chưa có"));
+        println!(
+            "TLC    : {}",
+            payload["tlc"]["jar"].as_str().unwrap_or("Chưa cài (chạy: cogain-fast spec install-tlc)")
+        );
+        println!("Specs  : {} tệp trong {}", specs.len(), payload["specs_dir"].as_str().unwrap_or(""));
+    }
+    EXIT_OK
+}
+
+fn run_init(args: &[String]) -> i32 {
+    if args.is_empty() {
+        eprintln!("✖ Thiếu tên module TLA+. Ví dụ: cogain-fast spec init ProbationFlow");
+        return EXIT_INVALID_ARGS;
+    }
+    let name = args[0].as_str();
+    if let Err(e) = validate_spec_name(name) {
+        eprintln!("✖ {e}");
+        return EXIT_INVALID_ARGS;
+    }
+    let mut dir_arg = DEFAULT_SPECS_DIR_REL.to_string();
+    let mut root_arg: Option<String> = None;
+    let mut force = false;
+    let mut want_json = false;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" if i + 1 < args.len() => {
+                i += 1;
+                dir_arg = args[i].clone();
+            }
+            "--root" if i + 1 < args.len() => {
+                i += 1;
+                root_arg = Some(args[i].clone());
+            }
+            "--force" => force = true,
+            "--json" => want_json = true,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let root = match resolve_target_root(root_arg.as_deref()) {
+        Ok(r) => r,
+        Err((msg, code)) => {
+            eprintln!("✖ {msg}");
+            return code;
+        }
+    };
+    let dir = root.join(&dir_arg);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        eprintln!("✖ Không tạo được thư mục {}: {e}", dir.display());
+        return EXIT_FAIL;
+    }
+    let tla_path = dir.join(format!("{name}.tla"));
+    let cfg_path = dir.join(format!("{name}.cfg"));
+    if !force && (tla_path.exists() || cfg_path.exists()) {
+        eprintln!("✖ Tệp spec đã tồn tại (dùng --force để ghi đè).");
+        return EXIT_FAIL;
+    }
+
+    let tla_content = format!(
+        "---- MODULE {name} ----\nEXTENDS Naturals, FiniteSets\n\nVARIABLES status\n\nInit ==\n    status = \"Draft\"\n\nAdvance ==\n    /\\ status = \"Draft\"\n    /\\ status' = \"Closed\"\n\nStutter ==\n    UNCHANGED status\n\nNext ==\n    Advance \\/ Stutter\n\nTypeInvariant ==\n    status \\in {{\"Draft\", \"Closed\"}}\n\nSpec == Init /\\ [][Next]_<<status>>\n====\n"
+    );
+    let cfg_content = "SPECIFICATION Spec\nINVARIANT TypeInvariant\nCHECK_DEADLOCK TRUE\n";
+    if fs::write(&tla_path, tla_content).is_err() || fs::write(&cfg_path, cfg_content).is_err() {
+        eprintln!("✖ Lỗi ghi tệp spec/cfg.");
+        return EXIT_FAIL;
+    }
+
+    let payload = json!({
+        "schema_version": SCHEMA_VERSION,
+        "status": "created",
+        "tla": to_posix_rel(&root, &tla_path),
+        "cfg": to_posix_rel(&root, &cfg_path),
+    });
+    if want_json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else {
+        println!("✓ Đã tạo {} và {}", payload["tla"], payload["cfg"]);
+    }
+    EXIT_OK
+}
+
+fn run_install_tlc(args: &[String]) -> i32 {
+    let mut url = DEFAULT_TLA2TOOLS_URL.to_string();
+    let mut expected_sha: Option<String> = None;
+    let mut custom_url = false;
+    let mut dest_arg: Option<String> = None;
+    let mut want_json = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--url" if i + 1 < args.len() => {
+                i += 1;
+                url = args[i].clone();
+                custom_url = true;
+            }
+            "--sha256" if i + 1 < args.len() => {
+                i += 1;
+                expected_sha = Some(args[i].trim().to_ascii_lowercase());
+            }
+            "--dest" if i + 1 < args.len() => {
+                i += 1;
+                dest_arg = Some(args[i].clone());
+            }
+            "--json" => want_json = true,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let want_sha = match expected_sha {
+        Some(s) => s,
+        None if !custom_url => DEFAULT_TLA2TOOLS_SHA256.to_string(),
+        None => {
+            eprintln!("✖ Khi dùng --url tùy chỉnh bắt buộc truyền kèm --sha256 <hex>.");
+            return EXIT_INVALID_ARGS;
+        }
+    };
+
+    if check_java_available().is_none() {
+        eprintln!("✖ Máy chưa có `java` để kiểm chứng tla2tools.jar.");
+        return EXIT_DEGRADED;
+    }
+    let Some(dest) = dest_arg.map(PathBuf::from).or_else(default_tla_jar_dest) else {
+        eprintln!("✖ Không xác định được đường dẫn đích cho tla2tools.jar.");
+        return EXIT_FAIL;
+    };
+    if let Some(parent) = dest.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = dest.with_extension(format!("jar.{}.tmp", std::process::id()));
+    let curl_out = Command::new("curl")
+        .args(["-fsSL", "--max-time", "120", "-o"])
+        .arg(&tmp)
+        .arg(&url)
+        .stdin(Stdio::null())
+        .output();
+    match curl_out {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let _ = fs::remove_file(&tmp);
+            eprintln!("✖ Lỗi tải tla2tools.jar: {}", String::from_utf8_lossy(&o.stderr).trim());
+            return EXIT_DEGRADED;
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            eprintln!("✖ Không chạy được curl: {e}");
+            return EXIT_FAIL;
+        }
+    }
+
+    let Ok(bytes) = fs::read(&tmp) else {
+        let _ = fs::remove_file(&tmp);
+        return EXIT_FAIL;
+    };
+    let actual_sha = sha256_hex(&bytes);
+    if actual_sha != want_sha {
+        let _ = fs::remove_file(&tmp);
+        eprintln!("✖ SHA-256 không khớp! Mong đợi {want_sha}, thực tế {actual_sha}");
+        return EXIT_FAIL;
+    }
+
+    let verify = Command::new("java")
+        .arg("-cp")
+        .arg(&tmp)
+        .args(["tlc2.TLC", "-h"])
+        .stdin(Stdio::null())
+        .output();
+    if !verify.map(|o| o.status.success() || !o.stdout.is_empty()).unwrap_or(false) {
+        let _ = fs::remove_file(&tmp);
+        eprintln!("✖ Kiểm thử `java -cp ... tlc2.TLC -h` thất bại.");
+        return EXIT_FAIL;
+    }
+    if let Err(e) = fs::rename(&tmp, &dest) {
+        let _ = fs::remove_file(&tmp);
+        eprintln!("✖ Lỗi lưu tệp đích: {e}");
+        return EXIT_FAIL;
+    }
+
+    let payload = json!({
+        "schema_version": SCHEMA_VERSION,
+        "status": "installed",
+        "version": DEFAULT_TLA2TOOLS_VERSION,
+        "sha256": actual_sha,
+        "jar": dest.display().to_string(),
+    });
+    if want_json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else {
+        println!("✓ Đã cài và xác minh SHA-256 tla2tools.jar tại {}", dest.display());
+    }
+    EXIT_OK
+}
+
+fn run_check(args: &[String]) -> i32 {
+    if args.is_empty() {
+        eprintln!("✖ Thiếu đường dẫn file .tla.");
+        return EXIT_INVALID_ARGS;
+    }
+    let spec_arg = args[0].as_str();
+    let mut cfg_arg: Option<String> = None;
+    let mut jar_arg: Option<String> = None;
+    let mut workers = "auto".to_string();
+    let mut timeout_secs = DEFAULT_TIMEOUT_SECS;
+    let mut root_arg: Option<String> = None;
+    let mut want_json = false;
+
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cfg" if i + 1 < args.len() => {
+                i += 1;
+                cfg_arg = Some(args[i].clone());
+            }
+            "--jar" if i + 1 < args.len() => {
+                i += 1;
+                jar_arg = Some(args[i].clone());
+            }
+            "--workers" if i + 1 < args.len() => {
+                i += 1;
+                workers = args[i].clone();
+            }
+            "--timeout" if i + 1 < args.len() => {
+                i += 1;
+                timeout_secs = args[i].parse().unwrap_or(DEFAULT_TIMEOUT_SECS).max(5);
+            }
+            "--root" if i + 1 < args.len() => {
+                i += 1;
+                root_arg = Some(args[i].clone());
+            }
+            "--json" => want_json = true,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let root = match resolve_target_root(root_arg.as_deref()) {
+        Ok(r) => r,
+        Err((msg, code)) => {
+            eprintln!("✖ {msg}");
+            return code;
+        }
+    };
+
+    if check_java_available().is_none() {
+        let p = json!({ "schema_version": SCHEMA_VERSION, "status": "missing_java", "error": "Chưa có `java` trong PATH." });
+        println!("{}", serde_json::to_string_pretty(&p).unwrap_or_default());
+        return EXIT_DEGRADED;
+    }
+    let Some(jar) = resolve_tlc_jar(jar_arg.as_deref()) else {
+        let p = json!({
+            "schema_version": SCHEMA_VERSION,
+            "status": "missing_tlc",
+            "error": "Chưa tìm thấy tla2tools.jar. Hãy chạy `cogain-fast spec install-tlc` hoặc truyền --jar.",
+        });
+        println!("{}", serde_json::to_string_pretty(&p).unwrap_or_default());
+        return EXIT_DEGRADED;
+    };
+
+    let (spec_abs, cfg_abs) = match resolve_spec_and_cfg(&root, spec_arg, cfg_arg.as_deref()) {
+        Ok(pair) => pair,
+        Err((msg, code)) => {
+            eprintln!("✖ {msg}");
+            return code;
+        }
+    };
+
+    let meta_dir = temp_workdir("cogain-tlc-meta");
+    let mut cmd = Command::new("java");
+    cmd.arg("-XX:+UseParallelGC")
+        .arg("-cp")
+        .arg(&jar)
+        .args(["tlc2.TLC", "-workers", &workers, "-cleanup", "-metadir"])
+        .arg(&meta_dir)
+        .arg("-config")
+        .arg(&cfg_abs)
+        .arg(&spec_abs);
+    if let Some(parent) = spec_abs.parent() {
+        cmd.current_dir(parent);
+    }
+
+    let run_res = run_cmd_with_timeout(cmd, timeout_secs);
+    let _ = fs::remove_dir_all(&meta_dir);
+
+    let (exit_code, stdout, stderr, timed_out, elapsed_ms) = match run_res {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("✖ {e}");
+            return EXIT_FAIL;
+        }
+    };
+    let parsed = parse_tlc_output(&stdout, &stderr, exit_code, timed_out);
+    let ok = parsed.status == "pass";
+    let payload = json!({
+        "schema_version": SCHEMA_VERSION,
+        "status": parsed.status,
+        "spec": to_posix_rel(&root, &spec_abs),
+        "cfg": to_posix_rel(&root, &cfg_abs),
+        "elapsed_ms": elapsed_ms,
+        "states_generated": parsed.states_generated,
+        "distinct_states": parsed.distinct_states,
+        "depth": parsed.depth,
+        "violated_invariant": parsed.violated_invariant,
+        "counterexample": parsed.counterexample,
+    });
+    if want_json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else {
+        println!(
+            "=== cogain-fast spec check: {} -> {} ({elapsed_ms}ms) ===",
+            payload["spec"].as_str().unwrap_or(""),
+            parsed.status
+        );
+        if let Some(inv) = &parsed.violated_invariant {
+            println!("Vi phạm invariant: {inv}");
+        }
+        if !parsed.counterexample.is_empty() {
+            println!("Đường dẫn ngắn nhất ({} bước):", parsed.counterexample.len());
+            for step in &parsed.counterexample {
+                println!("  Step {} ({}): {}", step["step"], step["label"].as_str().unwrap_or(""), step["state"].as_str().unwrap_or(""));
+            }
+        }
+    }
+    if ok { EXIT_OK } else { EXIT_FAIL }
+}
+
+fn run_graph(args: &[String]) -> i32 {
+    if args.is_empty() {
+        eprintln!("✖ Thiếu đường dẫn file .tla.");
+        return EXIT_INVALID_ARGS;
+    }
+    let spec_arg = args[0].as_str();
+    let mut cfg_arg: Option<String> = None;
+    let mut jar_arg: Option<String> = None;
+    let mut max_states = DEFAULT_MAX_STATES;
+    let mut timeout_secs = DEFAULT_TIMEOUT_SECS;
+    let mut out_arg: Option<String> = None;
+    let mut root_arg: Option<String> = None;
+    let mut want_json = false;
+
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cfg" if i + 1 < args.len() => {
+                i += 1;
+                cfg_arg = Some(args[i].clone());
+            }
+            "--jar" if i + 1 < args.len() => {
+                i += 1;
+                jar_arg = Some(args[i].clone());
+            }
+            "--max-states" if i + 1 < args.len() => {
+                i += 1;
+                max_states = args[i].parse().unwrap_or(DEFAULT_MAX_STATES).clamp(1, 1000);
+            }
+            "--timeout" if i + 1 < args.len() => {
+                i += 1;
+                timeout_secs = args[i].parse().unwrap_or(DEFAULT_TIMEOUT_SECS).max(5);
+            }
+            "--out" if i + 1 < args.len() => {
+                i += 1;
+                out_arg = Some(args[i].clone());
+            }
+            "--root" if i + 1 < args.len() => {
+                i += 1;
+                root_arg = Some(args[i].clone());
+            }
+            "--json" => want_json = true,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let root = match resolve_target_root(root_arg.as_deref()) {
+        Ok(r) => r,
+        Err((msg, code)) => {
+            eprintln!("✖ {msg}");
+            return code;
+        }
+    };
+    if check_java_available().is_none() {
+        eprintln!("✖ Chưa có `java` trong PATH.");
+        return EXIT_DEGRADED;
+    }
+    let Some(jar) = resolve_tlc_jar(jar_arg.as_deref()) else {
+        eprintln!("✖ Chưa tìm thấy tla2tools.jar. Chạy `cogain-fast spec install-tlc` hoặc truyền --jar.");
+        return EXIT_DEGRADED;
+    };
+    let (spec_abs, cfg_abs) = match resolve_spec_and_cfg(&root, spec_arg, cfg_arg.as_deref()) {
+        Ok(pair) => pair,
+        Err((msg, code)) => {
+            eprintln!("✖ {msg}");
+            return code;
+        }
+    };
+
+    let tmp_dir = temp_workdir("cogain-tlc-dot");
+    let dot_path = tmp_dir.join("states.dot");
+    let mut cmd = Command::new("java");
+    cmd.arg("-XX:+UseParallelGC")
+        .arg("-cp")
+        .arg(&jar)
+        .args(["tlc2.TLC", "-workers", "1", "-cleanup", "-metadir"])
+        .arg(&tmp_dir)
+        .arg("-dump")
+        .arg("dot")
+        .arg(&dot_path)
+        .arg("-config")
+        .arg(&cfg_abs)
+        .arg(&spec_abs);
+    if let Some(parent) = spec_abs.parent() {
+        cmd.current_dir(parent);
+    }
+
+    let res = run_cmd_with_timeout(cmd, timeout_secs);
+    let dot_str = fs::read_to_string(&dot_path).unwrap_or_default();
+    let _ = fs::remove_dir_all(&tmp_dir);
+
+    let (code, stdout, stderr, timed_out, _) = match res {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("✖ {e}");
+            return EXIT_FAIL;
+        }
+    };
+    if dot_str.trim().is_empty() {
+        eprintln!("✖ TLC không xuất được DOT (timed_out={timed_out}, exit={code}): {} {}", stderr.trim(), stdout.trim());
+        return EXIT_FAIL;
+    }
+
+    let (mermaid, node_count, edge_count, truncated) = dot_to_mermaid_state_diagram(&dot_str, max_states);
+    if let Some(out_p) = &out_arg {
+        let abs_out = if Path::new(out_p).is_absolute() {
+            PathBuf::from(out_p)
+        } else {
+            root.join(out_p)
+        };
+        if let Some(parent) = abs_out.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let md = format!("```mermaid\n{mermaid}\n```\n");
+        if let Err(e) = fs::write(&abs_out, md) {
+            eprintln!("✖ Không ghi được {}: {e}", abs_out.display());
+            return EXIT_FAIL;
+        }
+    }
+
+    let payload = json!({
+        "schema_version": SCHEMA_VERSION,
+        "status": "ok",
+        "nodes": node_count,
+        "edges": edge_count,
+        "truncated": truncated,
+        "mermaid": mermaid,
+        "out": out_arg,
+    });
+    if want_json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else {
+        println!("{mermaid}");
+    }
+    EXIT_OK
+}
+
+fn print_help() {
+    println!(
+        "cogain-fast spec - Kiểm chứng mô hình TLA+ / TLC và xuất biểu đồ trạng thái Mermaid
+
+Cách dùng:
+  cogain-fast spec <status|init|check|graph|install-tlc> [options]
+
+Subcommands:
+  status        Kiểm tra java, tla2tools.jar và danh sách .tla trong .agent/specs/
+  init <Name>   Tạo bộ khung <Name>.tla và <Name>.cfg chuẩn
+  check <tla>   Chạy bộ kiểm TLC tìm vi phạm invariant / deadlock và phản ví dụ ngắn nhất
+  graph <tla>   Xuất biểu đồ Mermaid stateDiagram-v2 từ không gian trạng thái TLC (-dump dot)
+  install-tlc   Tải tla2tools.jar ({DEFAULT_TLA2TOOLS_VERSION}) có xác minh SHA-256 vào thư mục công cụ"
+    );
+}
+
+pub fn run(args: &[String]) -> i32 {
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
+        print_help();
+        return EXIT_OK;
+    }
+    if args.len() > 1 && args[1..].iter().any(|a| a == "-h" || a == "--help") {
+        print_help();
+        return EXIT_OK;
+    }
+    match args[0].as_str() {
+        "status" => run_status(&args[1..]),
+        "init" => run_init(&args[1..]),
+        "check" => run_check(&args[1..]),
+        "graph" => run_graph(&args[1..]),
+        "install-tlc" => run_install_tlc(&args[1..]),
+        other => {
+            eprintln!("✖ Subcommand spec không hợp lệ '{other}'. Dùng: status | init | check | graph | install-tlc");
+            EXIT_INVALID_ARGS
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_spec_name_accepts_valid_identifiers_and_rejects_bad() {
+        assert!(validate_spec_name("ProbationFlow").is_ok());
+        assert!(validate_spec_name("Order_V2").is_ok());
+        assert!(validate_spec_name("1Bad").is_err());
+        assert!(validate_spec_name("../escape").is_err());
+    }
+
+    #[test]
+    fn parse_tlc_output_handles_pass_invariant_and_deadlock() {
+        let pass_out = "Model checking completed. No error has been found.\n12 states generated, 5 distinct states found, 0 states left on queue.\nThe depth of the complete state graph search is 3.\nFinished in 01s";
+        let p = parse_tlc_output(pass_out, "", 0, false);
+        assert_eq!(p.status, "pass");
+        assert_eq!(p.states_generated, Some(12));
+        assert_eq!(p.distinct_states, Some(5));
+        assert_eq!(p.depth, Some(3));
+
+        let viol_out = "Error: Invariant NoDoubleCharge is violated.\nState 1: <Initial predicate>\n/\\ charged = 0\nState 2: <Charge>\n/\\ charged = 2\n20 states generated, 8 distinct states found";
+        let v = parse_tlc_output(viol_out, "", 12, false);
+        assert_eq!(v.status, "invariant_violation");
+        assert_eq!(v.violated_invariant.as_deref(), Some("NoDoubleCharge"));
+        assert_eq!(v.counterexample.len(), 2);
+        assert_eq!(v.counterexample[1]["step"], 2);
+
+        let dl_out = "Error: Deadlock reached.\nState 1: <Initial>\nstatus = \"Held\"\n5 states generated, 3 distinct states found";
+        let d = parse_tlc_output(dl_out, "", 11, false);
+        assert_eq!(d.status, "deadlock");
+        assert_eq!(d.counterexample.len(), 1);
+    }
+
+    #[test]
+    fn dot_to_mermaid_renders_valid_state_diagram() {
+        let dot = r#"digraph DiskGraph {
+"101" [label="status = \"Draft\"", style = filled];
+"202" [label="status = \"Closed\""];
+"101" -> "202" [label="Close"];
+}"#;
+        let (m, nodes, edges, trunc) = dot_to_mermaid_state_diagram(dot, 50);
+        assert_eq!(nodes, 2);
+        assert_eq!(edges, 1);
+        assert!(!trunc);
+        assert!(m.starts_with("stateDiagram-v2"));
+        assert!(m.contains("[*] --> s0"));
+        assert!(m.contains("s0 --> s1 : Close"));
+    }
+}

@@ -537,7 +537,7 @@ function shouldRunToolResultHook(toolName: string, input: unknown): boolean {
 	if (toolName === "bash") {
 		const rec = input && typeof input === "object" ? (input as Record<string, unknown>) : null;
 		const cmd = typeof rec?.command === "string" ? rec.command : "";
-		return /cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|dotnet\s+build|fast-build\.sh|ci-parity\.sh/.test(cmd);
+		return /cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|dotnet\s+build|fast-build\.sh|ci-parity\.sh|check-i18n-gate|cargo\s+(?:test|build)/.test(cmd);
 	}
 	if (toolName === "write") {
 		const rec = input && typeof input === "object" ? (input as Record<string, unknown>) : null;
@@ -555,6 +555,7 @@ function resolveSessionId(ctx: ExtensionContext, fallback?: string): string {
 }
 
 export default function workflowContext(pi: WorkflowHookAPI): void {
+	if (process.env.COGAIN_PANEL_MODE === "1") return;
 	let askWarnedInCurrentTurn = false;
 
 	pi.on("before_agent_start", (event, ctx) => {
@@ -674,7 +675,8 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 	});
 
 	pi.on("tool_result", (event, ctx) => {
-		if (event.isError === true) return;
+		const isCheckBash = event.toolName === "bash" && shouldRunToolResultHook(event.toolName, event.input);
+		if (event.isError === true && !isCheckBash) return;
 		if (ctx.agent.id === "advisor" || ctx.agent.name === "advisor") return;
 		try {
 			if (!shouldRunToolResultHook(event.toolName, event.input)) return;
@@ -692,7 +694,10 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 				? res.notices.filter((n): n is string => typeof n === "string" && n.trim().length > 0)
 				: [];
 			if (notices.length > 0) {
-				return { additionalContext: `[ui-ux static audit]\n${notices.join("\n")}` };
+				const formatted = notices
+					.map(n => (n.startsWith("[PREMISE-CHECK]") ? n : `[ui-ux static audit]\n${n}`))
+					.join("\n\n");
+				return { additionalContext: formatted };
 			}
 		} catch {
 			/* fail-open */

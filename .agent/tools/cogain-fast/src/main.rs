@@ -8,6 +8,7 @@ mod contracts;
 mod csharp_docs;
 mod dispatch_check;
 mod error_log;
+mod formal_specs;
 mod freshness;
 mod gitlab;
 mod guard;
@@ -18,6 +19,7 @@ mod lifecycle;
 mod lsp_daemon;
 mod ops;
 mod ocelot_keys;
+mod panel;
 mod parity;
 mod pg_readonly;
 mod prune_state;
@@ -52,6 +54,8 @@ Subcommands:
   inspect-hooks       Quét hook virtual của BaseService và nơi đang override
   inventory           Quét codebase (8 mode: hotspots | mechanisms | git-author | callers | agent-system | frontend-ux-drift | candidates | health)
   why                 Truy xuất lịch sử \"vì sao\" của đoạn mã (git log, ERRORS.md, ADR, exemplar, tùy chọn --remote MR)
+  spec                Kiểm chứng mô hình TLA+ / TLC và xuất biểu đồ trạng thái Mermaid (status | init | check | graph | install-tlc)
+  panel               Phản biện đa mô hình sạch qua omp -p (cách ly state, tắt fallback)
   detect-servers      Dò song song các dev server frontend (3001..3007)
   scan-linq           Quét tối ưu LINQ/Collection C# trong backend/src
   audit-archetype     Kiểm tra archetype & 5 bất biến Cogain trên .ts/.tsx/.cs
@@ -147,6 +151,8 @@ fn main() {
         "inspect-hooks" => hooks::run(&args[1..]),
         "inventory" => inventory::run(&args[1..]),
         "why" => why::run(&args[1..]),
+        "spec" => formal_specs::run(&args[1..]),
+        "panel" => panel::run(&args[1..]),
         "detect-servers" => servers::run(&args[1..]),
         "scan-linq" => scan_linq::run(&args[1..]),
         "audit-archetype" => archetype::run(&args[1..]),

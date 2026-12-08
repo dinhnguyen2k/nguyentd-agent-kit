@@ -1,4 +1,4 @@
-use crate::common::{resolve_target_root, EXIT_FAIL, EXIT_OK};
+use crate::common::{redact_secrets, resolve_target_root, EXIT_FAIL, EXIT_OK};
 use crate::guard::{evaluate_boundary_checks_detailed, evaluate_boundary_payload, GuardOptions};
 use crate::hook_runner::evaluate_agy_pre;
 use crate::ops;
@@ -7,7 +7,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -641,6 +641,7 @@ struct ParsedSessionMetrics {
     discovery_turns: u64,
     first_edit_ms: Option<u64>,
     validation_status: String,
+    friction_samples: Vec<String>,
 }
 
 fn extract_user_request_text(raw: &str) -> String {
@@ -808,6 +809,12 @@ fn parse_agy_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
                 let (is_fric, is_prod) = classify_user_followup(&req);
                 if is_fric {
                     m.harness_agent_friction_turns += 1;
+                    if m.friction_samples.len() < 8 {
+                        let snip: String = redact_secrets(&req).chars().take(180).collect();
+                        if !snip.is_empty() {
+                            m.friction_samples.push(snip);
+                        }
+                    }
                 } else if is_prod {
                     m.product_iteration_turns += 1;
                 }
@@ -1019,6 +1026,12 @@ fn parse_omp_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
                 let (is_fric, is_prod) = classify_user_followup(text);
                 if is_fric {
                     m.harness_agent_friction_turns += 1;
+                    if m.friction_samples.len() < 8 {
+                        let snip: String = redact_secrets(text).chars().take(180).collect();
+                        if !snip.is_empty() {
+                            m.friction_samples.push(snip);
+                        }
+                    }
                 } else if is_prod {
                     m.product_iteration_turns += 1;
                 }
@@ -1053,22 +1066,296 @@ fn parse_omp_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
     Some(m)
 }
 
+pub(crate) fn encode_claude_workspace_slug(path: &Path) -> String {
+    path.to_string_lossy().replace(['/', '\\'], "-")
+}
+
+pub(crate) fn encode_omp_workspace_slug(path: &Path, home: &str) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let stripped = if !home.is_empty() {
+        raw.strip_prefix(home.trim_end_matches('/'))
+            .unwrap_or(&raw)
+    } else {
+        raw.as_str()
+    };
+    stripped.replace('/', "-")
+}
+
+fn collect_worktree_roots(root: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![root.to_path_buf()];
+    if let Ok(out) = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["worktree", "list", "--porcelain"])
+        .stdin(Stdio::null())
+        .output()
+    {
+        if out.status.success() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            for line in txt.lines() {
+                if let Some(wt) = line.strip_prefix("worktree ") {
+                    let p = PathBuf::from(wt.trim());
+                    if !roots.contains(&p) {
+                        roots.push(p);
+                    }
+                }
+            }
+        }
+    }
+    roots
+}
+
+fn agy_transcript_matches_workspace(path: &Path, wt_strings: &[String], repo_name: &str) -> bool {
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    let mut buf = vec![0u8; 256 * 1024];
+    let n = f.read(&mut buf).unwrap_or(0);
+    if n == 0 {
+        return false;
+    }
+    let head = String::from_utf8_lossy(&buf[..n]);
+    if wt_strings.iter().any(|w| head.contains(w.as_str())) {
+        return true;
+    }
+    !repo_name.is_empty() && head.contains(&format!("/{repo_name}"))
+}
+
+fn extract_claude_user_text(msg: &serde_json::Map<String, Value>) -> String {
+    if let Some(s) = msg.get("content").and_then(|v| v.as_str()) {
+        return s.trim().to_string();
+    }
+    let Some(arr) = msg.get("content").and_then(|v| v.as_array()) else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for item in arr {
+        if item.get("type").and_then(|v| v.as_str()) == Some("text") {
+            if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                let tr = t.trim();
+                if !tr.is_empty() && !tr.starts_with("<ide_opened_file>") && !tr.starts_with("<system-reminder>") {
+                    parts.push(tr.to_string());
+                }
+            }
+        }
+    }
+    parts.join(" ")
+}
+
+fn parse_claude_transcript(
+    path: &Path,
+    tz_offset_secs: i64,
+    date_filter: Option<&str>,
+    since_secs: Option<i64>,
+) -> Option<ParsedSessionMetrics> {
+    let session_id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("claude-session")
+        .to_string();
+    let f = File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(64 * 1024, f);
+    let mut buf = Vec::with_capacity(8192);
+    let mut m = ParsedSessionMetrics {
+        session_id,
+        harness: "claude".to_string(),
+        is_top_level: true,
+        validation_status: "not-run".to_string(),
+        ..Default::default()
+    };
+    let mut date_matched = date_filter.is_none() && since_secs.is_none();
+    let mut prev_ts: Option<i64> = None;
+
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+        let trimmed_cow = String::from_utf8_lossy(&buf);
+        let line = trimmed_cow.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if v.get("isSidechain").and_then(|x| x.as_bool()) == Some(true) {
+            m.is_top_level = false;
+        }
+        if let Some(ts) = v.get("timestamp").and_then(|x| x.as_str()).and_then(parse_iso_epoch_secs) {
+            if m.first_ts == 0 {
+                m.first_ts = ts;
+            }
+            m.last_ts = ts;
+            if let Some(df) = date_filter {
+                if epoch_secs_to_ymd_offset(ts, tz_offset_secs) == df {
+                    date_matched = true;
+                }
+            } else if let Some(sc) = since_secs {
+                if ts >= sc {
+                    date_matched = true;
+                }
+            }
+            if let Some(p) = prev_ts {
+                let d = ts - p;
+                if d > 0 && d <= 300 {
+                    m.active_wall_clock_sec += d as u64;
+                }
+            }
+            prev_ts = Some(ts);
+        }
+
+        let etype = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        if etype == "user" {
+            if let Some(msg) = v.get("message").and_then(|x| x.as_object()) {
+                let txt = extract_claude_user_text(msg);
+                if !txt.is_empty() {
+                    m.user_inputs += 1;
+                    if m.user_inputs > 1 {
+                        let (is_fric, is_prod) = classify_user_followup(&txt);
+                        if is_fric {
+                            m.harness_agent_friction_turns += 1;
+                            if m.friction_samples.len() < 8 {
+                                m.friction_samples.push(redact_secrets(&txt).chars().take(180).collect());
+                            }
+                        } else if is_prod {
+                            m.product_iteration_turns += 1;
+                        }
+                    }
+                }
+                if let Some(arr) = msg.get("content").and_then(|x| x.as_array()) {
+                    for item in arr {
+                        if item.get("type").and_then(|x| x.as_str()) == Some("tool_result")
+                            && item.get("is_error").and_then(|x| x.as_bool()) == Some(true)
+                        {
+                            let raw_err = serde_json::to_string(item).unwrap_or_default();
+                            if raw_err.contains("boundary-guard") || raw_err.contains("Permission Denied") {
+                                m.hook_denies += 1;
+                                *m.hook_deny_by_kind.entry("claude_hook_deny".to_string()).or_insert(0) += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if etype == "assistant" {
+            if let Some(msg) = v.get("message").and_then(|x| x.as_object()) {
+                if let Some(usage) = msg.get("usage").and_then(|x| x.as_object()) {
+                    m.uncached_input_tokens += usage.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                    m.cache_read_tokens += usage.get("cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                    m.output_tokens += usage.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                }
+                if let Some(arr) = msg.get("content").and_then(|x| x.as_array()) {
+                    for item in arr {
+                        if item.get("type").and_then(|x| x.as_str()) == Some("tool_use") {
+                            m.tool_calls += 1;
+                            let tname = item.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                            if tname == "Read" {
+                                m.files_read += 1;
+                            } else if tname == "Agent" || tname == "Task" {
+                                m.subagent_dispatches += 1;
+                            } else if tname == "AskUserQuestion" {
+                                m.ask_tool_calls += 1;
+                            } else if tname == "ExitPlanMode" {
+                                m.exit_plan_mode_count += 1;
+                            } else if tname == "EnterPlanMode" {
+                                m.enter_plan_mode_count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !date_matched || m.first_ts == 0 || m.user_inputs == 0 {
+        return None;
+    }
+    Some(m)
+}
+
+fn classify_friction_motif(sample: &str) -> (&'static str, &'static str) {
+    let low = sample.to_lowercase();
+    if low.contains("lsp") {
+        ("lsp-diagnostics-drift", "L2")
+    } else if low.contains("quyền") || low.contains("r1") || low.contains("r4") {
+        ("role-boundary-friction", "L2")
+    } else if low.contains("over-engineer") || low.contains("over-egineer") {
+        ("over-engineering-pushback", "L4")
+    } else if low.contains("sao không") || low.contains("chưa thấy") || low.contains("chưa tạo") || low.contains("sao dừng") {
+        ("incomplete-handoff-or-stop", "L2")
+    } else if low.contains("nghiên cứu") || low.contains("hiểu không") {
+        ("shallow-research-retry", "L4")
+    } else {
+        ("user-correction-turn", "L4")
+    }
+}
+
+fn mine_friction_patterns(sessions: &[ParsedSessionMetrics]) -> Vec<Value> {
+    let mut clusters: BTreeMap<String, (HashSet<String>, u64, String, Vec<String>)> = BTreeMap::new();
+    for s in sessions {
+        for (kind, cnt) in &s.hook_deny_by_kind {
+            let key = format!("hook:{kind}");
+            let entry = clusters
+                .entry(key)
+                .or_insert_with(|| (HashSet::new(), 0, "L2".to_string(), Vec::new()));
+            entry.0.insert(s.session_id.clone());
+            entry.1 += *cnt;
+        }
+        for smp in &s.friction_samples {
+            let (motif, layer) = classify_friction_motif(smp);
+            let key = format!("friction:{motif}");
+            let entry = clusters
+                .entry(key)
+                .or_insert_with(|| (HashSet::new(), 0, layer.to_string(), Vec::new()));
+            entry.0.insert(s.session_id.clone());
+            entry.1 += 1;
+            if entry.3.len() < 2 && !entry.3.contains(smp) {
+                entry.3.push(smp.clone());
+            }
+        }
+    }
+    let mut rows: Vec<(usize, u64, String, String, Vec<String>)> = clusters
+        .into_iter()
+        .filter(|(_, (sids, _, _, _))| sids.len() >= 2)
+        .map(|(k, (sids, occ, layer, samples))| (sids.len(), occ, k, layer, samples))
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    rows.into_iter()
+        .map(|(sc, occ, k, layer, samples)| {
+            json!({
+                "pattern": k,
+                "session_count": sc,
+                "total_occurrences": occ,
+                "suggested_layer": layer,
+                "samples": samples,
+            })
+        })
+        .collect()
+}
+
 pub fn run_session_bench(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast session-bench - Benchmark Tầng 2 hồi cứu tự động từ transcript AGY + OMP và log guard
+            "cogain-fast session-bench - Benchmark Tầng 2 hồi cứu tự động từ transcript AGY + OMP + Claude và log guard
 
 Cách dùng:
-  cogain-fast session-bench [--date YYYY-MM-DD | --since YYYY-MM-DD | --days N] [--harness all|agy|omp] [--tz-offset-hours 7] [--emit-metrics] [--out <path>] [--compare <baseline.json>] [--json]"
+  cogain-fast session-bench [--date YYYY-MM-DD | --since YYYY-MM-DD | --days N] [--harness all|agy|omp|claude] [--workspace] [--mine] [--tz-offset-hours 7] [--emit-metrics] [--out <path>] [--compare <baseline.json>] [--json]"
         );
         return EXIT_OK;
     }
     let as_json = args.iter().any(|a| a == "--json");
     let emit_metrics = args.iter().any(|a| a == "--emit-metrics");
+    let workspace_only = args.iter().any(|a| a == "--workspace");
+    let mine_mode = args.iter().any(|a| a == "--mine");
     let root_arg = flag_val(args, "--root");
     let date_filter = flag_val(args, "--date").map(String::from);
     let since_arg = flag_val(args, "--since");
-    let days = flag_val(args, "--days").and_then(|s| s.parse::<i64>().ok()).unwrap_or(7);
+    let default_days = if mine_mode { 180 } else { 7 };
+    let days = flag_val(args, "--days")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(default_days);
     let harness_filter = flag_val(args, "--harness").unwrap_or("all");
     let tz_hours = flag_val(args, "--tz-offset-hours")
         .and_then(|s| s.parse::<i64>().ok())
@@ -1085,6 +1372,21 @@ Cách dùng:
         }
     };
 
+    let worktree_roots = if workspace_only {
+        collect_worktree_roots(&root)
+    } else {
+        vec![root.clone()]
+    };
+    let wt_strings: Vec<String> = worktree_roots
+        .iter()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect();
+    let repo_name = root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -1098,8 +1400,18 @@ Cách dùng:
     };
 
     let home = std::env::var("HOME").unwrap_or_default();
+    let omp_allowed_slugs: HashSet<String> = worktree_roots
+        .iter()
+        .map(|p| encode_omp_workspace_slug(p, &home))
+        .collect();
+    let claude_allowed_slugs: HashSet<String> = worktree_roots
+        .iter()
+        .map(|p| encode_claude_workspace_slug(p))
+        .collect();
+
     let mut agy_files = Vec::new();
     let mut omp_files = Vec::new();
+    let mut claude_files = Vec::new();
 
     if !home.is_empty() && (harness_filter == "all" || harness_filter == "agy") {
         let brain_dir = PathBuf::from(&home).join(".gemini/antigravity-cli/brain");
@@ -1107,7 +1419,9 @@ Cách dùng:
             for ent in rd.flatten() {
                 let p = ent.path().join(".system_generated/logs/transcript.jsonl");
                 if p.is_file() {
-                    agy_files.push(p);
+                    if !workspace_only || agy_transcript_matches_workspace(&p, &wt_strings, &repo_name) {
+                        agy_files.push(p);
+                    }
                 }
             }
         }
@@ -1117,11 +1431,36 @@ Cách dùng:
         if let Ok(rd) = fs::read_dir(&omp_dir) {
             for proj in rd.flatten() {
                 if proj.path().is_dir() {
+                    let dname = proj.file_name().to_string_lossy().into_owned();
+                    if workspace_only && !omp_allowed_slugs.contains(&dname) {
+                        continue;
+                    }
                     if let Ok(prd) = fs::read_dir(proj.path()) {
                         for f in prd.flatten() {
                             let p = f.path();
                             if p.extension().and_then(|s| s.to_str()) == Some("jsonl") {
                                 omp_files.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !home.is_empty() && (harness_filter == "all" || harness_filter == "claude") {
+        let claude_dir = PathBuf::from(&home).join(".claude/projects");
+        if let Ok(rd) = fs::read_dir(&claude_dir) {
+            for proj in rd.flatten() {
+                if proj.path().is_dir() {
+                    let dname = proj.file_name().to_string_lossy().into_owned();
+                    if workspace_only && !claude_allowed_slugs.contains(&dname) {
+                        continue;
+                    }
+                    if let Ok(prd) = fs::read_dir(proj.path()) {
+                        for f in prd.flatten() {
+                            let p = f.path();
+                            if p.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+                                claude_files.push(p);
                             }
                         }
                     }
@@ -1138,7 +1477,18 @@ Cách dùng:
         .par_iter()
         .filter_map(|p| parse_omp_transcript(p, tz_offset_secs, date_filter.as_deref(), since_secs))
         .collect();
+    let claude_sessions: Vec<ParsedSessionMetrics> = claude_files
+        .par_iter()
+        .filter_map(|p| parse_claude_transcript(p, tz_offset_secs, date_filter.as_deref(), since_secs))
+        .collect();
     sessions.extend(omp_sessions);
+    sessions.extend(claude_sessions);
+
+    let mined_patterns = if mine_mode {
+        mine_friction_patterns(&sessions)
+    } else {
+        Vec::new()
+    };
 
     let top_sessions: Vec<&ParsedSessionMetrics> = sessions.iter().filter(|s| s.is_top_level).collect();
     let child_sessions_count = sessions.iter().filter(|s| !s.is_top_level).count();
@@ -1292,6 +1642,8 @@ Cách dùng:
             "date": date_filter,
             "days": days,
             "harness": harness_filter,
+            "workspace": workspace_only,
+            "mine": mine_mode,
             "tzOffsetHours": tz_hours,
         },
         "counts": {
@@ -1328,6 +1680,7 @@ Cách dùng:
             "avg_ask_tool_calls_per_session": if top_sessions.is_empty() { 0.0 } else { total_ask_calls as f64 / top_sessions.len() as f64 },
         },
         "sessions": session_details,
+        "mined_patterns": mined_patterns,
     });
 
     if let Some(out_p) = out_arg {
@@ -1369,6 +1722,22 @@ Cách dùng:
             cache_hit_pct,
             total_active_wall_sec
         );
+        if mine_mode {
+            println!("--- Mẫu ma sát lặp >= 2 phiên (`--mine`) ---");
+            if mined_patterns.is_empty() {
+                println!("  (Chưa có mẫu lặp ở >= 2 phiên trong cửa sổ {days} ngày)");
+            } else {
+                for item in &mined_patterns {
+                    println!(
+                        "  - {} | sessions={} | hits={} | gợi ý={}",
+                        item["pattern"].as_str().unwrap_or(""),
+                        item["session_count"].as_u64().unwrap_or(0),
+                        item["total_occurrences"].as_u64().unwrap_or(0),
+                        item["suggested_layer"].as_str().unwrap_or("L4")
+                    );
+                }
+            }
+        }
         if let Some(cmp_p) = compare_arg {
             let cmp_path = if Path::new(cmp_p).is_absolute() {
                 PathBuf::from(cmp_p)
@@ -1406,4 +1775,45 @@ Cách dùng:
 
     let _ = ops::run_summarize_friction as fn(&[String]) -> i32;
     EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_workspace_slugs_matches_claude_and_omp_conventions() {
+        let fake_home = concat!("/", "tmp/", "tester");
+        let repo = PathBuf::from(fake_home).join("proj/cogain-core");
+        assert_eq!(encode_omp_workspace_slug(&repo, fake_home), "-proj-cogain-core");
+        assert_eq!(
+            encode_claude_workspace_slug(&repo),
+            format!("{}-proj-cogain-core", fake_home.replace('/', "-"))
+        );
+    }
+
+    #[test]
+    fn parse_claude_transcript_and_mine_patterns_require_multi_session() {
+        let dir = TempBenchDir::new("claude-mine").unwrap();
+        let f1 = dir.path().join("s1.jsonl");
+        let f2 = dir.path().join("s2.jsonl");
+        let l_u1 = r#"{"type":"user","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Implement feature A"}]}}"#;
+        let l_a1 = r#"{"type":"assistant","timestamp":"2026-12-01T10:01:00Z","message":{"role":"assistant","usage":{"input_tokens":10,"cache_read_input_tokens":20,"output_tokens":5},"content":[{"type":"tool_use","name":"Read","input":{}}]}}"#;
+        let l_u2 = r#"{"type":"user","timestamp":"2026-12-01T10:02:00Z","message":{"role":"user","content":[{"type":"text","text":"sao không chạy cogain-lsp kiểm tra?"}]}}"#;
+        fs::write(&f1, format!("{l_u1}\n{l_a1}\n{l_u2}\n")).unwrap();
+        fs::write(&f2, format!("{l_u1}\n{l_a1}\n{l_u2}\n")).unwrap();
+
+        let s1 = parse_claude_transcript(&f1, 0, None, None).unwrap();
+        let s2 = parse_claude_transcript(&f2, 0, None, None).unwrap();
+        assert_eq!(s1.harness, "claude");
+        assert_eq!(s1.harness_agent_friction_turns, 1);
+
+        let mined = mine_friction_patterns(&[s1.clone()]);
+        assert!(mined.is_empty(), "single session occurrence must be filtered out");
+
+        let mined_two = mine_friction_patterns(&[s1, s2]);
+        assert_eq!(mined_two.len(), 1);
+        assert_eq!(mined_two[0]["session_count"], 2);
+        assert_eq!(mined_two[0]["suggested_layer"], "L2");
+    }
 }

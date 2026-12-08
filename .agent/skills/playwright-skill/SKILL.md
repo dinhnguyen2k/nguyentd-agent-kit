@@ -50,6 +50,7 @@ Only when `cogain-browser.cjs` and `run-ui-gate.cjs` cannot express a custom mul
 
 ## 3. References & Modules
 - Cogain login & monitor details: tệp nội bộ cogain-authenticated-e2e.md (nằm trong thư mục con của kỹ năng này tại repo dự án, không đồng bộ ra kit chung).
+- User-POV Feature Maps (mẫu hành trình kiểm thử theo góc nhìn người dùng): xem thư mục nội bộ `.agent/skills/playwright-skill/features/` tại repo dự án (không đồng bộ ra kit chung).
 - E2E coverage strategy & anti-patterns: [E2E Strategy](./references/e2e-strategy.md)
 - Visual gate contract: [UI Visual Gate](./sub-skills/ui-visual-gate.md)
 - Helper modules: [How It Works](./sub-skills/how-it-works.md), [Configuration](./sub-skills/configuration.md), [Responsive](./sub-skills/test-responsive-design.md), [Forms](./sub-skills/fill-and-submit-form.md), [Screenshots](./sub-skills/take-screenshot-with-error-handling.md)

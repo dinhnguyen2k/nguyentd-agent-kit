@@ -49,6 +49,7 @@ const EXCLUDED_EXACT_OR_PREFIX: &[&str] = &[
     ".agent/workflows/create-tag.md",
     ".agent/skills/playwright-skill/drivers/cogain-auth-driver.cjs",
     ".agent/skills/playwright-skill/sub-skills/cogain-authenticated-e2e.md",
+    ".agent/skills/playwright-skill/features",
     ".agent/skills/playwright-skill/package-lock.json",
 ];
 

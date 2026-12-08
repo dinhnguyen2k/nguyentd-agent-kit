@@ -284,6 +284,41 @@ fn search_markdown_terms(
     hits
 }
 
+fn match_exemplar_entries(val: &Value, terms: &[String]) -> Vec<Value> {
+    let mut hits = Vec::new();
+    let lower_terms: Vec<String> = terms
+        .iter()
+        .filter(|t| t.len() >= 3)
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    if lower_terms.is_empty() {
+        return hits;
+    }
+    let arch_map = val
+        .get("archetypes")
+        .and_then(|v| v.as_object())
+        .or_else(|| val.as_object());
+    if let Some(obj) = arch_map {
+        for (key, item) in obj {
+            if !item.is_object() {
+                continue;
+            }
+            let serialized = serde_json::to_string(item)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if lower_terms.iter().any(|t| serialized.contains(t.as_str())) {
+                hits.push(json!({
+                    "archetype": key,
+                    "title": item.get("title").cloned().unwrap_or(Value::Null),
+                    "caution": item.get("caution").cloned().unwrap_or(Value::Null),
+                    "anti_exemplars_notes": item.get("anti_exemplars_notes").cloned().unwrap_or(Value::Null),
+                }));
+            }
+        }
+    }
+    hits
+}
+
 fn collect_local_records(root: &Path, spec: &TargetSpec, symbol: Option<&str>) -> Value {
     let path_obj = Path::new(&spec.path);
     let stem = path_obj
@@ -333,37 +368,7 @@ fn collect_local_records(root: &Path, spec: &TargetSpec, symbol: Option<&str>) -
     let ex_path = root.join(".agent/contracts/archetype-exemplars.json");
     if let Ok(raw) = fs::read_to_string(&ex_path) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            if let Some(obj) = val.as_object() {
-                for (key, item) in obj {
-                    let serialized = serde_json::to_string(item).unwrap_or_default().to_ascii_lowercase();
-                    if terms
-                        .iter()
-                        .filter(|t| t.len() >= 3)
-                        .any(|t| serialized.contains(&t.to_ascii_lowercase()))
-                    {
-                        exemplar_hits.push(json!({
-                            "archetype": key,
-                            "caution": item.get("caution").cloned().unwrap_or(Value::Null),
-                            "notes": item.get("notes").or_else(|| item.get("note")).cloned().unwrap_or(Value::Null),
-                        }));
-                    }
-                }
-            } else if let Some(arr) = val.get("exemplars").and_then(|v| v.as_array()) {
-                for item in arr {
-                    let serialized = serde_json::to_string(item).unwrap_or_default().to_ascii_lowercase();
-                    if terms
-                        .iter()
-                        .filter(|t| t.len() >= 3)
-                        .any(|t| serialized.contains(&t.to_ascii_lowercase()))
-                    {
-                        exemplar_hits.push(json!({
-                            "id": item.get("id").or_else(|| item.get("name")).cloned().unwrap_or(Value::Null),
-                            "caution": item.get("caution").cloned().unwrap_or(Value::Null),
-                            "notes": item.get("notes").or_else(|| item.get("note")).cloned().unwrap_or(Value::Null),
-                        }));
-                    }
-                }
-            }
+            exemplar_hits = match_exemplar_entries(&val, &terms);
         }
     }
 
@@ -770,5 +775,23 @@ mod tests {
         let hits = extract_warning_comments(src, Some(1), Some(3));
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0]["line"], 2);
+    }
+
+    #[test]
+    fn match_exemplar_entries_unwraps_top_level_archetypes_map() {
+        let val = json!({
+            "version": 1,
+            "archetypes": {
+                "payroll-report": {
+                    "title": "Payroll Report",
+                    "backend_exemplars": ["backend/src/Services/ServiceDesk/PayrollReportQueryHelper.cs"],
+                    "caution": ["Keep closed work item query helper"]
+                }
+            }
+        });
+        let hits = match_exemplar_entries(&val, &["PayrollReportQueryHelper".to_string()]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["archetype"], "payroll-report");
+        assert_eq!(hits[0]["caution"][0], "Keep closed work item query helper");
     }
 }
