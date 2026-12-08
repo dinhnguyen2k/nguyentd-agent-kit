@@ -11,12 +11,12 @@ File này quy định 6 cơ chế điều phối đặc thù của runtime Oh-My
 
 1. **Chẩn đoán Warm LSP & Build/Typecheck hẹp trước bàn giao**:
    - Agent sửa code kiểm tra qua `cogain-lsp check <files>` (Warm Daemon dùng `tsgo` + `csharp-ls`, đồng bộ theo SHA256). Nếu LSP lỗi hoặc timeout thì dừng ngay không lặp lại, chạy build/typecheck hẹp app đã sửa để chặn lọt lỗi.
-   - Trước khi báo hoàn thành slice code: **FE** chạy `bash frontend/fast-check.sh <app> --quick` (+ `node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file <files>` nếu sửa text/UI); **BE** chạy `dotnet build <csproj> --no-restore` (giữ nguyên cấm test suite khi chưa được giao).
+   - Trước khi báo hoàn thành slice code: **FE** chạy `bash frontend/fast-check.sh <app> --quick` (+ `node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file <files>` nếu sửa text/UI); **BE** chạy `bash backend/fast-build.sh <Svc>.API.csproj` (giữ nguyên cấm test suite khi chưa được giao).
 2. **Giao persisted TASK & Sửa lỗi nhẹ không làm phình kế hoạch**:
    - Với task nhiều slice dùng `.agent/planning/<slug>/`, Main truyền đúng 2 dòng `contract_ref` và `contract_version` để hook `dispatch-contract.ts` tự chèn brief đầy đủ từ canonical TASK.
    - Các lượt vá lỗi biên dịch nội bộ (`BuildFix`) giữ nguyên phạm vi và tiêu chí nghiệm thu gốc được phép giao bằng block `json dispatch-contract` inline gọn, không cần tăng `contract_version` hay chạy supersession lặp lại.
 3. **Nghỉ hưu tác vụ dài (`Handle Retirement Cap`) & Chống đánh thức kép**:
-   - Tối đa **3 vòng gửi sửa tiếp** qua `write agent://<id>` trên cùng một handle (hook `workflow-context.ts` chặn từ vòng thứ 4). Quá 3 vòng chưa xong bắt buộc tóm tắt gọn tệp đã đổi + lỗi còn lại và gọi `task` tạo specialist mới có ngữ cảnh sạch.
+   - Tối đa **2 vòng gửi sửa tiếp** qua `write agent://<id>` trên cùng một handle (hook `workflow-context.ts` chặn từ vòng thứ 3). Quá 2 vòng chưa xong bắt buộc tóm tắt gọn tệp đã đổi + lỗi còn lại và gọi `task` tạo specialist mới có ngữ cảnh sạch.
    - Cấm gửi tin cảm ơn, ACK rỗng hoặc đánh thức agent idle; worker bàn giao qua kết quả thoát lượt (`async-result`), không gửi kèm `<irc>` trùng lặp.
 4. **Điều phối Teamwork 3 chặng, Chia nhỏ Slice & Nhân bản Verifier an toàn**:
    - *Chặng 1 (Chia Shard vừa cỡ + Hoàn tất mã & dọn API cũ trước)*: Mỗi specialist shard tối đa **2-3 aggregate đơn giản (hoặc 1 aggregate lớn) / ~8-12 tệp ghi** trên `allowed_paths` rời nhau (tách riêng `*DbContext.cs`/`Program.cs`/DI dùng chung sang 1 slice wiring nối tiếp). Hoàn tất toàn bộ TASK sửa mã lẫn TASK dọn API cũ **trước** khi mở chặng test tổng.

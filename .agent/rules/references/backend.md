@@ -10,6 +10,7 @@ Chi tiết đầy đủ cho router [.agent/rules/backend.md](../backend.md). `AI
 4. **Snapshot liên service (§1.6)**: Chức năng mới tham chiếu dữ liệu liên service bắt buộc dùng `[SnapshotReference]` + `AggregateShape` + `AggregateSnapshotService` (`docs/adr/0003-aggregate-write-pipeline.md`). Cấm fetch hoặc gán code/name thủ công trong luồng ghi.
 5. **AutoMapper Expression**: Trong `*MappingProfile*.cs`, `opt.MapFrom(...)` nhận `Expression<Func<...>>` - cấm dùng `is ... or/and` (`CS8122`, bị chặn bởi `R10`).
 6. **Đồng bộ bảng con (`AggregateShape`)**: Cấm dùng `ReconcileCollections`/`ReconcileCollectionsAsync` (`[Obsolete]`, `R10`); aggregate root phải implement `IAggregateRoot<TEntity>`, khai báo `AggregateShape<TEntity> Shape` và override `BuildIncomingGraph` trong Service.
+7. **Route Ocelot**: `backend/src/ApiGateways/OcelotApiGw/ocelot.json` là file sinh ra, cấm sửa tay. Controller mới khai báo khóa entity số ít (vd `DeliveryAcceptanceReport`) vào mục `CacheKeys` của `<Svc>.API/appsettings.json` bằng `cogain-fast ocelot-keys add --service <Svc> --key <Key> [--value <Prefix>] --merge` (report/controller không sinh mã để `--value` trống; lệnh chạy `node backend/merge-ocelot.js` + prettier); xem khóa hiện có bằng `cogain-fast ocelot-keys list --service <Svc>`. Chỉ commit diff `ocelot.json` khi chỉ có route mới, không mất route cũ.
 
 ## §2. API Contract & gRPC
 

@@ -189,7 +189,7 @@
       "secret_source": {
         "id": "R5",
         "echo_command": false,
-        "deny_message": "Permission Denied (R5): cấm đọc trực tiếp nguồn credential bằng tool, shell hoặc eval. Dùng `cogain-fast pg-readonly` cho PostgreSQL; thiếu cấu hình thì dừng, không đọc appsettings hoặc tệp bí mật để vòng qua.",
+        "deny_message": "Permission Denied (R5): cấm đọc trực tiếp nguồn credential bằng tool, shell hoặc eval. Dùng `cogain-fast pg-readonly` cho PostgreSQL; khai báo route Ocelot (mục CacheKeys) dùng `cogain-fast ocelot-keys list|add --service <Svc> [--key <Key> --value <Value> --merge]` (report không sinh mã để --value trống); nhu cầu khác thì dừng, không đọc appsettings hoặc tệp bí mật để vòng qua.",
         "patterns": [
           "(?:^|[/\\\\\\s\"'`=:(])(?:appsettings[^/\\\\\\r\\n\"'`]*\\.json(?:[^\\w.]|$)|\\.env[.\\w*-]*(?:[^\\w.-]|$)|\\.pgpass(?:[^\\w.]|$)|\\.cogain-e2e\\.env(?:[^\\w.]|$))"
         ]
@@ -538,7 +538,7 @@
     }
   },
   "command_policy": {
-    "note": "Cưỡng chế thật nằm ở enforcement.rules (R1-R7, R9, R10) và permissions trong .claude/settings.json.",
+    "note": "Cưỡng chế thật nằm ở enforcement.rules (R1-R7, R9-R11) và permissions trong .claude/settings.json.",
     "build_only": [
       ".agent/scripts/ci-parity.sh",
       "frontend/fast-check.sh <app> --quick",

@@ -90,7 +90,7 @@ type WorkflowHookAPI = {
 };
 
 const CUSTOM_TYPE = "cogain.workflow";
-const MAX_REWORK_CONTINUATIONS_PER_HANDLE = 3;
+const MAX_REWORK_CONTINUATIONS_PER_HANDLE = 2;
 const MAX_AUDIT_WAVES_PER_USER_TURN = 2;
 const AUDIT_AGENT_NAMES = new Set(["reviewer", "security-reviewer"]);
 const SHORT_STOP_CONTROL_RE = /^\s*(?:dừng|stop|cancel|abort|hủy|thôi)\b/i;
@@ -100,7 +100,7 @@ const LIFECYCLE_POLICY_BLOCK = `${LIFECYCLE_POLICY_MARKER}
 - NGÔN NGỮ BẮT BUỘC (AI_RULES.md §8): Mọi câu trả lời, thông báo tiến độ và báo cáo gửi người dùng PHẢI viết bằng Tiếng Việt có dấu đầy đủ (tuyệt đối không trượt sang Tiếng Anh và cấm độc thoại kể lể "Next I'm planning to..." sau nhiều lần nén ngữ cảnh); nêu kết quả và ảnh hưởng thực tế trước, không dùng từ nội bộ khó hiểu.
 - Giao tiếp Main↔agent: ngắn gọn, kết luận trước, đủ bằng chứng/rủi ro/LSP; worker bàn giao qua kết quả kết thúc lượt, KHÔNG gửi thêm tin <irc> báo xong trùng lặp gây đánh thức kép Main.
 - Chạy xuyên suốt theo chặng: hoàn tất toàn bộ thay đổi mã nguồn + dọn API cũ trước khi mở cổng build/test tổng; đóng băng sửa mã nguồn trong lúc verifier/test-author đang chạy kiểm tra; khi user đã cho phép chạy test, bắt buộc cấp permitted_checks để test-author tự chạy xanh cục bộ trước khi bàn giao.
-- Nghỉ hưu tác vụ dài & Cô lập nhánh lỗi: tối đa 3 vòng gửi sửa tiếp trên một handle (quá 3 vòng thì tóm tắt bàn giao sang specialist mới ngữ cảnh sạch); nhánh vướng Vùng Đỏ hoặc lỗi cục bộ thì ghi vào Hộp thư Quyết định (không gọi ask chặn luồng khi còn nhánh độc lập) và chạy hết các nhánh độc lập còn lại. Cấm gọi ask cho Vùng Xanh/Vàng hoặc nhồi quá 3 câu hỏi trong 1 lần gọi ask.`;
+- Nghỉ hưu tác vụ dài & Cô lập nhánh lỗi: tối đa ${MAX_REWORK_CONTINUATIONS_PER_HANDLE} vòng gửi sửa tiếp trên một handle (quá ${MAX_REWORK_CONTINUATIONS_PER_HANDLE} vòng thì tóm tắt bàn giao sang specialist mới ngữ cảnh sạch); nhánh vướng Vùng Đỏ hoặc lỗi cục bộ thì ghi vào Hộp thư Quyết định (không gọi ask chặn luồng khi còn nhánh độc lập) và chạy hết các nhánh độc lập còn lại. Cấm gọi ask cho Vùng Xanh/Vàng hoặc nhồi quá 3 câu hỏi trong 1 lần gọi ask.`;
 
 type ContractInfo = {
 	raw: string;
@@ -863,7 +863,7 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 		contextLines.push(
 			"[Quy tắc Ngôn ngữ & Điều phối Bắt buộc Sau Khi Nén Ngữ Cảnh]\n" +
 				"- BẮT BUỘC trả lời người dùng bằng Tiếng Việt có dấu đầy đủ (AI_RULES.md §8); cấm trượt sang Tiếng Anh, cấm độc thoại 'Next I am planning to...'.\n" +
-				"- Chạy xuyên suốt theo chặng: hoàn tất toàn bộ sửa mã nguồn + dọn API cũ trước khi chạy bộ test tổng; đóng băng sửa mã nguồn khi verifier/test-author đang chạy kiểm tra; tối đa 3 vòng gửi sửa tiếp trên một tác vụ con.",
+				`- Chạy xuyên suốt theo chặng: hoàn tất toàn bộ sửa mã nguồn + dọn API cũ trước khi chạy bộ test tổng; đóng băng sửa mã nguồn khi verifier/test-author đang chạy kiểm tra; tối đa ${MAX_REWORK_CONTINUATIONS_PER_HANDLE} vòng gửi sửa tiếp trên một tác vụ con.`,
 		);
 
 		const state = reconstructMainState(branch);

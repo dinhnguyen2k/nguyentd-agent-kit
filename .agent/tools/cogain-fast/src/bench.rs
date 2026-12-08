@@ -246,15 +246,14 @@ fn run_live_fs_matrix(repo_root: &Path) -> (usize, usize, Vec<String>) {
     );
 
     // 3. AGY hook role resolution + verifier swarm dispatch gate exemption
-    let _ = fs::create_dir_all(main_wt.join(".agent/scratch/.runtime"));
+    let _ = fs::create_dir_all(main_wt.join(".agent/scratch/.runtime/agy-sessions"));
     let _ = fs::write(
-        main_wt.join(".agent/scratch/.runtime/agy-sessions.json"),
+        main_wt.join(".agent/scratch/.runtime/agy-sessions/bench-ver-conv.json"),
         serde_json::to_string_pretty(&json!({
-            "conversations": {
-                "bench-ver-conv": { "role": "verifier", "workerName": "ver-1", "updatedAt": 9999999999999u64 }
-            },
-            "pendingDispatches": [],
-            "usedSwarmNames": {}
+            "role": "verifier",
+            "workerName": "ver-1",
+            "usedSwarmNames": [],
+            "updatedAt": 9999999999999u64
         }))
         .unwrap(),
     );

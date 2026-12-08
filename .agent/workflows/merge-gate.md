@@ -29,7 +29,7 @@ Không tự động chặn hay tự động chạy sau mỗi task viết code th
    ```
    Script mặc định chạy chế độ nhanh (`tsgo` + Vite fast-check + tối đa 12 luồng CPU) và dùng cache fingerprint theo target bị thay đổi; chỉ truyền `--prod-parity` hoặc `--strict` khi user yêu cầu rõ.
 5. **Báo cáo kết quả**:
-   - `pass`: Đạt các tiêu chí review D1-D10 và 4 câu hỏi cốt lõi (không ngụ ý đã chạy build/CI nếu user không yêu cầu validation; khi đó ghi `Validation: not run - not requested`).
+   - `pass`: Đạt các tiêu chí review D1-D11 và 4 câu hỏi cốt lõi (không ngụ ý đã chạy build/CI nếu user không yêu cầu validation; khi đó ghi `Validation: not run - not requested`).
    - `rework`: Có finding kỹ thuật cần xử lý kèm `<file>:<line>`; các lỗi lặp hoặc mang tính hệ thống cần ghi thêm vào hàng đợi bằng `cogain-fast feedback add --source merge-gate ...`.
    - `blocked-user`: Vướng mắc về nghiệp vụ, spec hoặc quyền thực thi cần user quyết định.
 

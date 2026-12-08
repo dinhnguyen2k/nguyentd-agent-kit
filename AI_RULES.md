@@ -23,6 +23,7 @@
 ## 3. Nguồn Sự Thật & Phân Tầng Tự Quyết (Xanh - Vàng - Đỏ)
 Phân biệt rạch ròi **Sự thật đang chạy (Runtime Fact)** với **Quyền làm mẫu kiến trúc (Pattern Authority)**:
 - **Sự thật đang chạy (`Runtime Fact`)**: đọc mã nguồn đang chạy thực tế (`Service`, `Controller`, `Route`, `DTO`) để hiểu chữ ký, caller, schema và không phá tương thích ngược khi comment/doc cũ bị lệch.
+- **Lịch sử & lý do (`Record Fact` < `Runtime Fact`)**: khi gặp workaround lạ, bình luận cảnh báo hoặc lỗi hồi quy, dùng `cogain-fast why <path[:line]>` tra cứu git log/`ERRORS.md`/ADR/exemplar trước khi xóa hay sửa; không dùng cho sửa vặt thông thường và luôn đối chiếu lại với runtime code.
 - **Quyền làm mẫu kiến trúc (`Pattern Authority`)**: chỉ học cấu trúc thiết kế mới từ các mẫu đã kiểm định trong `.agent/contracts/archetype-exemplars.json` (kèm chú ý `caution` nếu mẫu đang chờ dọn). **TUYỆT ĐỐI KHÔNG** sao chép pattern từ tệp lân cận hoặc mã cũ chưa kiểm định trong codebase vì có thể lẫn nợ kỹ thuật/mã chất lượng thấp.
 Khi gặp điểm chưa tường minh hoặc doc/comment cũ lệch code, phân loại vào 3 vùng để vận hành xuyên suốt thay vì dừng hỏi việc nhỏ:
 - **Vùng Xanh (Tự nghiên cứu & tự chốt ngay)**: chi tiết kỹ thuật cục bộ, mẫu chuẩn từ `.agent/contracts/archetype-exemplars.json`, tối ưu hiệu năng/bộ nhớ theo `OPINION.md`, hoặc doc/comment cũ lệch runtime code mà luồng code thực tế đã rõ -> tin runtime code về hành vi hiện tại, làm theo mẫu chuẩn đã duyệt, không hỏi user.
@@ -47,6 +48,7 @@ Xếp hạng theo correctness, simplicity, robustness, maintainability; không l
   - Khi chạm **giao dịch DB, bù trừ liên dịch vụ (`Saga` / `Lifecycle` / `Compensation`), đồng bộ bảng con / `Snapshot`, phân quyền, bộ nhớ đệm hoặc hợp đồng dùng chung**: bắt buộc đọc xuyên thân hàm thực tế và truy vết trọn vẹn chuỗi caller/callee cùng tác dụng phụ đến tận gốc, không áp trần cắt ngang.
   - Với yêu cầu nghiên cứu diện rộng, kiểm kê hệ thống, khảo sát nghiệp vụ liên phân hệ hoặc điều tra lỗi phức tạp: bắt buộc chạy quy trình **Vét cạn & Kiểm toán Phần khuyết (`EXHAUSTIVE` + `Gap-Audit`)** tại `.agent/skills/research/SKILL.md` (lập bản đồ định lượng toàn cục trước, đọc hết 100% đầu ra bị cắt đoạn, và đối chiếu ngược với kho mã để lấp kín mọi phần khuyết trước khi trả lời).
 - **Chống dao động (`Hysteresis`)**: cấm đổi phương án đang chọn khi không có bằng chứng ngoại sinh mới (`file:line`, chẩn đoán tĩnh, tài liệu gốc); chỉ thay phương án đương nhiệm khi chứng minh được nó sai/vi phạm bất biến hoặc phương án mới đơn giản hơn rõ rệt.
+- **Phản biện thẳng thắn (`Candor`)**: nếu yêu cầu hoặc brief sai/gây hại, phải dẫn `file:line` hoặc kịch bản hỏng cụ thể và phản biện tối đa 1 lượt kèm phương án thay thế; nếu người dùng xác nhận vẫn giữ quyết định sau khi thấy rủi ro thì thực thi (trừ Cổng An Toàn §4).
 
 ## 6. Định Tuyến
 - `backend/**` → `backend-development`; `frontend/**` → `frontend-development`.

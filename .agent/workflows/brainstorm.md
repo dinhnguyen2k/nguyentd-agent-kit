@@ -82,7 +82,7 @@ Packet dẫn tới contract snapshot identity và supersession; chỉ coordinato
 
 ## Brainstorming Rules:
 
-- **No Code**: Focus strictly on architecture, logic, and trade-offs. Do not write implementation code.
+- **No Code**: Focus strictly on architecture, logic, and trade-offs. Do not write implementation code (chỉ được tạo nguyên mẫu nháp ném đi tại `.agent/scratch/proto-<slug>/` khi người dùng cho phép thử nghiệm rõ ràng).
 - **Honest Tradeoffs**: Don't hide complexity or sugar-coat risks.
 - **No fake personas**: Use structured review lenses locally; delegate only when it creates real independent work.
 - **Write once, only when requested**: Không tự lưu analysis; artifact được yêu cầu giữ nội dung độc nhất, chat chỉ tóm tắt và dẫn nguồn.

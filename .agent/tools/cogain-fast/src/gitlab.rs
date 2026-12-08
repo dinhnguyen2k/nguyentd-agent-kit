@@ -164,7 +164,7 @@ fn fail_json(message: &str, details: Option<Value>) -> ! {
     std::process::exit(EXIT_FAIL);
 }
 
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.as_bytes() {
         match b {
@@ -179,7 +179,7 @@ fn url_encode(s: &str) -> String {
     out
 }
 
-fn run_git_opt(args: &[&str], timeout_prompt_disable: bool) -> Result<String, String> {
+pub(crate) fn run_git_opt(args: &[&str], timeout_prompt_disable: bool) -> Result<String, String> {
     let mut cmd = Command::new("git");
     cmd.args(args).stdin(Stdio::null());
     if timeout_prompt_disable {
@@ -218,7 +218,7 @@ fn read_token_from_file(path: &Path) -> Option<String> {
     if unquoted.is_empty() { None } else { Some(unquoted) }
 }
 
-fn resolve_token() -> (Option<String>, Option<String>) {
+pub(crate) fn resolve_token() -> (Option<String>, Option<String>) {
     if let Ok(t) = env::var("GITLAB_TOKEN") {
         let s = t.trim().to_string();
         if !s.is_empty() {
@@ -282,8 +282,9 @@ fn require_token() -> (String, String) {
     }
 }
 
-fn parse_gitlab_remote(remote: &str) -> (String, String) {
-    let raw_url = run_git_fatal(&["remote", "get-url", remote]);
+pub(crate) fn try_parse_gitlab_remote(remote: &str) -> Result<(String, String), String> {
+    let raw_url = run_git_opt(&["remote", "get-url", remote], true)
+        .map_err(|stderr| format!("Lệnh git thất bại: git remote get-url {remote} ({stderr})"))?;
     let mut base_url: String;
     let project_path: String;
 
@@ -315,10 +316,9 @@ fn parse_gitlab_remote(remote: &str) -> (String, String) {
             .trim_end_matches(".git")
             .to_string();
     } else {
-        fail_json(
-            &format!("Không thể phân tích remote URL '{remote}'. Hãy kiểm tra lại git remote hoặc đặt biến môi trường GITLAB_URL."),
-            None,
-        );
+        return Err(format!(
+            "Không thể phân tích remote URL '{remote}'. Hãy kiểm tra lại git remote hoặc đặt biến môi trường GITLAB_URL."
+        ));
     }
 
     if let Ok(u) = env::var("GITLAB_URL") {
@@ -328,15 +328,21 @@ fn parse_gitlab_remote(remote: &str) -> (String, String) {
         }
     }
     if base_url.is_empty() || project_path.is_empty() {
-        fail_json(
-            &format!("Remote '{remote}' không có đủ thông tin GitLab host hoặc project path."),
-            None,
-        );
+        return Err(format!(
+            "Remote '{remote}' không có đủ thông tin GitLab host hoặc project path."
+        ));
     }
-    (base_url, project_path)
+    Ok((base_url, project_path))
 }
 
-fn redact_secrets(text: &str) -> String {
+fn parse_gitlab_remote(remote: &str) -> (String, String) {
+    match try_parse_gitlab_remote(remote) {
+        Ok(pair) => pair,
+        Err(msg) => fail_json(&msg, None),
+    }
+}
+
+pub(crate) fn redact_secrets(text: &str) -> String {
     let s = redact_pwd_re().replace_all(text, "${1}[REDACTED]");
     let s = redact_hdr_re().replace_all(&s, "PRIVATE-TOKEN:[REDACTED]");
     redact_glpat_re()
@@ -344,7 +350,7 @@ fn redact_secrets(text: &str) -> String {
         .into_owned()
 }
 
-fn curl_json(
+pub(crate) fn curl_json(
     base_url: &str,
     token: &str,
     path: &str,
@@ -942,44 +948,37 @@ fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let ws_val = fs::read_to_string(
-            repo_root.join(".agent").join("scratch").join(".runtime").join("workflow-state.json"),
-        )
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-
+        let active_sessions = crate::lifecycle::read_all_active_sessions(&repo_root);
         let dirty_set: BTreeSet<&str> = dirty_app_files.iter().map(|s| s.as_str()).collect();
         let mut foreign_sessions: Vec<Value> = Vec::new();
         let mut matched_foreign_files: BTreeSet<String> = BTreeSet::new();
 
-        if let Some(sessions) = ws_val.as_ref().and_then(|v| v.get("sessions")).and_then(|v| v.as_object()) {
-            for (sid, sess) in sessions {
-                let mut sess_matches: BTreeSet<String> = BTreeSet::new();
-                for key in ["editedFiles", "dirtyFiles"] {
-                    if let Some(arr) = sess.get(key).and_then(|v| v.as_array()) {
-                        for item in arr {
-                            if let Some(p) = item.as_str() {
-                                if dirty_set.contains(p) {
-                                    sess_matches.insert(p.to_string());
-                                    matched_foreign_files.insert(p.to_string());
-                                }
+        for (sid, sess) in &active_sessions {
+            let mut sess_matches: BTreeSet<String> = BTreeSet::new();
+            for key in ["editedFiles", "dirtyFiles"] {
+                if let Some(arr) = sess.get(key).and_then(|v| v.as_array()) {
+                    for item in arr {
+                        if let Some(p) = item.as_str() {
+                            if dirty_set.contains(p) {
+                                sess_matches.insert(p.to_string());
+                                matched_foreign_files.insert(p.to_string());
                             }
                         }
                     }
                 }
-                if !sess_matches.is_empty() {
-                    let updated = sess.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0);
-                    let mins_ago = if updated > 0 && now_millis >= updated {
-                        (now_millis - updated) / 60_000
-                    } else {
-                        0
-                    };
-                    foreign_sessions.push(json!({
-                        "sessionId": sid,
-                        "minutesAgo": mins_ago,
-                        "matchedFiles": sess_matches.into_iter().take(10).collect::<Vec<_>>(),
-                    }));
-                }
+            }
+            if !sess_matches.is_empty() {
+                let updated = sess.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0);
+                let mins_ago = if updated > 0 && now_millis >= updated {
+                    (now_millis - updated) / 60_000
+                } else {
+                    0
+                };
+                foreign_sessions.push(json!({
+                    "sessionId": sid,
+                    "minutesAgo": mins_ago,
+                    "matchedFiles": sess_matches.into_iter().take(10).collect::<Vec<_>>(),
+                }));
             }
         }
 

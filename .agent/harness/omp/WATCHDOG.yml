@@ -1,6 +1,6 @@
 # Roster advisor cho các lane có advisor (task.agentAdvisor trong config.yml).
 # Có roster thì OMP không tạo advisor mặc định; hai advisor dùng chung hướng dẫn trong WATCHDOG.md.
-# Mẫu theo omp://advisor-watchdog.md: review mỗi 16 turn tích luỹ delta chạy nền (miễn hoàn toàn cho các slice chuẩn <= 15 turn), Pre-handoff chỉ bắt BLOCKER thật và tối đa 1 vòng yêu cầu sửa.
+# Mẫu theo omp://advisor-watchdog.md: review mỗi 20 turn tích luỹ delta chạy nền (miễn hoàn toàn cho các slice chuẩn <= 19 turn), Pre-handoff chỉ bắt BLOCKER thật và tối đa 1 vòng yêu cầu sửa.
 advisors:
   - name: Turn guard
     model: "@advisor"

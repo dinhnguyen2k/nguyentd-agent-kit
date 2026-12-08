@@ -2246,6 +2246,37 @@ fn short_telemetry_text(raw: &str, max_chars: usize) -> String {
     }
 }
 
+fn classify_r5_target_class(chk: &Value, rule_id: &str) -> &'static str {
+    if rule_id == "R5-secret-inline" {
+        return "[R5:inline-secret]";
+    }
+    if rule_id == "R5-db-wrapper" {
+        return "[R5:psql-direct]";
+    }
+    let hint = chk
+        .pointer("/tool_input/file_path")
+        .or_else(|| chk.pointer("/tool_input/TargetFile"))
+        .or_else(|| chk.pointer("/tool_input/path"))
+        .or_else(|| chk.pointer("/tool_input/Path"))
+        .or_else(|| chk.pointer("/tool_input/AbsolutePath"))
+        .or_else(|| chk.pointer("/tool_input/command"))
+        .or_else(|| chk.pointer("/tool_input/CommandLine"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if hint.contains("appsettings") {
+        "[R5:appsettings]"
+    } else if hint.contains(".pgpass") {
+        "[R5:pgpass]"
+    } else if hint.contains("e2e") || hint.contains("auth") {
+        "[R5:auth-config]"
+    } else if hint.contains(".env") {
+        "[R5:dotenv]"
+    } else {
+        "[R5:credential-access]"
+    }
+}
+
 fn record_guard_event_telemetry(chk: &Value, decision: &GuardDecision, options: &GuardOptions) {
     if options.sandbox || (!decision.blocked && decision.rule_id.is_none()) {
         return;
@@ -2277,7 +2308,7 @@ fn record_guard_event_telemetry(chk: &Value, decision: &GuardDecision, options: 
             .and_then(|v| v.as_str())
     };
     let raw_target = if sensitive {
-        "[credential access blocked]"
+        classify_r5_target_class(chk, rule_id)
     } else {
         chk.pointer("/tool_input/file_path")
             .or_else(|| chk.pointer("/tool_input/TargetFile"))
@@ -2670,5 +2701,15 @@ mod tests {
         let dec = evaluate_boundary_payload(&bad_shared, &opts);
         assert!(dec.blocked);
         assert_eq!(dec.rule_id.as_deref(), Some("R4-outside-slice-scope"));
+    }
+
+    #[test]
+    fn r5_target_classification_preserves_file_class_without_secrets() {
+        let app_chk = json!({ "tool_input": { "file_path": "backend/src/Services/HR/HR.API/appsettings.Development.json" } });
+        assert_eq!(classify_r5_target_class(&app_chk, "R5-secret-read"), "[R5:appsettings]");
+        let env_chk = json!({ "tool_input": { "file_path": "frontend/.env.local" } });
+        assert_eq!(classify_r5_target_class(&env_chk, "R5-secret-read"), "[R5:dotenv]");
+        let psql_chk = json!({ "tool_input": { "command": "psql -h localhost" } });
+        assert_eq!(classify_r5_target_class(&psql_chk, "R5-db-wrapper"), "[R5:psql-direct]");
     }
 }

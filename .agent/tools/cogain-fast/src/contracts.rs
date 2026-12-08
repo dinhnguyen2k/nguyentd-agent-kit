@@ -579,91 +579,6 @@ pub fn capture_task_dispatch(
     })
 }
 
-pub fn supersession_history(state: &Value) -> Vec<Value> {
-    state
-        .get("supersessions")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default()
-}
-
-pub fn read_task_supersession_approval(approval_path: &Path) -> Result<Value, String> {
-    let raw = fs::read_to_string(approval_path)
-        .map_err(|e| format!("Không đọc được approval file {}: {e}", approval_path.display()))?;
-    let val: Value = serde_json::from_str(&raw)
-        .map_err(|e| format!("Approval file không phải JSON hợp lệ: {e}"))?;
-    if !val.get("approved").and_then(|v| v.as_bool()).unwrap_or(false) {
-        return Err("Supersession approval chưa có `approved: true`".to_string());
-    }
-    Ok(val)
-}
-
-pub fn verify_task_supersession(root: &Path, contract_paths: &[String]) -> Result<Value, String> {
-    let mut entries = Vec::new();
-    for cp in contract_paths {
-        let c = read_task_contract(root, cp)?;
-        let sp = gate_state_path(root, &json!({ "contract_hash": c.contract_hash }));
-        let state: Value = fs::read_to_string(&sp)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| json!({}));
-        let hist = supersession_history(&state);
-        entries.push(json!({
-            "contract_ref": c.contract_ref,
-            "task_id": c.task_id,
-            "slice_id": c.slice_id,
-            "contract_hash": c.contract_hash,
-            "supersession_count": hist.len(),
-            "history": hist
-        }));
-    }
-    Ok(json!({ "entries": entries }))
-}
-
-pub fn publish_task_supersession(
-    root: &Path,
-    approval_path: &Path,
-    contract_paths: &[String],
-) -> Result<Value, String> {
-    let approval = read_task_supersession_approval(approval_path)?;
-    let reason = approval
-        .get("reason")
-        .and_then(|v| v.as_str())
-        .unwrap_or("approved-supersession")
-        .to_string();
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let mut updated = Vec::new();
-    for cp in contract_paths {
-        let c = read_task_contract(root, cp)?;
-        let sp = gate_state_path(root, &json!({ "contract_hash": c.contract_hash }));
-        update_gate_state(&sp, Some(json!({})), |state| {
-            let hist = state
-                .as_object_mut()
-                .unwrap()
-                .entry("supersessions")
-                .or_insert_with(|| json!([]));
-            if let Some(arr) = hist.as_array_mut() {
-                arr.push(json!({
-                    "published_at": ts,
-                    "reason": reason,
-                    "contract_ref": c.contract_ref,
-                    "contract_hash": c.contract_hash
-                }));
-            }
-            Ok(())
-        })?;
-        updated.push(c.contract_ref);
-    }
-    Ok(json!({ "published": updated }))
-}
-
-pub fn inspect_task_supersession(root: &Path, contract_paths: &[String]) -> Result<Value, String> {
-    verify_task_supersession(root, contract_paths)
-}
-
 pub fn freeze_task_set(root: &Path, contract_paths: &[String]) -> Result<Value, String> {
     let mut subjects = Vec::new();
     let mut union_paths: BTreeSet<String> = BTreeSet::new();
@@ -878,7 +793,7 @@ pub fn prepare_dispatch_assignment(root: &Path, payload: &Value) -> Value {
 pub fn run_task_contract_cli(args: &[String]) -> i32 {
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast task-contract - Đọc, suy xuất manifest v2, identity, freeze & supersession\n\nDùng:\n  cogain-fast task-contract <manifest|identity|freeze|inspect-supersession|publish-supersession> [flags]"
+            "cogain-fast task-contract - Đọc, suy xuất manifest v2, identity & freeze\n\nDùng:\n  cogain-fast task-contract <manifest|identity|freeze> [flags]"
         );
         return EXIT_OK;
     }
@@ -887,7 +802,6 @@ pub fn run_task_contract_cli(args: &[String]) -> i32 {
     let mut root_arg: Option<String> = None;
     let mut contracts: Vec<String> = Vec::new();
     let mut output_arg: Option<String> = None;
-    let mut approval_arg: Option<String> = None;
 
     let mut i = 1usize;
     while i < args.len() {
@@ -903,10 +817,6 @@ pub fn run_task_contract_cli(args: &[String]) -> i32 {
             "--output" | "-o" if i + 1 < args.len() => {
                 i += 1;
                 output_arg = Some(args[i].clone());
-            }
-            "--approval" if i + 1 < args.len() => {
-                i += 1;
-                approval_arg = Some(args[i].clone());
             }
             s if !s.starts_with("--") => contracts.push(s.to_string()),
             _ => {}
@@ -947,19 +857,6 @@ pub fn run_task_contract_cli(args: &[String]) -> i32 {
             Ok(Value::Array(items))
         }
         "freeze" => freeze_task_set(&root, &contracts),
-        "inspect-supersession" => inspect_task_supersession(&root, &contracts),
-        "publish-supersession" => {
-            let Some(app) = approval_arg else {
-                eprintln!("Thiếu --approval <checkpoint>");
-                return EXIT_FAIL;
-            };
-            let app_path = if Path::new(&app).is_absolute() {
-                PathBuf::from(app)
-            } else {
-                root.join(app)
-            };
-            publish_task_supersession(&root, &app_path, &contracts)
-        }
         _ => Err(format!("Lệnh task-contract không hợp lệ: {sub}")),
     };
 
@@ -1995,7 +1892,7 @@ mod tests {
     }
 
     #[test]
-    fn contract_identity_freeze_and_supersession() {
+    fn contract_identity_and_freeze() {
         let root = temp_repo("freeze");
         let task_md = root.join("TASK-1.md");
         fs::write(root.join("backend/A.cs"), "class A {}\n").unwrap();
@@ -2031,12 +1928,6 @@ mod tests {
 
         fs::write(root.join("backend/A.cs"), "class A { int X; }\n").unwrap();
         assert!(verify_frozen_task_set(&root, &["TASK-1.md".to_string()], Some(&frozen)).is_err());
-
-        let app = root.join("approval.json");
-        fs::write(&app, r#"{"approved":true,"reason":"test-refresh"}"#).unwrap();
-        publish_task_supersession(&root, &app, &["TASK-1.md".to_string()]).unwrap();
-        let sup = inspect_task_supersession(&root, &["TASK-1.md".to_string()]).unwrap();
-        assert_eq!(sup["entries"][0]["supersession_count"], 1);
 
         let comp = inspect_task_completion(&root, "TASK-1.md").unwrap();
         assert_eq!(comp["task_id"], "TASK-1");

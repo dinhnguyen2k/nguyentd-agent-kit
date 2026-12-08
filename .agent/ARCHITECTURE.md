@@ -82,7 +82,7 @@ Governed task manifests are derived from canonical TASK metadata rather than edi
 
 Task checkpoints and verification:
 - Full CI verification runs on explicit user request or MR submission via `.agent/scripts/ci-parity.sh`.
-- Explicit task-contract checkpoints (`gate-supersession` / `gate-completion`) are owned by `orchestrator`/`maintainer`.
+- Explicit task-contract freeze/completion checkpoints (`gate-completion`) are owned by `orchestrator`/`maintainer`.
 - Parallel work requires disjoint write paths. The verifier is read-only and returns `pass`,
   `fail`, or `blocked` with command evidence; it never repairs the source under review.
 
@@ -103,14 +103,12 @@ Routing maps evidence to specialists without unconditional skill preloading:
 | ------------------------------------------------------ | ---------------------- | ---------------------------------------------------------- |
 | `backend/**`, C#, EF Core, API, DB, gRPC, broker       | `backend-specialist`   | `backend-development`; decision skills on demand           |
 | `frontend/**`, React, route, query, form, Tailwind, UI | `frontend-specialist`  | `frontend-development`; decision skills on demand          |
-| Test authoring, test repair (paused per `AI_RULES.md` §6) | `test-author`        | `testing-patterns`, `tdd-workflow` (only when explicitly enabled) |
-| Validation & invariant checks (only on explicit request) | `verifier`           | `lint-and-validate`, `testing-patterns`, `requesting-code-review` |
+| Test authoring, test repair (paused per `AI_RULES.md` §6) | `test-author`        | `testing-patterns` (only when explicitly enabled)              |
+| Validation & invariant checks (only on explicit request) | `verifier`           | `testing-patterns` (verification only)                       |
 | Scoped investigation & evidence synthesis (read-only)  | `researcher`           | `research`                                                 |
-| Opt-in diff review, risk and checklist audit (user request) | `reviewer`         | `code-reviewer`, `clean-code`; diff review on demand       |
+| Opt-in diff review, risk and checklist audit (user request) | `reviewer`         | `code-reviewer`                                            |
 | Cross-service or cross-app decision                    | Primary domain specialist; Main coordinates cross-domain contracts |
-Specialists load minimal context: one baseline router plus one or two decision-changing
-skills. Diff-review workflows (`code-review`) are loaded on demand for fixed-point diffs,
-not unconditionally for design, decision, or health modes.
+Specialists load minimal context: one baseline router plus one or two decision-changing skills.
 
 ## Project-Native Owners
 

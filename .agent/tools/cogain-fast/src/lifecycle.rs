@@ -16,6 +16,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const WORKFLOW_STATE_REL: &str = ".agent/scratch/.runtime/workflow-state.json";
+pub const WORKFLOW_SESSIONS_DIR_REL: &str = ".agent/scratch/.runtime/workflow-sessions";
 pub const LSP_CIRCUIT_REL: &str = ".agent/scratch/.runtime/lsp-circuit.json";
 pub const WARM_LSP_CIRCUIT_REL: &str = ".agent/scratch/.runtime/warm-lsp-circuit.json";
 pub const STATE_TTL_MS: u128 = 24 * 60 * 60 * 1000;
@@ -473,88 +474,172 @@ pub fn run_post_edit_tsx_ux_check(
     }
 }
 
-// ===== Session State Store =====
+// ===== Session State Store (Per-Session Files + Legacy Fallback) =====
 
-fn state_path(root: &Path) -> PathBuf {
-    root.join(WORKFLOW_STATE_REL)
-}
-
-fn read_all_sessions(root: &Path) -> Value {
-    let p = state_path(root);
-    let Ok(raw) = fs::read_to_string(&p) else {
-        return json!({ "sessions": {} });
-    };
-    let mut val: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "sessions": {} }));
-    let now = now_ms();
-    if let Some(sess) = val.get_mut("sessions").and_then(|v| v.as_object_mut()) {
-        let stale_keys: Vec<String> = sess
-            .iter()
-            .filter_map(|(k, v)| {
-                let ts = v.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0) as u128;
-                if ts > 0 && now.saturating_sub(ts) > STATE_TTL_MS {
-                    Some(k.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for k in stale_keys {
-            sess.remove(&k);
-        }
+fn normalized_sid(session_id: &str) -> String {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        "default".to_string()
     } else {
-        val["sessions"] = json!({});
+        trimmed.to_string()
     }
-    val
 }
 
-fn write_all_sessions(root: &Path, data: &Value) {
-    let p = state_path(root);
+pub fn safe_session_filename(session_id: &str) -> String {
+    let sid = normalized_sid(session_id);
+    let cleaned: String = sid
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(128)
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "default".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn sessions_dir(root: &Path) -> PathBuf {
+    root.join(WORKFLOW_SESSIONS_DIR_REL)
+}
+
+fn session_file_path(root: &Path, session_id: &str) -> PathBuf {
+    sessions_dir(root).join(format!("{}.json", safe_session_filename(session_id)))
+}
+
+fn default_session_value(sid: &str) -> Value {
+    json!({
+        "sessionId": sid,
+        "updatedAt": now_ms() as u64,
+        "dirtyFiles": [],
+        "editedFiles": [],
+        "concurrentWarned": false,
+        "frontendEdited": false,
+        "backendEdited": false,
+        "dispatchedAgents": [],
+        "completedSlices": [],
+        "todoOpenCount": 0,
+        "planDir": null,
+        "continuationArmed": false,
+        "uiEvidencePaths": [],
+        "checkFailures": {},
+        "userPrompt": ""
+    })
+}
+
+fn is_session_expired(sess: &Value, now: u128) -> bool {
+    let ts = sess.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0) as u128;
+    ts > 0 && now.saturating_sub(ts) > STATE_TTL_MS
+}
+
+pub fn read_single_session(root: &Path, session_id: &str) -> Value {
+    let sid = normalized_sid(session_id);
+    let p = session_file_path(root, &sid);
+    let now = now_ms();
+    if let Ok(raw) = fs::read_to_string(&p) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if val.is_object() {
+                if is_session_expired(&val, now) {
+                    let _ = fs::remove_file(&p);
+                    return default_session_value(&sid);
+                }
+                return val;
+            }
+        }
+    }
+    let legacy_p = root.join(WORKFLOW_STATE_REL);
+    if let Ok(raw) = fs::read_to_string(&legacy_p) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(found) = val.pointer(&format!("/sessions/{sid}")) {
+                if found.is_object() && !is_session_expired(found, now) {
+                    return found.clone();
+                }
+            }
+        }
+    }
+    default_session_value(&sid)
+}
+
+pub fn write_single_session(root: &Path, session_id: &str, sess: &Value) {
+    let p = session_file_path(root, session_id);
     if let Some(parent) = p.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let tmp = p.with_extension(format!("json.{}.tmp", std::process::id()));
     if let Ok(mut f) = OpenOptions::new().create(true).truncate(true).write(true).open(&tmp) {
-        let _ = f.write_all(serde_json::to_string_pretty(data).unwrap().as_bytes());
+        let _ = f.write_all(serde_json::to_string_pretty(sess).unwrap_or_default().as_bytes());
         let _ = f.write_all(b"\n");
         let _ = fs::rename(&tmp, &p);
     }
 }
 
-fn ensure_session<'a>(data: &'a mut Value, session_id: &str) -> &'a mut serde_json::Map<String, Value> {
-    let sid = if session_id.trim().is_empty() {
-        "default"
-    } else {
-        session_id.trim()
-    };
-    if !data.get("sessions").map(|v| v.is_object()).unwrap_or(false) {
-        data["sessions"] = json!({});
+pub fn read_all_active_sessions(root: &Path) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    let now = now_ms();
+    let dir = sessions_dir(root);
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            if !val.is_object() {
+                continue;
+            }
+            if is_session_expired(&val, now) {
+                let _ = fs::remove_file(&p);
+                continue;
+            }
+            let sid = val
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| p.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()))
+                .unwrap_or_else(|| "default".to_string());
+            map.insert(sid, val);
+        }
     }
-    let sessions = data.get_mut("sessions").unwrap().as_object_mut().unwrap();
-    let entry = sessions.entry(sid.to_string()).or_insert_with(|| {
-        json!({
-            "sessionId": sid,
-            "updatedAt": now_ms() as u64,
-            "dirtyFiles": [],
-            "editedFiles": [],
-            "concurrentWarned": false,
-            "frontendEdited": false,
-            "backendEdited": false,
-            "dispatchedAgents": [],
-            "completedSlices": [],
-            "todoOpenCount": 0,
-            "planDir": null,
-            "continuationArmed": false,
-            "uiEvidencePaths": [],
-            "userPrompt": ""
-        })
-    });
-    entry["updatedAt"] = json!(now_ms() as u64);
-    entry.as_object_mut().unwrap()
+    let legacy_p = root.join(WORKFLOW_STATE_REL);
+    if let Ok(raw) = fs::read_to_string(&legacy_p) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(sess) = val.get("sessions").and_then(|v| v.as_object()) {
+                for (k, v) in sess {
+                    if !map.contains_key(k) && v.is_object() && !is_session_expired(v, now) {
+                        map.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+fn ensure_session_obj<'a>(val: &'a mut Value, session_id: &str) -> &'a mut serde_json::Map<String, Value> {
+    if !val.is_object() {
+        *val = default_session_value(&normalized_sid(session_id));
+    }
+    let obj = val.as_object_mut().unwrap();
+    obj.entry("sessionId")
+        .or_insert_with(|| json!(normalized_sid(session_id)));
+    obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
+    obj
 }
 
 pub fn record_session_edit(root: &Path, session_id: &str, file_path: &str) {
-    let mut data = read_all_sessions(root);
-    let sess = ensure_session(&mut data, session_id);
+    let mut val = read_single_session(root, session_id);
+    let sess = ensure_session_obj(&mut val, session_id);
     let abs = if Path::new(file_path).is_absolute() {
         PathBuf::from(file_path)
     } else {
@@ -583,7 +668,7 @@ pub fn record_session_edit(root: &Path, session_id: &str, file_path: &str) {
             }
         }
     }
-    write_all_sessions(root, &data);
+    write_single_session(root, session_id, &val);
 }
 
 pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command: &str) {
@@ -596,14 +681,9 @@ pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command:
     {
         return;
     }
-    let data = read_all_sessions(root);
-    let sid = if session_id.trim().is_empty() {
-        "default"
-    } else {
-        session_id.trim()
-    };
-    let dirty_files: Vec<String> = data
-        .pointer(&format!("/sessions/{sid}/dirtyFiles"))
+    let sess = read_single_session(root, session_id);
+    let dirty_files: Vec<String> = sess
+        .get("dirtyFiles")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
@@ -720,16 +800,11 @@ pub fn detect_recent_other_sessions(
     window_ms: u128,
     mark_warned: bool,
 ) -> Option<String> {
-    let mut data = read_all_sessions(root);
-    let sid = if current_session_id.trim().is_empty() {
-        "default"
-    } else {
-        current_session_id.trim()
-    };
-    let sessions = data.get("sessions").and_then(|v| v.as_object())?;
+    let sessions = read_all_active_sessions(root);
+    let sid = normalized_sid(current_session_id);
     if mark_warned
         && sessions
-            .get(sid)
+            .get(&sid)
             .and_then(|s| s.get("concurrentWarned"))
             .and_then(|v| v.as_bool())
             == Some(true)
@@ -739,8 +814,8 @@ pub fn detect_recent_other_sessions(
 
     let now = now_ms();
     let mut active_lines: Vec<String> = Vec::new();
-    for (other_id, sess) in sessions {
-        if other_id == sid {
+    for (other_id, sess) in &sessions {
+        if other_id == &sid {
             continue;
         }
         let updated = sess.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0) as u128;
@@ -773,9 +848,10 @@ pub fn detect_recent_other_sessions(
         return None;
     }
     if mark_warned {
-        let cur = ensure_session(&mut data, sid);
+        let mut val = read_single_session(root, &sid);
+        let cur = ensure_session_obj(&mut val, &sid);
         cur.insert("concurrentWarned".to_string(), json!(true));
-        write_all_sessions(root, &data);
+        write_single_session(root, &sid, &val);
     }
     Some(format!(
         "[concurrent-session-warning] Phát hiện phiên khác vừa sửa mã trong 20 phút gần đây trên cùng workspace:\n{}\nHãy cân nhắc tách worktree bằng `cogain-fast treehouse` và TUYỆT ĐỐI KHÔNG tự ý `git stash` hoặc hoàn tác tệp của phiên khác.",
@@ -784,8 +860,8 @@ pub fn detect_recent_other_sessions(
 }
 
 pub fn mark_session_files_checked(root: &Path, session_id: &str, checked_paths: Option<&[String]>) {
-    let mut data = read_all_sessions(root);
-    let sess = ensure_session(&mut data, session_id);
+    let mut val = read_single_session(root, session_id);
+    let sess = ensure_session_obj(&mut val, session_id);
     if let Some(paths) = checked_paths {
         let clean: HashSet<String> = paths
             .iter()
@@ -804,7 +880,7 @@ pub fn mark_session_files_checked(root: &Path, session_id: &str, checked_paths: 
     } else {
         sess.insert("dirtyFiles".to_string(), json!([]));
     }
-    write_all_sessions(root, &data);
+    write_single_session(root, session_id, &val);
 }
 
 pub fn record_session_dispatch(
@@ -813,8 +889,8 @@ pub fn record_session_dispatch(
     agent_name: &str,
     contract_ref: Option<&str>,
 ) {
-    let mut data = read_all_sessions(root);
-    let sess = ensure_session(&mut data, session_id);
+    let mut val = read_single_session(root, session_id);
+    let sess = ensure_session_obj(&mut val, session_id);
     let arr = sess
         .entry("dispatchedAgents")
         .or_insert_with(|| json!([]))
@@ -826,29 +902,29 @@ pub fn record_session_dispatch(
             "at": now_ms() as u64
         }));
     }
-    write_all_sessions(root, &data);
+    write_single_session(root, session_id, &val);
 }
 
 pub fn reset_session_turn_counters(root: &Path, session_id: &str, user_prompt: Option<&str>) {
-    let mut data = read_all_sessions(root);
-    let sess = ensure_session(&mut data, session_id);
+    let mut val = read_single_session(root, session_id);
+    let sess = ensure_session_obj(&mut val, session_id);
     sess.insert("continuationArmed".to_string(), json!(false));
     if let Some(p) = user_prompt {
         sess.insert("userPrompt".to_string(), json!(p));
     }
-    write_all_sessions(root, &data);
+    write_single_session(root, session_id, &val);
 }
 
 pub fn update_session_todo_state(root: &Path, session_id: &str, open_count: usize) {
-    let mut data = read_all_sessions(root);
-    let sess = ensure_session(&mut data, session_id);
+    let mut val = read_single_session(root, session_id);
+    let sess = ensure_session_obj(&mut val, session_id);
     sess.insert("todoOpenCount".to_string(), json!(open_count));
-    write_all_sessions(root, &data);
+    write_single_session(root, session_id, &val);
 }
 
 pub fn record_session_slice_completed(root: &Path, session_id: &str, slice_ref: &str) {
-    let mut data = read_all_sessions(root);
-    let sess = ensure_session(&mut data, session_id);
+    let mut val = read_single_session(root, session_id);
+    let sess = ensure_session_obj(&mut val, session_id);
     if let Some(arr) = sess
         .entry("completedSlices")
         .or_insert_with(|| json!([]))
@@ -858,14 +934,14 @@ pub fn record_session_slice_completed(root: &Path, session_id: &str, slice_ref: 
             arr.push(json!(slice_ref));
         }
     }
-    write_all_sessions(root, &data);
+    write_single_session(root, session_id, &val);
 }
 
 pub fn arm_session_continuation(root: &Path, session_id: &str, armed: bool) {
-    let mut data = read_all_sessions(root);
-    let sess = ensure_session(&mut data, session_id);
+    let mut val = read_single_session(root, session_id);
+    let sess = ensure_session_obj(&mut val, session_id);
     sess.insert("continuationArmed".to_string(), json!(armed));
-    write_all_sessions(root, &data);
+    write_single_session(root, session_id, &val);
 }
 
 pub fn record_session_swarm_active(
@@ -877,8 +953,8 @@ pub fn record_session_swarm_active(
     if names.is_empty() {
         return;
     }
-    let mut data = read_all_sessions(root);
-    let sess = ensure_session(&mut data, session_id);
+    let mut val = read_single_session(root, session_id);
+    let sess = ensure_session_obj(&mut val, session_id);
     let arr = sess
         .entry("activeSwarmWorkers")
         .or_insert_with(|| json!([]))
@@ -904,15 +980,15 @@ pub fn record_session_swarm_active(
             });
         }
     }
-    write_all_sessions(root, &data);
+    write_single_session(root, session_id, &val);
 }
 
 pub fn record_session_bg_task(root: &Path, session_id: &str, task_id: &str, active: bool) {
     if task_id.trim().is_empty() {
         return;
     }
-    let mut data = read_all_sessions(root);
-    let sess = ensure_session(&mut data, session_id);
+    let mut val = read_single_session(root, session_id);
+    let sess = ensure_session_obj(&mut val, session_id);
     let now = now_ms();
     let cutoff = now.saturating_sub(30 * 60 * 1000);
     let arr = sess
@@ -932,14 +1008,11 @@ pub fn record_session_bg_task(root: &Path, session_id: &str, task_id: &str, acti
             }));
         }
     }
-    write_all_sessions(root, &data);
+    write_single_session(root, session_id, &val);
 }
 
 pub fn get_compaction_summary(root: &Path, session_id: &str) -> String {
-    let data = read_all_sessions(root);
-    let Some(sess) = data.pointer(&format!("/sessions/{session_id}")) else {
-        return String::new();
-    };
+    let sess = read_single_session(root, session_id);
     let dirty = sess
         .get("dirtyFiles")
         .and_then(|v| v.as_array())
@@ -1059,8 +1132,8 @@ pub fn record_session_ui_evidence(root: &Path, session_id: &str, paths: &[String
     if paths.is_empty() {
         return;
     }
-    let mut data = read_all_sessions(root);
-    let sess = ensure_session(&mut data, session_id);
+    let mut val = read_single_session(root, session_id);
+    let sess = ensure_session_obj(&mut val, session_id);
     let arr = sess
         .entry("uiEvidencePaths")
         .or_insert_with(|| json!([]))
@@ -1078,7 +1151,7 @@ pub fn record_session_ui_evidence(root: &Path, session_id: &str, paths: &[String
             }
         }
     }
-    write_all_sessions(root, &data);
+    write_single_session(root, session_id, &val);
 }
 
 pub fn evaluate_main_stop_gate(
@@ -1090,11 +1163,7 @@ pub fn evaluate_main_stop_gate(
     if stop_hook_active {
         return None;
     }
-    let data = read_all_sessions(root);
-    let sess = data
-        .pointer(&format!("/sessions/{session_id}"))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let sess = read_single_session(root, session_id);
 
     let stripped = strip_fenced_blocks(assistant_text);
     let mut frontend_edited = sess
@@ -1102,13 +1171,12 @@ pub fn evaluate_main_stop_gate(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     if !frontend_edited {
-        if let Some(all_sess) = data.get("sessions").and_then(|v| v.as_object()) {
-            let cutoff = now_ms().saturating_sub(2 * 60 * 60 * 1000);
-            frontend_edited = all_sess.values().any(|s| {
-                s.get("frontendEdited").and_then(|v| v.as_bool()) == Some(true)
-                    && s.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0) as u128 >= cutoff
-            });
-        }
+        let all_sess = read_all_active_sessions(root);
+        let cutoff = now_ms().saturating_sub(2 * 60 * 60 * 1000);
+        frontend_edited = all_sess.values().any(|s| {
+            s.get("frontendEdited").and_then(|v| v.as_bool()) == Some(true)
+                && s.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0) as u128 >= cutoff
+        });
     }
 
     // Check UI_GATE: PASS claim vs actual evidence file if user prompt or frontend changes require visual gate
@@ -1185,11 +1253,7 @@ pub fn check_subagent_stop_gate(
     session_id: &str,
     output_text: &str,
 ) -> Option<String> {
-    let data = read_all_sessions(root);
-    let sess = data
-        .pointer(&format!("/sessions/{session_id}"))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let sess = read_single_session(root, session_id);
     let dirty_len = sess
         .get("dirtyFiles")
         .and_then(|v| v.as_array())
@@ -1257,7 +1321,7 @@ pub fn check_subagent_stop_gate(
                     ));
                 }
                 return Some(format!(
-                    "[subagent-stop-gate] Tệp C# vừa sửa chưa qua kiểm tra biên dịch/LSP: {files_arg}. Hãy chạy `cogain-lsp check {files_arg}` hoặc `dotnet build <csproj> --no-restore` trước khi bàn giao; nếu bị chặn/dừng dở hãy ghi rõ `[blocked]` hoặc `partial`."
+                    "[subagent-stop-gate] Tệp C# vừa sửa chưa qua kiểm tra biên dịch/LSP: {files_arg}. Hãy chạy `cogain-lsp check {files_arg}` hoặc `bash backend/fast-build.sh <Svc>.API.csproj` trước khi bàn giao; nếu bị chặn/dừng dở hãy ghi rõ `[blocked]` hoặc `partial`."
                 ));
             }
         }

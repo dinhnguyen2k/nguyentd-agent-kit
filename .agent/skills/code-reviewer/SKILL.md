@@ -33,5 +33,5 @@ metadata:
 - **Stateless & Scale**: no process-memory/static mutable workflow state (`AsyncLocal`/mutable Dicts on Scoped services); distributed lock/idempotency for multi-replica jobs.
 
 ## Focused Checklists (`references/checklist/`)
-1. [Correctness](./references/checklist/correctness.md) | 2. [Security](./references/checklist/security.md) | 3. [Performance](./references/checklist/performance.md) | 4. [Code Quality](./references/checklist/code-quality.md)
+1. [Correctness](./references/checklist/correctness.md) (incl. `Blast Radius B1..B5` for high-risk/governed changes & `Legitimate-State Test`) | 2. [Security](./references/checklist/security.md) | 3. [Performance](./references/checklist/performance.md) | 4. [Code Quality](./references/checklist/code-quality.md) (incl. 3-branch warning comment rule)
 5. [Testing](./references/checklist/testing.md) | 6. [Documentation](./references/checklist/documentation.md) | 7. [Logic & Hallucinations](./references/checklist/logic-hallucinations.md) | 8. [Prompt Engineering](./references/checklist/prompt-engineering-review.md) | 9. [UI-UX](./references/checklist/ui-ux.md)

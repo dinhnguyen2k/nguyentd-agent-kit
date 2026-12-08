@@ -9,7 +9,7 @@ use crate::lifecycle::{
     query_warm_lsp_check, record_lsp_outcome, record_session_bg_task, record_session_dispatch,
     record_session_edit, record_session_slice_completed, record_session_swarm_active,
     record_session_ui_evidence, reset_session_turn_counters, run_post_edit_tsx_ux_check,
-    update_session_todo_state,
+    safe_session_filename, update_session_todo_state,
 };
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const AGY_SESSIONS_REL: &str = ".agent/scratch/.runtime/agy-sessions.json";
+const AGY_SESSIONS_DIR_REL: &str = ".agent/scratch/.runtime/agy-sessions";
 const AGY_SESSION_TTL_MS: u128 = 16 * 60 * 60 * 1000;
 
 fn now_ms() -> u128 {
@@ -160,23 +161,77 @@ fn read_transcript_head_lines(
     lines
 }
 
-fn cache_agy_conv_role(root: &Path, conv_id: &str, role: &str, worker_name: Option<&str>) {
-    let mut state = load_agy_sessions(root);
-    let Some(convs) = state
-        .as_object_mut()
-        .and_then(|o| o.entry("conversations").or_insert_with(|| json!({})).as_object_mut())
-    else {
-        return;
-    };
-    let mut obj = json!({
-        "role": role,
-        "updatedAt": now_ms() as u64
-    });
-    if let Some(wn) = worker_name {
-        obj["workerName"] = json!(wn);
+fn agy_conv_path(root: &Path, conv_id: &str) -> PathBuf {
+    root.join(AGY_SESSIONS_DIR_REL)
+        .join(format!("{}.json", safe_session_filename(conv_id)))
+}
+
+fn load_agy_conv_state(root: &Path, conv_id: &str) -> Value {
+    let cid = conv_id.trim();
+    if cid.is_empty() {
+        return json!({ "usedSwarmNames": [] });
     }
-    convs.insert(conv_id.to_string(), obj);
-    save_agy_sessions(root, &state);
+    let now = now_ms();
+    let p = agy_conv_path(root, cid);
+    if let Ok(raw) = fs::read_to_string(&p) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if val.is_object() {
+                let ts = val.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0) as u128;
+                if ts > 0 && now.saturating_sub(ts) > AGY_SESSION_TTL_MS {
+                    let _ = fs::remove_file(&p);
+                    return json!({ "usedSwarmNames": [] });
+                }
+                return val;
+            }
+        }
+    }
+    // Legacy fallback from shared agy-sessions.json
+    let legacy_p = root.join(AGY_SESSIONS_REL);
+    if let Ok(raw) = fs::read_to_string(&legacy_p) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            let mut out = val
+                .pointer(&format!("/conversations/{cid}"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            if let Some(names) = val.pointer(&format!("/usedSwarmNames/{cid}/names")).cloned() {
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("usedSwarmNames".to_string(), names);
+                }
+            }
+            let ts = out.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0) as u128;
+            if !(ts > 0 && now.saturating_sub(ts) > AGY_SESSION_TTL_MS) && !out.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+                return out;
+            }
+        }
+    }
+    json!({ "usedSwarmNames": [] })
+}
+
+fn save_agy_conv_state(root: &Path, conv_id: &str, val: &Value) {
+    let p = agy_conv_path(root, conv_id);
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = p.with_extension(format!("json.{}.tmp", std::process::id()));
+    if let Ok(mut f) = OpenOptions::new().create(true).truncate(true).write(true).open(&tmp) {
+        let _ = f.write_all(serde_json::to_string_pretty(val).unwrap_or_default().as_bytes());
+        let _ = f.write_all(b"\n");
+        let _ = fs::rename(&tmp, &p);
+    }
+}
+
+fn cache_agy_conv_role(root: &Path, conv_id: &str, role: &str, worker_name: Option<&str>) {
+    let mut state = load_agy_conv_state(root, conv_id);
+    if !state.is_object() {
+        state = json!({});
+    }
+    let obj = state.as_object_mut().unwrap();
+    obj.insert("role".to_string(), json!(role));
+    obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
+    if let Some(wn) = worker_name {
+        obj.insert("workerName".to_string(), json!(wn));
+    }
+    save_agy_conv_state(root, conv_id, &state);
 }
 
 fn resolve_role_from_transcript_path(transcript: &Path) -> Option<(String, Option<String>)> {
@@ -220,11 +275,8 @@ fn resolve_agy_conversation_role(root: &Path, conv_id: &str) -> Option<String> {
     if conv_id.is_empty() {
         return None;
     }
-    let state = load_agy_sessions(root);
-    if let Some(cached) = state
-        .pointer(&format!("/conversations/{conv_id}/role"))
-        .and_then(|v| v.as_str())
-    {
+    let state = load_agy_conv_state(root, conv_id);
+    if let Some(cached) = state.get("role").and_then(|v| v.as_str()) {
         if cached == "main" {
             return None;
         }
@@ -267,6 +319,7 @@ fn record_hook_friction(root: &Path, kind: &str, role: &str, rule_id: &str, targ
     let snip_target: String = target.chars().take(240).collect();
     let snip_summary: String = summary.chars().take(240).collect();
     let entry = json!({
+        "v": 2,
         "ts": format!("{ts_secs}"),
         "kind": kind,
         "role": role,
@@ -299,47 +352,6 @@ fn is_known_role(role: &str) -> bool {
             | "backend-specialist"
             | "frontend-specialist"
     )
-}
-
-fn load_agy_sessions(root: &Path) -> Value {
-    let p = root.join(AGY_SESSIONS_REL);
-    let Ok(raw) = fs::read_to_string(&p) else {
-        return json!({ "conversations": {}, "pendingDispatches": [], "usedSwarmNames": {} });
-    };
-    let mut val: Value = serde_json::from_str(&raw).unwrap_or_else(|_| {
-        json!({ "conversations": {}, "pendingDispatches": [], "usedSwarmNames": {} })
-    });
-    let now = now_ms();
-    if let Some(convs) = val.get_mut("conversations").and_then(|v| v.as_object_mut()) {
-        let stale: Vec<String> = convs
-            .iter()
-            .filter_map(|(k, v)| {
-                let ts = v.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0) as u128;
-                if ts > 0 && now.saturating_sub(ts) > AGY_SESSION_TTL_MS {
-                    Some(k.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for k in stale {
-            convs.remove(&k);
-        }
-    }
-    val
-}
-
-fn save_agy_sessions(root: &Path, val: &Value) {
-    let p = root.join(AGY_SESSIONS_REL);
-    if let Some(parent) = p.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let tmp = p.with_extension(format!("json.{}.tmp", std::process::id()));
-    if let Ok(mut f) = OpenOptions::new().create(true).truncate(true).write(true).open(&tmp) {
-        let _ = f.write_all(serde_json::to_string_pretty(val).unwrap().as_bytes());
-        let _ = f.write_all(b"\n");
-        let _ = fs::rename(&tmp, &p);
-    }
 }
 
 fn extract_agy_tool(payload: &Value) -> (String, Value) {
@@ -556,9 +568,9 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
             .unwrap_or("default");
         let names = compute_swarm_names(&args);
         if !names.is_empty() {
-            let state = load_agy_sessions(&root);
+            let state = load_agy_conv_state(&root, conv_id);
             let dup = state
-                .pointer(&format!("/usedSwarmNames/{conv_id}/names"))
+                .get("usedSwarmNames")
                 .and_then(|v| v.as_array())
                 .and_then(|arr| {
                     names
@@ -923,19 +935,14 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                         let names = compute_swarm_names(&args);
                         if !names.is_empty() {
                             record_session_swarm_active(&root, conv_id, &names, true);
-                            let mut state = load_agy_sessions(&root);
+                            let mut state = load_agy_conv_state(&root, conv_id);
+                            if !state.is_object() {
+                                state = json!({});
+                            }
                             if let Some(arr) = state
                                 .as_object_mut()
                                 .unwrap()
                                 .entry("usedSwarmNames")
-                                .or_insert_with(|| json!({}))
-                                .as_object_mut()
-                                .unwrap()
-                                .entry(conv_id.to_string())
-                                .or_insert_with(|| json!({ "names": [] }))
-                                .as_object_mut()
-                                .unwrap()
-                                .entry("names")
                                 .or_insert_with(|| json!([]))
                                 .as_array_mut()
                             {
@@ -945,7 +952,8 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                                     }
                                 }
                             }
-                            save_agy_sessions(&root, &state);
+                            state["updatedAt"] = json!(now_ms() as u64);
+                            save_agy_conv_state(&root, conv_id, &state);
                         }
                     }
                 } else if sw_action.eq_ignore_ascii_case("kill") {
@@ -1725,15 +1733,20 @@ mod tests {
             },
             "toolResult": { "output": "{\"status\":\"added\",\"name\":\"be1-seed\"}" }
         }));
-        let wf_raw = fs::read_to_string(root.join(".agent/scratch/.runtime/workflow-state.json")).unwrap();
-        let wf: Value = serde_json::from_str(&wf_raw).unwrap();
-        let workers = wf
-            .pointer(&format!("/sessions/{conv}/activeSwarmWorkers"))
+        let sessions = crate::lifecycle::read_all_active_sessions(&root);
+        let workers = sessions
+            .get(conv)
+            .and_then(|s| s.get("activeSwarmWorkers"))
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
-        let _ = fs::remove_dir_all(&root);
         assert!(workers.iter().any(|v| v.as_str() == Some("be1-seed")));
+
+        record_hook_friction(&root, "guard-deny", "main", "R1-test-runner", "dotnet test", "blocked");
+        let fric_raw = fs::read_to_string(root.join(".agent/reports/agent-friction.jsonl")).unwrap();
+        let fric_val: Value = serde_json::from_str(fric_raw.lines().last().unwrap()).unwrap();
+        assert_eq!(fric_val.get("v").and_then(|v| v.as_u64()), Some(2));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

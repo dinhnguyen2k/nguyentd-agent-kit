@@ -454,6 +454,12 @@ pub fn run(args: &[String]) -> i32 {
     };
 
     let mut warnings = Vec::new();
+    let has_any_series = [&b, &a, &r]
+        .iter()
+        .any(|s| matches!(s, Some((_, n, _, _)) if *n > 0));
+    if !has_any_series {
+        warnings.push("Không có dữ liệu mẫu hợp lệ nào trong file đầu vào".to_string());
+    }
     for (label, stats) in [("before", &b), ("after", &a), ("runs", &r)] {
         if let Some((_, n, _, spread)) = stats {
             if *n < 7 {
@@ -464,6 +470,16 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
     }
+    let verdict = if warnings.is_empty() && has_any_series {
+        "conclusive"
+    } else {
+        "inconclusive"
+    };
+    let verdict_reason = if warnings.is_empty() {
+        "Đủ kích thước mẫu tối thiểu (n >= 7) và biên độ ổn định (<= 15%)".to_string()
+    } else {
+        warnings.join("; ")
+    };
 
     let payload = json!({
         "schema_version": SCHEMA_VERSION,
@@ -474,6 +490,8 @@ pub fn run(args: &[String]) -> i32 {
             "after": a.map(|x| x.0),
             "runs": r.map(|x| x.0),
             "delta_median_pct": delta_pct,
+            "verdict": verdict,
+            "verdict_reason": verdict_reason,
             "warnings": warnings
         }],
         "changes": [],

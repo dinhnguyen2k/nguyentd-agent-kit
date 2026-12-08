@@ -22,17 +22,17 @@ $ARGUMENTS
 
 ## 🟢 PHASE 1: Forensic Discovery & RCA (The "Crime Scene")
 
-**Skill**: `debug`
+**Công cụ**: `cogain-fast why` / `cogain-fast append-error` / `cogain-fast inventory`
 **Mission**: Isolate the exact point of failure and formulate a hypothesis from existing evidence and static code-path tracing.
 
 - **Action**: Read the Stack Trace or Terminal Logs. Trace **toàn trình chuỗi gọi, ranh giới giao dịch/bù trừ/retry, bộ nhớ đệm và sự kiện bất đồng bộ** từ đầu đến cuối thay vì dừng ngay ở dòng báo lỗi đầu tiên (`file:line`).
 - **Action**: Quét nhanh các hàm/dịch vụ anh em dùng cùng mẫu trong phân hệ (`rg` hoặc `cogain-fast inventory --mode callers --symbol <Tên>`) để phát hiện luôn các điểm khác mắc cùng một lỗi gốc.
 - **Action**: Use "The 5 Whys" to form a hypothesis about the root cause.
-- **Error Log Lookup**: Tra cứu nhanh `.planning/errors/ERRORS.md` bằng `cogain-fast append-error search --query "<từ khóa>"` để kế thừa nguyên nhân gốc nếu là lỗi hệ thống lặp lại.
+- **Why & Error Log Lookup**: Với lỗi hồi quy hoặc workaround lạ, chạy `cogain-fast why <file:line>` để truy xuất lịch sử thay đổi và tra cứu `.planning/errors/ERRORS.md` bằng `cogain-fast append-error search --query "<từ khóa>"`.
 
 ## 🟡 PHASE 2: Strategic Instrumentation (If needed)
 
-**Skill**: `debug`
+**Công cụ**: `cogain-fast why` / `cogain-fast append-error` / `cogain-fast inventory`
 **Mission**: Gather more evidence if the root cause is unclear.
 
 - **Action**: Suggest strategic debug logging or inspection points.
@@ -53,7 +53,7 @@ $ARGUMENTS
 **Execution role**: `backend-specialist` or `frontend-specialist`
 **Mission**: Apply the targeted fix based on `debug` analysis.
 
-- **Correction**: Apply the smallest root-cause fix; add defensive code only when it preserves the intended contract.
+- **Correction**: Áp `Legitimate-State Test` (tách rạch ròi dữ liệu biên ngoài/DB cũ xử lý lỗi tường minh với bất biến nội bộ không che bằng fallback) và sửa đúng nguyên nhân gốc nhỏ nhất; nếu nguyên nhân gốc nằm ngoài `allowed_paths` thì báo Main.
 - **Gate**: Chỉ sửa khi user yêu cầu implementation; test do `test-author` sở hữu (`R2`, hiện đang tạm khóa tự động theo `AI_RULES.md` §6), không để production writer sửa test.
 
 ## 🔴 PHASE 4: Post-Fix Check & Post-Mortem

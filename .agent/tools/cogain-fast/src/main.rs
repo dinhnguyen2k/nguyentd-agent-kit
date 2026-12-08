@@ -17,6 +17,7 @@ mod inventory;
 mod lifecycle;
 mod lsp_daemon;
 mod ops;
+mod ocelot_keys;
 mod parity;
 mod pg_readonly;
 mod prune_state;
@@ -30,6 +31,7 @@ mod ui_audit;
 mod ui_evidence;
 mod ui_mcp;
 mod validate_system;
+mod why;
 
 use common::{EXIT_INVALID_ARGS, EXIT_OK};
 use std::env;
@@ -49,6 +51,7 @@ Subcommands:
   check-parity        Kiểm tra parity BE enum <-> FE enum hoặc tương thích .proto
   inspect-hooks       Quét hook virtual của BaseService và nơi đang override
   inventory           Quét codebase (8 mode: hotspots | mechanisms | git-author | callers | agent-system | frontend-ux-drift | candidates | health)
+  why                 Truy xuất lịch sử \"vì sao\" của đoạn mã (git log, ERRORS.md, ADR, exemplar, tùy chọn --remote MR)
   detect-servers      Dò song song các dev server frontend (3001..3007)
   scan-linq           Quét tối ưu LINQ/Collection C# trong backend/src
   audit-archetype     Kiểm tra archetype & 5 bất biến Cogain trên .ts/.tsx/.cs
@@ -62,6 +65,7 @@ Subcommands:
   summarize-friction  Tổng hợp agent-friction.jsonl, boundary-guard.log & allowlist
   report-context      Đo ngân sách ngữ cảnh từ context-budget.json
   pg-readonly         Truy vấn PostgreSQL chỉ đọc qua psql (tables|columns|indexes|constraints|sample|explain|query)
+  ocelot-keys         Khai báo route Ocelot qua CacheKeys của <Svc>.API (list|add [--merge]) mà không lộ appsettings
   pg-dev-exec         Thực thi file SQL bulk an toàn trên DB *_dev qua psql (ON_ERROR_STOP, 1 transaction)
   check-dispatch      Kiểm pre-flight & chống chồng lấn allowed_paths trước khi dispatch specialist
   api-probe           Gửi HTTP GET chỉ đọc tới dev API loopback kèm redact secret
@@ -72,7 +76,7 @@ Subcommands:
   gitlab-mr           Quản lý GitLab MR + cổng biên dịch cục bộ (inspect|draft-description|check-auth|submit|merge|watch-pipeline)
   gitlab-tag          Gắn release tag theo đợt tối đa 4 tag từ checklist MR đã merge
   guard               Kiểm tra ranh giới R1-R10 cho Write/Bash/ApplyPatch
-  task-contract       Đọc & suy xuất manifest v2, identity, freeze & supersession
+  task-contract       Đọc & suy xuất manifest v2, identity & freeze
   dispatch-contract   Kiểm tra assignment khớp task-contract trước khi dispatch
   ci-evidence         Engine bằng chứng bất biến cho ci-parity.sh
   validate-ui-evidence Xác thực JSON evidence & PNG từ UI Playwright gate
@@ -142,6 +146,7 @@ fn main() {
         "check-parity" => parity::run(&args[1..]),
         "inspect-hooks" => hooks::run(&args[1..]),
         "inventory" => inventory::run(&args[1..]),
+        "why" => why::run(&args[1..]),
         "detect-servers" => servers::run(&args[1..]),
         "scan-linq" => scan_linq::run(&args[1..]),
         "audit-archetype" => archetype::run(&args[1..]),
@@ -155,6 +160,7 @@ fn main() {
         "summarize-friction" => ops::run_summarize_friction(&args[1..]),
         "report-context" => ops::run_report_context(&args[1..]),
         "pg-readonly" => pg_readonly::run(&args[1..]),
+        "ocelot-keys" => ocelot_keys::run(&args[1..]),
         "pg-dev-exec" => pg_readonly::run_dev_exec(&args[1..]),
         "check-dispatch" => dispatch_check::run(&args[1..]),
         "api-probe" => api_probe::run(&args[1..]),

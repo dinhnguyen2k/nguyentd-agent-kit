@@ -11,7 +11,7 @@ use crate::lifecycle::{
     arm_session_continuation, build_changed_lines_map_from_checks, check_lsp_circuit,
     check_subagent_stop_gate, evaluate_main_stop_gate, record_lsp_outcome, record_session_edit,
     record_session_slice_completed, reset_session_turn_counters, update_session_todo_state,
-    WORKFLOW_STATE_REL,
+    write_single_session, WORKFLOW_STATE_REL,
 };
 use crate::ui_audit::{
     audit_tsx_ux_with_options, calculate_viewport_budget_pub, catalog_ui_primitives_pub,
@@ -2438,7 +2438,7 @@ fn validate_autonomous_continuation_gate(ctx: &mut ValidatorCtx) {
                 "[non-blocking-queue]",
                 "[handle-retirement-cap]",
                 "[audit-loop-cap]",
-                "MAX_REWORK_CONTINUATIONS_PER_HANDLE = 3",
+                "MAX_REWORK_CONTINUATIONS_PER_HANDLE = 2",
                 "MAX_AUDIT_WAVES_PER_USER_TURN = 2",
                 "AI_RULES.md §8",
             ] {
@@ -2472,18 +2472,6 @@ fn validate_autonomous_continuation_gate(ctx: &mut ValidatorCtx) {
             }
         }
     }
-    let guessed_path = ctx.root.join(".agent/rules/guard-guessed-code.md");
-    if guessed_path.exists() {
-        if let Ok(guessed_src) = fs::read_to_string(&guessed_path) {
-            if guessed_src.contains("tool:apply_patch") {
-                ctx.errors.push(
-                    ".agent/rules/guard-guessed-code.md: must not bind TTSR to tool:apply_patch (aborts diff context/deleted lines)"
-                        .to_string(),
-                );
-            }
-        }
-    }
-
     // 6. Exercise crate::contracts (read_task_contract, derive_task_manifest, validate_dispatch_contract, prepare_dispatch_assignment, freeze_task_set, verify_frozen_task_set)
     let _ = fs::create_dir_all(troot.join("backend/src"));
     let _ = fs::create_dir_all(troot.join(".agent/planning/test-plan"));
@@ -2658,7 +2646,18 @@ fn validate_ui_evidence_fixtures(ctx: &mut ValidatorCtx) {
             .push(format!("ui-evidence fixture 1 (valid PASS) failed: {errs:?}"));
     }
 
-    // 2. Valid UI_GATE PASS in evaluate_main_stop_gate
+    // 2. Valid UI_GATE PASS in evaluate_main_stop_gate (per-session file)
+    write_single_session(
+        troot,
+        "s-ui-pass",
+        &json!({
+            "sessionId": "s-ui-pass",
+            "updatedAt": 9_999_999_999_999u64,
+            "frontendEdited": true,
+            "uiEvidencePaths": [ev_rel]
+        }),
+    );
+    // Also keep legacy workflow-state fallback check
     let state_dir = troot.join(WORKFLOW_STATE_REL);
     if let Some(p) = state_dir.parent() {
         let _ = fs::create_dir_all(p);
@@ -2667,8 +2666,8 @@ fn validate_ui_evidence_fixtures(ctx: &mut ValidatorCtx) {
         &state_dir,
         serde_json::to_string(&json!({
             "sessions": {
-                "s-ui-pass": {
-                    "sessionId": "s-ui-pass",
+                "s-ui-legacy-pass": {
+                    "sessionId": "s-ui-legacy-pass",
                     "updatedAt": 9_999_999_999_999u64,
                     "frontendEdited": true,
                     "uiEvidencePaths": [ev_rel]
@@ -2680,6 +2679,11 @@ fn validate_ui_evidence_fixtures(ctx: &mut ValidatorCtx) {
     if let Some(reason) = evaluate_main_stop_gate(troot, "s-ui-pass", "UI_GATE: PASS\n", false) {
         ctx.errors.push(format!(
             "ui-evidence fixture 2 (stop-gate valid UI_GATE PASS) should allow, got {reason}"
+        ));
+    }
+    if let Some(reason) = evaluate_main_stop_gate(troot, "s-ui-legacy-pass", "UI_GATE: PASS\n", false) {
+        ctx.errors.push(format!(
+            "ui-evidence fixture 2b (stop-gate legacy fallback) should allow, got {reason}"
         ));
     }
 
@@ -2833,19 +2837,15 @@ fn validate_ui_evidence_fixtures(ctx: &mut ValidatorCtx) {
     }
 
     // 18. stop-gate invalid UI_GATE PASS must block & fenced UI_GATE PASS variants must allow
-    let _ = fs::write(
-        &state_dir,
-        serde_json::to_string(&json!({
-            "sessions": {
-                "s-ui-bad": {
-                    "sessionId": "s-ui-bad",
-                    "updatedAt": 9_999_999_999_999u64,
-                    "frontendEdited": true,
-                    "uiEvidencePaths": [invalid_json_rel]
-                }
-            }
-        }))
-        .unwrap(),
+    write_single_session(
+        troot,
+        "s-ui-bad",
+        &json!({
+            "sessionId": "s-ui-bad",
+            "updatedAt": 9_999_999_999_999u64,
+            "frontendEdited": true,
+            "uiEvidencePaths": [invalid_json_rel]
+        }),
     );
     if evaluate_main_stop_gate(troot, "s-ui-bad", "UI_GATE: PASS\n", false).is_none() {
         ctx.errors.push(

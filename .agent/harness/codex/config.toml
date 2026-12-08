@@ -8,5 +8,5 @@ sandbox_mode = "workspace-write"
 # Bật hệ thống hooks của Codex CLI (PreToolUse qua .codex/hooks.json).
 # Lưu ý: các phiên bản Codex CLI cũ chưa hỗ trợ khóa này có thể bỏ qua hoặc cần nâng cấp CLI;
 # khi chạy không có hook, luôn đối chiếu staged diff bằng:
-#   node .agent/scripts/agent-lifecycle-core.mjs --check-staged --sandbox
+#   cogain-fast lifecycle --check-staged
 hooks = true

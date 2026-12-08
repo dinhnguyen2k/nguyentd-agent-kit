@@ -34,7 +34,7 @@ Tương đương slash command:
 | `debug`           | Gặp lỗi khó sửa? Soi log, tra `ERRORS.md` và truy vết luồng gọi theo bằng chứng.                     |
 | `e2e`             | Chạy E2E Playwright trọn vòng đời (Preflight - Build qua verifier nếu cũ - Khởi chạy BE an toàn & FE - Quay video - Dọn sạch). |
 | `health`          | Đánh giá chỉ đọc về độ ổn định lâu dài: điểm nóng, nợ kỹ thuật, lỗi lặp, lộ trình trả nợ.           |
-| `merge-gate`      | Kiểm tra trước merge theo yêu cầu rõ ràng (on-demand): review theo rubric D1-D10, 4 câu hỏi cốt lõi và chạy CI parity khi được cấp quyền. |
+| `merge-gate`      | Kiểm tra trước merge theo yêu cầu rõ ràng (on-demand): review theo rubric D1-D11, 4 câu hỏi cốt lõi và chạy CI parity khi được cấp quyền. |
 | `orchestrate`     | Route task theo AI_RULES sang backend-specialist, frontend-specialist, hoặc dual-domain flow khi cần. |
 | `plan`            | Lập kế hoạch và khóa hợp đồng thực thi trước khi viết code.                                           |
 | `upgrade-agent`   | Nâng cấp hệ thống agent trong phiên bảo trì riêng (chẩn đoán ma sát, đẩy xuống guard, tỉa tài liệu, validate & sync). |

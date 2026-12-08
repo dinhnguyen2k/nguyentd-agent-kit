@@ -266,7 +266,7 @@ echo "  claude      : hook thật (.agent/harness/claude/settings.json -> hook-e
 echo "  codex       : hook thật (.agent/harness/codex/hooks.json -> hook-entry.mjs: PreToolUse) + config.toml"
 echo "  omp         : hook thật (.agent/harness/omp/hooks/pre/boundary-guard.ts -> tool_call)"
 echo "  agy         : hook thật (.agent/harness/agy/hooks.json -> PreToolUse/PostToolUse/PreInvocation/Stop)"
-echo "  git/cli     : node .agent/scripts/agent-lifecycle-core.mjs --check-staged [--sandbox]"
+echo "  git/cli     : cogain-fast lifecycle --check-staged"
 echo
 if (( fail )); then
   echo "KHÔNG ĐỒNG BỘ. Chạy lại không kèm --check để sửa."

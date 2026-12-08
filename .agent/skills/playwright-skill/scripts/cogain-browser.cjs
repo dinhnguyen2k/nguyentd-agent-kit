@@ -7,6 +7,7 @@
  */
 'use strict';
 
+const http = require('node:http');
 const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -59,6 +60,7 @@ Options:
   --start-backend        Tự khởi chạy backend Aspire ở chế độ an toàn E2E nếu chưa chạy (probe/cdp-perf)
   --ensure-stack         Bật cả --start và --start-backend để tự chuẩn bị trọn stack local (probe/cdp-perf)
   --all                  Dò cả frontend, backend (/health, /health/ready) và freshness (detect-servers)
+  --doctor               Kiểm tra thêm HTTP Vite overlay và sẵn sàng auth (không lộ bí mật; tự bật --all)
   --ready-selector <css> Chờ phần tử này hiển thị trước khi xác nhận route (probe/cdp-perf)
   --source <csv>         Danh sách source_paths (cho draft-plan)
   --implementer <name>   Tên implementer (mặc định: frontend-specialist, cho draft-plan)
@@ -116,6 +118,7 @@ function parseArgs(argv) {
     start: false,
     startBackend: false,
     all: false,
+    doctor: false,
     readySelector: null,
     json: false,
   };
@@ -128,6 +131,10 @@ function parseArgs(argv) {
       opts.start = true;
       opts.startBackend = true;
     } else if (arg === '--all') opts.all = true;
+    else if (arg === '--doctor') {
+      opts.doctor = true;
+      opts.all = true;
+    }
     else if (arg === '--app' && argv[i + 1]) opts.app = argv[++i];
     else if (arg === '--route' && argv[i + 1]) opts.route = argv[++i];
     else if (arg === '--viewport' && argv[i + 1]) opts.viewport = argv[++i];
@@ -148,6 +155,9 @@ function parseArgs(argv) {
   if (opts.all && command !== 'detect-servers') {
     return { error: '--all chỉ dùng với detect-servers.', code: EXIT.INVALID_ARGS };
   }
+  if (opts.doctor && command !== 'detect-servers') {
+    return { error: '--doctor chỉ dùng với detect-servers.', code: EXIT.INVALID_ARGS };
+  }
   if (opts.readySelector && !['probe', 'cdp-perf'].includes(command)) {
     return { error: '--ready-selector chỉ dùng với probe hoặc cdp-perf.', code: EXIT.INVALID_ARGS };
   }
@@ -167,12 +177,79 @@ function parseArgs(argv) {
   return { opts };
 }
 
-async function detectServers(allMode = false, targetRoot = null) {
+function probeHttpGet(host, port, urlPath = '/', timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const req = http.request({ host, port, path: urlPath, method: 'GET', timeout: timeoutMs }, (res) => {
+      const chunks = [];
+      let total = 0;
+      res.on('data', (chunk) => {
+        if (total < 16384) {
+          chunks.push(chunk);
+          total += chunk.length;
+        }
+      });
+      res.on('end', () => {
+        resolve({
+          statusCode: res.statusCode ?? null,
+          body: Buffer.concat(chunks).toString('utf8').slice(0, 16384),
+          error: null,
+        });
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error(`Timeout ${timeoutMs}ms`)));
+    req.on('error', (error) => resolve({ statusCode: null, body: '', error: error.code || error.message }));
+    req.end();
+  });
+}
+
+async function runDoctorChecks(frontend, targetRoot) {
+  const viteChecks = await Promise.all(
+    (frontend || []).map(async (srv) => {
+      const res = await probeHttpGet('127.0.0.1', srv.port, '/', 1500);
+      const hasOverlay = /vite-error-overlay|__vite_error__|Internal server error/i.test(res.body || '');
+      const ok = !res.error && (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 400 && !hasOverlay;
+      return {
+        app: srv.app,
+        port: srv.port,
+        statusCode: res.statusCode,
+        hasViteOverlay: hasOverlay,
+        ok,
+        error: res.error,
+      };
+    }),
+  );
+  const driverPresent = fs.existsSync(path.join(SKILL_DIR, 'drivers', 'cogain-auth-driver.cjs'));
+  const hasAuthEnv = Boolean(process.env.COGAIN_E2E_USERNAME || process.env.COGAIN_E2E_PASSWORD || process.env.COGAIN_AUTH_COOKIE);
+  let hasLocalAuthFile = false;
+  if (targetRoot) {
+    try {
+      hasLocalAuthFile = fs.existsSync(path.join(targetRoot, '.agent', '.config')) &&
+        fs.readdirSync(path.join(targetRoot, '.agent', '.config')).some((n) => n.includes('e2e') || n.includes('auth'));
+    } catch {
+      hasLocalAuthFile = false;
+    }
+  }
+  const viteOk = viteChecks.every((c) => c.ok);
+  const authReady = driverPresent && (hasAuthEnv || hasLocalAuthFile);
+  return {
+    vite_checks: viteChecks,
+    auth_ready: {
+      driver_present: driverPresent,
+      env_or_local_config_present: hasAuthEnv || hasLocalAuthFile,
+      ready: authReady,
+    },
+    overall_ok: viteOk && driverPresent,
+  };
+}
+
+async function detectServers(allMode = false, targetRoot = null, doctorMode = false) {
   const frontend = await detectFrontendServers();
   if (!allMode) return frontend;
   const backend = await probeBackendServers();
   const freshness = targetRoot ? checkBackendFreshness(targetRoot) : null;
-  return { frontend, backend, freshness };
+  if (!doctorMode) return { frontend, backend, freshness };
+  const doctor = await runDoctorChecks(frontend, targetRoot);
+  return { frontend, backend, freshness, doctor };
 }
 
 function emit(opts, payload, exitCode) {
@@ -723,6 +800,7 @@ async function main() {
   if (
     process.argv[2] === 'detect-servers' &&
     !process.argv.includes('--all') &&
+    !process.argv.includes('--doctor') &&
     process.env.COGAIN_DISABLE_RUST !== '1'
   ) {
     const explicit = process.env.COGAIN_FAST_BIN ? process.env.COGAIN_FAST_BIN.trim() : '';
@@ -778,7 +856,7 @@ async function main() {
     );
   }
   if (opts.command === 'detect-servers') {
-    const result = await detectServers(opts.all, rootRes.root);
+    const result = await detectServers(opts.all, rootRes.root, opts.doctor);
     emit(
       opts,
       {
@@ -787,6 +865,7 @@ async function main() {
         scope: {
           command: 'detect-servers',
           all: opts.all,
+          doctor: opts.doctor,
           ports: Object.values(APP_PORTS),
         },
         findings: Array.isArray(result) ? result : [result],

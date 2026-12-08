@@ -20,7 +20,7 @@ Tài liệu này khóa giao thức lập kế hoạch, chia slice, giao việc (
 
 1. **Đọc đủ ngữ cảnh sống (Runtime Fact vs Pattern Authority)**:
    - Đọc mã nguồn trực tiếp tại điểm chạm, caller/consumer liên quan để nắm đúng hợp đồng đang chạy; **không sao chép pattern kiến trúc từ các tệp lân cận chưa kiểm định** (`AI_RULES.md` §3). Mọi cấu trúc thiết kế mới phải bám theo `.agent/contracts/archetype-exemplars.json` (có lưu ý trường `caution` nếu mẫu đang chờ dọn).
-   - **Kiểm tra thực tế miền trước khi chốt thiết kế**: (a) đọc trực tiếp file Entity/DTO hiện có để xác định rõ cột nằm ở header hay bảng con (không suy đoán); (b) xem nhanh `git log -n 10 --oneline -- <service/module>` để nắm thay đổi/quy ước vừa merge gần nhất; (c) kiểm tra `BaseService` / `AggregateShape` / `@shared/*` xem đã có sẵn helper/component chưa trước khi thiết kế mới.
+   - **Kiểm tra thực tế miền trước khi chốt thiết kế**: (a) đọc trực tiếp file Entity/DTO hiện có để xác định rõ cột nằm ở header hay bảng con (không suy đoán); (b) xem nhanh `git log -n 10 --oneline -- <service/module>` để nắm thay đổi/quy ước vừa merge gần nhất (và dùng `cogain-fast why <file:line>` khi gặp workaround lạ/lỗi hồi quy); (c) kiểm tra `BaseService` / `AggregateShape` / `@shared/*` xem đã có sẵn helper/component chưa trước khi thiết kế mới; (d) với thay đổi `governed`/rủi ro cao, đối chiếu `Blast Radius B1..B5` tại `.agent/skills/code-reviewer/references/checklist/correctness.md`.
    - Khi quy tắc nghiệp vụ có nhiều luồng song hành (tạo, cập nhật, tab con, import Excel, preview/submit, chuyển bước duyệt), bắt buộc đối chiếu hết tất cả các luồng cùng sở hữu quy tắc đó trước khi chốt recipe.
    - Khi bài toán cần kiểm kê rộng (`DEEP`), dùng `cogain-fast inventory` (`--mode hotspots|mechanisms|agent-system|frontend-ux-drift`) kết hợp `lsp` (`find_definition`, `find_references`) và `context7`.
 2. **5 Bất biến Nghiệp vụ Bắt buộc (khi tạo/mở rộng màn hình, form, luồng duyệt hoặc báo cáo)**:
@@ -75,7 +75,7 @@ Tài liệu này khóa giao thức lập kế hoạch, chia slice, giao việc (
    - `RequirementChange`: user đổi yêu cầu -> cập nhật TASK/version và supersede.
 2. **Giới hạn Vòng Rework (Thống nhất 1 chuẩn duy nhất)**:
    - Giao sửa tiếp theo cùng finding lặp lại tối đa **2 vòng** trên cùng contract; chạm 2 vòng không hội tụ phải dừng vá triệu chứng để Main đọc lại nguyên nhân gốc và chỉnh recipe (hoặc đưa Vùng Đỏ vào `Hộp thư Quyết định`).
-   - Tổng số lượt continuation trên cùng một agent handle (`write agent://<handle>`) tối đa **3 vòng** (hoặc dưới ~90 turn tích lũy theo `workflow-context.ts`). Chạm ngưỡng 3 vòng -> nghỉ hưu handle cũ, ghi gọn 5 trường `Phase Snapshot` và chuyển sang worker sạch mới.
+   - Tổng số lượt continuation trên cùng một agent handle (`write agent://<handle>`) tối đa **2 vòng** (hoặc dưới ~90 turn tích lũy theo `workflow-context.ts`). Chạm ngưỡng 2 vòng -> nghỉ hưu handle cũ, ghi gọn 5 trường `Phase Snapshot` và chuyển sang worker sạch mới.
 3. **Miễn & Bắt buộc Tăng `contract_version`**:
    - **`BuildFix` thuần túy**: chỉ sửa lỗi compile/syntax trong đúng `allowed_paths` và `acceptance` gốc, không thay đổi `execution.changes` -> được gửi delta inline gọn mà không tăng `contract_version`.
    - Mọi thay đổi nội dung thực thi (`execution.changes`, `allowed_paths`, `acceptance`, `mapping`): bắt buộc tăng `contract_version`, cập nhật `task-lifecycle`, đánh dấu `superseded_by` cho packet cũ và không resume bản `closed`/`blocked`/`archived`/`superseded`.

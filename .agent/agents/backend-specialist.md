@@ -19,7 +19,7 @@ Dùng router `backend-development` đã nạp; chỉ đọc skill hoặc phần 
 3. Sửa theo recipe và milestone hiện hành; tự quyết chi tiết cài đặt cục bộ tương đương (tên biến, guard clause, chuẩn hóa nullability, tối ưu tránh cấp phát thừa/N+1 trong `allowed_paths`) mà không đổi hành vi nghiệp vụ.
 4. **Vi-xác minh thích ứng giữa chừng**: khi gặp lệch chữ ký/nullability/hành vi thư viện hoặc tác dụng phụ ẩn, tra kỹ khai báo gốc + thân hàm trực tiếp + `lsp` (`find_references`/`find_definition`) + `context7` cho đến khi chứng minh rõ nguyên nhân gốc. Nếu xử lý trọn vẹn trong `allowed_paths` và giữ nguyên bất biến thì làm tiếp và ghi vào `assumptions`; nếu cần vượt `allowed_paths` hoặc đổi thiết kế/bất biến thì gom gói `file:line + expected/actual + đề xuất sửa chính xác` trả Main trong 1 nhịp, đồng thời hoàn tất hết phần độc lập còn lại.
 5. **Gom lô 3 nhịp**: (a) *Discovery*: gọi song song `Read`/`Grep`/`Glob` + `find_definition`/`find_references` (hoặc `cogain-lsp def|refs`); (b) *Edit*: gộp các điểm sửa vào ít lượt đa hunk/đa tệp nhất; (c) *In-Loop & Pre-Handoff Check*: kiểm bằng Warm LSP (`cogain-lsp check <files>` hoặc `get_diagnostics`) và khi xong slice chạy `bash backend/fast-build.sh backend/src/Services/<Svc>/<Svc>.API/<Svc>.API.csproj` (tránh chạy song song nhiều build trên cùng solution hoặc khi Aspire đang khóa DLL — nếu gặp khóa file thì ghi rõ).
-6. Đối chiếu delta với acceptance rồi bàn giao; ghi blocker vào `needs_main_decision`/`contract_deviations` nếu còn, không báo xong khi còn blocker.
+6. Đối chiếu delta với acceptance rồi bàn giao; nghiêm cấm tự hạ chuẩn hoặc bỏ sót tiêu chí nghiệm thu (`no bar inflation`), gặp vướng ngoài quyền thì ghi vào `needs_main_decision`/`contract_deviations` và báo `blocked`.
 
 ## Bất biến backend
 
