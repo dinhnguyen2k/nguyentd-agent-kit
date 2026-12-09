@@ -18,7 +18,8 @@
         "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/Production/TeamLoanService.cs",
         "backend/src/Services/CRM/CRM.Data/Entities/Marketing/Partner/BusinessPartner.cs",
         "backend/src/Services/CRM/CRM.Services/Implement/Marketing/BusinessPartnerService.cs",
-        "backend/src/Services/MasterData/MasterData.Services/Implement/Project/ProjectService.cs"
+        "backend/src/Services/MasterData/MasterData.Services/Implement/Project/ProjectService.cs",
+        "backend/src/Services/HR/HR.Services/Validation/HR/EmployeeContractValidators.cs"
       ],
       "caution": [
         "TeamLoanService.cs đang có nợ cũ chờ Đường ray 2 dọn: KHÔNG copy `public override GetById/GetAll/GetPaged`, KHÔNG tự sinh mã bằng `_redisAutoIncrement` trong `BeforeCreateAsync`, KHÔNG gọi gRPC snapshot thủ công hay `catch` nuốt lỗi (phải dùng hook `BaseService` + `AggregateSnapshotService` + bật `EnableWorkItemEditGuard`).",
@@ -35,7 +36,8 @@
       "anti_exemplars_notes": [
         "Cấm tự dựng cột id: 'actions' hoặc state DeleteConfirm rời rạc; phải truyền rowActions (RowActionsConfig) vào CustomTable.",
         "Cấm dùng .catch('') hoặc .catch(1) trong SearchSchema gây tràn query param rỗng lên URL; dùng .optional() và đặt default khi đọc.",
-        "Cấm import qua barrel @shared/components, @shared/hooks, @shared/services; import trực tiếp từng file định nghĩa."
+        "Cấm import qua barrel @shared/components, @shared/hooks, @shared/services; import trực tiếp từng file định nghĩa.",
+        "Backend: cấm viết tay stateless DTO validation trong Service thay cho AbstractValidator<TDto>, và cấm tách micro-partial Service file ngoài whitelist (.Method/.Import/.Export/.Excel/.Print) thay vì chia #region trong *Service.cs."
       ],
       "invariants": [
         "Tuân thủ phân lớp API -> Services -> Repositories -> Data và trả về Result<T> từ Service.",

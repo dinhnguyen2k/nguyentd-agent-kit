@@ -2449,6 +2449,52 @@
         },
         "tool_name": "Bash"
       }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-micro-partial-service",
+      "id": "R10-invalid-micro-partial-service-write",
+      "payload": {
+        "tool_input": {
+          "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
+          "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderService.PublicSubmit.cs"
+        },
+        "tool_name": "write_file"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R10-valid-partial-service-method-write",
+      "payload": {
+        "tool_input": {
+          "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
+          "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderService.Method.cs"
+        },
+        "tool_name": "write_file"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R10-valid-partial-service-import-write",
+      "payload": {
+        "tool_input": {
+          "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
+          "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderService.Import.cs"
+        },
+        "tool_name": "write_file"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R10-valid-edit-existing-partial-service",
+      "payload": {
+        "tool_input": {
+          "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderService.Closing.cs",
+          "Replacement": "public void Close() { /* ok */ }",
+          "Target": "public void Close() {}"
+        },
+        "tool_name": "edit_file"
+      }
     }
   ],
   "description": "Regression fixtures for Cogain Boundary Guard (R1-R7, R9-R10, inline escalation, build-allowed verification, and allowlist TTL).",

@@ -427,7 +427,12 @@ fn verify_control_ref_exists(root: &Path, control_type: &str, control_ref: &str)
         return Err("--control-ref không được rỗng khi control.type != 'none'".to_string());
     }
     if control_type == "r10" {
-        if matches!(trimmed, "R10-no-cross-service-data-using" | "R10-missing-static-asset") {
+        if matches!(
+            trimmed,
+            "R10-no-cross-service-data-using"
+                | "R10-missing-static-asset"
+                | "R10-no-micro-partial-service"
+        ) {
             return Ok(());
         }
         let reg_path = root.join(".agent/contracts/agent-registry.json");

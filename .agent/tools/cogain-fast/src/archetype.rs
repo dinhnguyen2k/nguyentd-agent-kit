@@ -41,6 +41,7 @@ fn audit_file_invariants(rel: &str, text: &str) -> Vec<Value> {
     static HR_CONFIRMED_RE: OnceLock<Regex> = OnceLock::new();
     static EWORKITEM_CLOSED_RE: OnceLock<Regex> = OnceLock::new();
     static PAYROLL_HELPER_RE: OnceLock<Regex> = OnceLock::new();
+    static STATELESS_VALIDATION_RE: OnceLock<Regex> = OnceLock::new();
 
     let mut findings = Vec::new();
     if rel.ends_with(".ts") || rel.ends_with(".tsx") {
@@ -112,6 +113,38 @@ fn audit_file_invariants(rel: &str, text: &str) -> Vec<Value> {
                 "severity": "major",
                 "message": "PayrollReportService chưa tham chiếu PayrollReportQueryHelper (TryResolvePayrollPeriod / GetClosedWorkItemIdsAsync)."
             }));
+        }
+
+        if rel.starts_with("backend/src/Services/") {
+            let fname = Path::new(rel).file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if let Some(stem) = fname.strip_suffix(".cs") {
+                if let Some((_, suffix)) = stem.split_once("Service.") {
+                    if !suffix.is_empty()
+                        && !matches!(suffix, "Method" | "Import" | "Export" | "Excel" | "Print")
+                    {
+                        findings.push(json!({
+                            "file": rel,
+                            "rule": "partial-service-suffix",
+                            "severity": "major",
+                            "message": format!("File partial Service '.{suffix}.cs' nằm ngoài whitelist (.Method, .Import, .Export, .Excel, .Print); nên gộp vào file Service chính chia #region.")
+                        }));
+                    }
+                }
+                if fname.contains("Service") && !fname.ends_with("PrintService.cs") {
+                    let val_re = STATELESS_VALIDATION_RE.get_or_init(|| {
+                        Regex::new(r"ExceedsLength\s*\(|IsDateBeforeMin\s*\(|Enum\.IsDefined\s*\(|string\.IsNullOrWhiteSpace\s*\(\s*dto\.|Validator\.TryValidateObject\s*\(").unwrap()
+                    });
+                    let manual_hits = val_re.find_iter(text).count();
+                    if manual_hits >= 3 {
+                        findings.push(json!({
+                            "file": rel,
+                            "rule": "stateless-validation-in-service",
+                            "severity": "major",
+                            "message": format!("Phát hiện {manual_hits} đoạn stateless DTO validation thủ công trong Service; nên đưa vào AbstractValidator<TDto> trong <Service>.Services/Validation/.")
+                        }));
+                    }
+                }
+            }
         }
     }
     findings

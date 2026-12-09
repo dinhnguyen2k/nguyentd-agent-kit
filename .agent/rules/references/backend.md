@@ -6,6 +6,7 @@ Chi tiết đầy đủ cho router [.agent/rules/backend.md](../backend.md). `AI
 
 1. **4 lớp**: `API -> Services -> Repositories -> Data`. Shared logic tại `backend/src/BuildingBlocks/*` (`Contracts`, `Infrastructure`, `Shared`). Gateway cấu hình qua `OcelotApiGw`.
 2. **BaseService Hooks**: Cấm override phương thức gốc của `BaseService`. Tùy biến qua hooks (`BeforeCreateAsync`, `AfterMapperAsync`, `BeforeUpdateAsync`...).
+   - **Quy ước `partial` Service & `#region`**: Giữ nghiệp vụ chính (`Create`, `Update`, `PublicSubmit`, transition, helper vừa) trong `<Entity>Service.cs` chia gọn bằng `#region`. Chỉ tách file `partial` cho phần thực sự dài thuộc whitelist `.Method.cs`, `.Import.cs`, `.Export.cs`, `.Excel.cs`, `.Print.cs` (mọi hậu tố khác tạo mới bị chặn bởi `R10-no-micro-partial-service`).
 3. **Excel Import/Export**: Xem [.agent/rules/backend-excel-import.md](../backend-excel-import.md).
 4. **Snapshot liên service (§1.6)**: Chức năng mới tham chiếu dữ liệu liên service bắt buộc dùng `[SnapshotReference]` + `AggregateShape` + `AggregateSnapshotService` (`docs/adr/0003-aggregate-write-pipeline.md`). Cấm fetch hoặc gán code/name thủ công trong luồng ghi.
 5. **AutoMapper Expression**: Trong `*MappingProfile*.cs`, `opt.MapFrom(...)` nhận `Expression<Func<...>>` - cấm dùng `is ... or/and` (`CS8122`, bị chặn bởi `R10`).
@@ -47,7 +48,10 @@ Chi tiết đầy đủ cho router [.agent/rules/backend.md](../backend.md). `AI
 
 ## §6. Validation, Logging & Testing
 
-- Log Serilog có cấu trúc qua `ILogger`; cấm nuốt lỗi. Backend chốt validation nghiệp vụ. Worker backend không sửa `backend/tests/*` (`R2`) hay chạy `dotnet test` (`R1`); chạy `dotnet build <csproj> --no-restore` trước khi bàn giao.
+- **Phân tầng Validation (FluentValidation vs Service)**:
+  - **Stateless DTO validation** (required, `MaximumLength`, `IsInEnum`, khoảng ngày/regex, quy tắc chéo giữa các trường trong cùng DTO) **bắt buộc** khai báo qua `AbstractValidator<TDto>` trong `<Service>.Services/Validation/` (đã auto-scan qua `AddValidatorsFromAssemblyContaining` và chặn tự động trước Controller bởi `FluentValidationActionFilter`; không mutate/Trim DTO trong validator; form công khai có honeypot bọc bằng `When(x => string.IsNullOrWhiteSpace(x.Honeypot), ...)`). Mẫu tham chiếu: `HR.Services/Validation/HR/EmployeeContractValidators.cs`.
+  - **Service layer** chỉ giữ chuẩn hóa (`Trim`, rỗng -> `null`) và **stateful/DB validation** (kiểm tra khóa ngoại tồn tại/active, quyền, trạng thái WorkItem/lifecycle, check dữ liệu đã lưu trong DB).
+- Log Serilog có cấu trúc qua `ILogger`; cấm nuốt lỗi. Worker backend không sửa `backend/tests/*` (`R2`) hay chạy `dotnet test` (`R1`); chạy `dotnet build <csproj> --no-restore` trước khi bàn giao.
 
 ## §7. Enum, Nhãn Động & Description Metadata
 

@@ -1185,6 +1185,7 @@ fn check_r10_code_conventions(
     target_root: &Path,
     registry: &Value,
     options: &GuardOptions,
+    is_new_file_write: bool,
 ) -> Option<(String, String, String)> {
     let norm_rel = normalize_slash(rel_path);
     let mut rules: Vec<R10Rule> = Vec::new();
@@ -1245,6 +1246,35 @@ fn check_r10_code_conventions(
             continue;
         }
         return Some((rule.id, rule.message, rule.mode));
+    }
+
+    // Semantic R10: no-micro-partial-service (chỉ chặn tạo file *Service.<Suffix>.cs mới ngoài whitelist)
+    if is_new_file_write && glob_matches("backend/src/Services/**/*.cs", &norm_rel) {
+        if let Some(fname) = Path::new(&norm_rel).file_name().and_then(|s| s.to_str()) {
+            if let Some(stem) = fname.strip_suffix(".cs") {
+                if let Some((_, suffix)) = stem.split_once("Service.") {
+                    if !suffix.is_empty()
+                        && !matches!(suffix, "Method" | "Import" | "Export" | "Excel" | "Print")
+                        && !is_allowlisted(
+                            target_root,
+                            registry,
+                            options,
+                            "R10-no-micro-partial-service",
+                            &norm_rel,
+                            Some(content),
+                        )
+                    {
+                        return Some((
+                            "R10-no-micro-partial-service".to_string(),
+                            format!(
+                                "Cấm tạo file partial Service mới với hậu tố '.{suffix}.cs'. Giữ nghiệp vụ chính trong <Entity>Service.cs và chia `#region`; chỉ tách partial cho hậu tố chuẩn (.Method.cs, .Import.cs, .Export.cs, .Excel.cs, .Print.cs)."
+                            ),
+                            "deny".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     // Semantic R10: no-cross-service-data-using (`Cogain.Services.<X>.Data`, `<X>.Data`, `Cogain.<X>.Infrastructure.Data`)
@@ -1842,6 +1872,10 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             }
         }
     }
+    let is_write_create_tool = matches!(
+        tool_name,
+        "Write" | "write_file" | "write_to_file" | "create_file"
+    ) && old_content_owned.is_none();
     let r10_content: Option<String> = new_content_owned.map(|nc| {
         if let Some(ref oc) = old_content_owned {
             extract_added_lines_for_r10(oc, &nc)
@@ -1956,9 +1990,16 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         // R10 code conventions (maintainer allowed!)
         if resolved.role != "maintainer" {
             if let Some(txt) = new_content {
-                if let Some((rule_id, msg, mode)) =
-                    check_r10_code_conventions(&rel, txt, &effective_root, &registry, options)
-                {
+                let is_new_file_write = is_write_create_tool
+                    && (!options.check_fs || !effective_root.join(&rel).exists());
+                if let Some((rule_id, msg, mode)) = check_r10_code_conventions(
+                    &rel,
+                    txt,
+                    &effective_root,
+                    &registry,
+                    options,
+                    is_new_file_write,
+                ) {
                     match mode.as_str() {
                         "shadow" => {
                             if non_blocking_r10.is_none() {
@@ -2711,5 +2752,48 @@ mod tests {
         assert_eq!(classify_r5_target_class(&env_chk, "R5-secret-read"), "[R5:dotenv]");
         let psql_chk = json!({ "tool_input": { "command": "psql -h localhost" } });
         assert_eq!(classify_r5_target_class(&psql_chk, "R5-db-wrapper"), "[R5:psql-direct]");
+    }
+
+    #[test]
+    fn r10_no_micro_partial_service_enforces_whitelist_on_new_files() {
+        let root = resolve_target_root(None).unwrap();
+        let opts = GuardOptions {
+            root: Some(root),
+            sandbox: true,
+            env_role: Some("implementer".to_string()),
+            state_role: Some(String::new()),
+            check_fs: false,
+            ..Default::default()
+        };
+
+        let bad_write = json!({
+            "tool_name": "write_file",
+            "tool_input": {
+                "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderService.PublicSubmit.cs",
+                "Content": "public partial class DemoOrderService {}\n"
+            }
+        });
+        let dec_bad = evaluate_boundary_payload(&bad_write, &opts);
+        assert!(dec_bad.blocked);
+        assert_eq!(dec_bad.rule_id.as_deref(), Some("R10-no-micro-partial-service"));
+
+        let ok_method = json!({
+            "tool_name": "write_file",
+            "tool_input": {
+                "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderService.Method.cs",
+                "Content": "public partial class DemoOrderService {}\n"
+            }
+        });
+        assert!(!evaluate_boundary_payload(&ok_method, &opts).blocked);
+
+        let ok_edit = json!({
+            "tool_name": "edit_file",
+            "tool_input": {
+                "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderService.Closing.cs",
+                "Target": "public void Foo() {}",
+                "Replacement": "public void Foo() { /* ok */ }"
+            }
+        });
+        assert!(!evaluate_boundary_payload(&ok_edit, &opts).blocked);
     }
 }
