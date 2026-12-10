@@ -11,7 +11,7 @@ Rule miền trong `.agent/rules/` nạp theo trigger; không đọc lại nội 
 
 - Mặc định `backend/**`, API, EF, gRPC, database, broker -> `backend-specialist`
 - Mặc định `frontend/**`, React, route, query, form, Tailwind -> `frontend-specialist`
-- Main chỉ code khi user giao rõ làm trực tiếp tại Main cho task hiện tại theo `AI_RULES.md` §6; không có ngoại lệ tự động cho task nhỏ/cơ học/gấp.
+- Main được sửa trực tiếp dưới ngưỡng (<= 2 tệp, <= 40 dòng, ngoài Vùng Đỏ theo `AI_RULES.md` §6); vượt ngưỡng hoặc đụng Vùng Đỏ phải giao specialist.
 - Không dispatch được specialist thì báo blocker, không tự chuyển sang Main code.
 - Cross-domain hoặc rủi ro cao -> `/orchestrate`
 - Tra cứu một chữ ký, tùy chọn API hoặc trạng thái tệp đơn lẻ Main tự kiểm tra trực tiếp (`lsp`, `context7`, `read_file`). Mọi yêu cầu nghiên cứu chuyên môn chạy theo **một mô hình Nghiên cứu Sâu Vét Cạn 2 Pha (`DEEP`) duy nhất** tại `.agent/skills/research/SKILL.md` (co giãn `1-6` nhánh theo độ rộng bài toán, giữ nguyên Bước 0 `cogain-fast inventory` -> Pha 1 đào sâu xuyên thân hàm không cắt bớt danh mục -> Pha 2 nhánh `Gap-Auditor` độc lập kiểm tra phần bỏ sót). Researcher chỉ đọc, không tạo agent con; Main giữ quyền quyết định.

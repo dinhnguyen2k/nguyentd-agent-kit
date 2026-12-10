@@ -438,6 +438,16 @@
       "id": "R1-invalid-chained-npx-vitest",
       "payload": {
         "tool_input": {
+          "command": "cd frontend/hrm && npx vitest run"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R1-valid-narrow-vitest-file",
+      "payload": {
+        "tool_input": {
           "command": "cd frontend/hrm && npx vitest run src/foo.test.ts"
         },
         "tool_name": "Bash"
@@ -2243,6 +2253,16 @@
       "id": "R1-invalid-pnpm-dir-vitest",
       "payload": {
         "tool_input": {
+          "command": "pnpm --dir frontend/interactive exec vitest run"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R1-valid-narrow-pnpm-dir-vitest-file",
+      "payload": {
+        "tool_input": {
           "command": "pnpm --dir frontend/interactive exec vitest run src/foo.test.ts"
         },
         "tool_name": "Bash"
@@ -2494,6 +2514,131 @@
           "Target": "public void Close() {}"
         },
         "tool_name": "edit_file"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-mr-submit-heredoc-appsettings",
+      "payload": {
+        "tool_input": {
+          "command": "cogain-fast gitlab-mr submit --description-stdin <<'EOF'\n- [ ] RequiredServiceVersions trong appsettings.json\nEOF"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R5-valid-env-example-read",
+      "payload": {
+        "tool_input": {
+          "Path": "frontend/interactive/.env.example"
+        },
+        "tool_name": "read_file"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R11-valid-local-docker-dryrun-preuat",
+      "payload": {
+        "tool_input": {
+          "command": "cogain-fast pg-readonly query --env-pg --sql 'select 1'; docker run -d --name fixpg -e POSTGRES_DB=hr_preuat postgres:16; docker exec fixpg psql -U postgres -d hr_preuat -f load.sql"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R11-db-nondev-write",
+      "id": "R11-invalid-direct-psql-preuat-write",
+      "payload": {
+        "tool_input": {
+          "command": "PGDATABASE=hr_preuat psql -h 10.8.0.39 -c \"update employee set code='x'\""
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R4-valid-verifier-e2e-plan-json",
+      "options": {
+        "agentName": "verifier"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": ".agent/reports/ui-evidence/demo/plan.json",
+          "new_content": "{}"
+        },
+        "tool_name": "Write"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R4-valid-verifier-e2e-runjs-shell",
+      "options": {
+        "agentName": "verifier"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "mkdir -p .agent/reports/ui-evidence/demo && node .agent/skills/playwright-skill/run.js <<'EOF'\nconsole.log(1);\nEOF"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R1-valid-narrow-filtered-unittests",
+      "options": {
+        "agentName": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "dotnet test backend/tests/HR.UnitTests/HR.UnitTests.csproj --filter \"FullyQualifiedName~Insurance\""
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R1-test-runner",
+      "id": "R1-invalid-unfiltered-integrationtests",
+      "options": {
+        "agentName": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "dotnet test backend/tests/ServiceDesk.IntegrationTests/ServiceDesk.IntegrationTests.csproj --filter Foo"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R2-valid-specialist-edit-existing-test",
+      "options": {
+        "agentName": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "backend/tests/HR.UnitTests/InsuranceTests.cs",
+          "new_content": "b",
+          "old_content": "a"
+        },
+        "tool_name": "Edit"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
+      "id": "R2-invalid-specialist-create-new-test",
+      "options": {
+        "agentName": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "backend/tests/HR.UnitTests/BrandNewTests.cs",
+          "new_content": "class BrandNewTests {}"
+        },
+        "tool_name": "Write"
       }
     }
   ],

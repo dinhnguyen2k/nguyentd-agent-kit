@@ -54,14 +54,14 @@ $ARGUMENTS
 **Mission**: Apply the targeted fix based on `debug` analysis.
 
 - **Correction**: Áp `Legitimate-State Test` (tách rạch ròi dữ liệu biên ngoài/DB cũ xử lý lỗi tường minh với bất biến nội bộ không che bằng fallback) và sửa đúng nguyên nhân gốc nhỏ nhất; nếu nguyên nhân gốc nằm ngoài `allowed_paths` thì báo Main.
-- **Gate**: Chỉ sửa khi user yêu cầu implementation; test do `test-author` sở hữu (`R2`, hiện đang tạm khóa tự động theo `AI_RULES.md` §6), không để production writer sửa test.
+- **Gate**: Chỉ sửa khi user yêu cầu implementation; tạo mới bộ test do `test-author` sở hữu (`R2`, chỉ mở khi user yêu cầu); coding specialist được chạy unit test lọc hẹp không chạm DB và `Edit` tệp test sẵn có cùng miền bị chính bản sửa làm gãy (`AI_RULES.md` §2).
 
 ## 🔴 PHASE 4: Post-Fix Check & Post-Mortem
 
 **Execution role**: `verifier` / `test-author` (chỉ khi user yêu cầu đích danh)
 **Mission**: Hand off static evidence or run user-requested verification only.
 
-- **Action**: Kiểm tra chẩn đoán tĩnh (`cogain-lsp check`) và build/typecheck hẹp (`fast-build.sh` / `fast-check.sh <app> --quick`) trên file/module vừa sửa sau khi sửa xong. **KHÔNG** tự khởi động app hoặc chạy test suite; chỉ `verifier`/`test-author` chạy test khi user yêu cầu đích danh (`R1`, `AI_RULES.md` §2). Nếu chưa chạy kiểm tra nào, ghi `Validation: not run - not requested`.
+- **Action**: Kiểm tra chẩn đoán tĩnh (`cogain-lsp check`), build/typecheck hẹp (`fast-build.sh` / `fast-check.sh <app> --quick`), và unit test lọc đích danh không DB (`dotnet test --filter` trên `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 tệp>`) trên file/module vừa sửa. **KHÔNG** tự khởi động app hoặc chạy full test suite/`IntegrationTests`; chỉ `verifier`/`test-author` chạy full suite khi user yêu cầu đích danh (`R1`, `AI_RULES.md` §2). Nếu chưa chạy kiểm tra nào, ghi `Validation: not run - not requested`.
 - **Reporting**: Trả debug evidence trong câu trả lời.
   Khi lỗi mang tính hệ thống hoặc lọt qua test (`>= 2` lần hoặc escaped), ghi nhận phản hồi bằng `cogain-fast feedback add --source manual-test|review ...` rồi tra trùng và ghi 1 entry vào `.planning/errors/ERRORS.md` qua `cogain-fast append-error append --feedback <FB-ID> ...` (giữ entry cũ, che secrets/PII, luôn nâng cấp theo thang `L1 -> L2 -> L3 -> L4` thay vì nhồi prompt).
   Link evidence cần thiết từ overview hiện có, không tạo report lặp; gate/CI evidence giữ immutable, không sửa kết quả cũ.

@@ -802,7 +802,7 @@ fn prune_single_root(
         &prot_scratch,
     );
     let empty_set = HashSet::new();
-    for rt_sub in ["workflow-state", "mr-compile-gate"] {
+    for rt_sub in ["workflow-state", "workflow-sessions", "agy-sessions", "mr-compile-gate"] {
         let rt_dir = scratch_dir.join(".runtime").join(rt_sub);
         prune_old_files_recursive(
             &rt_dir,

@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const DEFAULT_SPECS_DIR_REL: &str = ".agent/specs";
+const DEFAULT_SPECS_DIR_REL: &str = ".planning/formal-specs";
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
 const DEFAULT_MAX_STATES: usize = 200;
 const DEFAULT_TLA2TOOLS_VERSION: &str = "v1.8.0";
@@ -231,6 +231,10 @@ pub(crate) fn parse_tlc_output(stdout: &str, stderr: &str, exit_code: i32, timed
         "invariant_violation"
     } else if combined.contains("Error: Deadlock reached.") {
         "deadlock"
+    } else if combined.contains("Temporal properties were violated")
+        || combined.contains("Error: Temporal")
+    {
+        "temporal_violation"
     } else if combined.contains("Parsing or semantic analysis failed")
         || combined.contains("Fatal errors while parsing")
         || combined.contains("SANY") && exit_code != 0
@@ -285,6 +289,12 @@ pub(crate) fn dot_to_mermaid_state_diagram(dot: &str, max_states: usize) -> (Str
             edges.push((from, to, lbl));
         } else if let Some(cap) = node_re.captures(line) {
             let nid = cap[1].to_string();
+            if matches!(
+                nid.to_ascii_lowercase().as_str(),
+                "node" | "edge" | "graph" | "digraph" | "subgraph"
+            ) {
+                continue;
+            }
             let attrs = cap.get(2).map(|m| m.as_str()).unwrap_or("");
             if attrs.contains("style = filled") || attrs.contains("style=filled") {
                 initial_nodes.insert(nid.clone());
@@ -915,18 +925,358 @@ fn run_graph(args: &[String]) -> i32 {
     EXIT_OK
 }
 
+fn resolve_formal_index_path(root: &Path) -> Option<PathBuf> {
+    for rel in [".planning/formal-specs/index.json", "docs/formal-specs/index.json"] {
+        let p = root.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn path_matches_covered_pattern(file_rel: &str, pattern: &str) -> bool {
+    let f = file_rel.trim().replace('\\', "/");
+    let f = f.trim_start_matches("./").trim_start_matches('/');
+    let p = pattern.trim().replace('\\', "/");
+    let p = p.trim_start_matches("./").trim_start_matches('/');
+    if f.is_empty() || p.is_empty() {
+        return false;
+    }
+    if p.ends_with("/**") {
+        let prefix = p.trim_end_matches("/**");
+        return f == prefix || f.starts_with(&format!("{prefix}/"));
+    }
+    if p.ends_with('/') {
+        return f.starts_with(p);
+    }
+    if p.contains('*') {
+        let mut re_s = String::from("^");
+        for ch in p.chars() {
+            match ch {
+                '*' => re_s.push_str(".*"),
+                '?' => re_s.push('.'),
+                '.' | '+' | '(' | ')' | '|' | '^' | '$' | '{' | '}' | '[' | ']' | '\\' => {
+                    re_s.push('\\');
+                    re_s.push(ch);
+                }
+                _ => re_s.push(ch),
+            }
+        }
+        re_s.push('$');
+        return Regex::new(&re_s).map(|r| r.is_match(f)).unwrap_or(false);
+    }
+    f == p || f.starts_with(&format!("{p}/"))
+}
+
+pub(crate) fn match_covered_flows(root: &Path, paths: &[String]) -> Value {
+    let Some(idx_path) = resolve_formal_index_path(root) else {
+        return json!({
+            "schema_version": SCHEMA_VERSION,
+            "index": null,
+            "matched": [],
+        });
+    };
+    let Ok(raw) = fs::read_to_string(&idx_path) else {
+        return json!({
+            "schema_version": SCHEMA_VERSION,
+            "index": to_posix_rel(root, &idx_path),
+            "matched": [],
+        });
+    };
+    let Ok(idx_json) = serde_json::from_str::<Value>(&raw) else {
+        return json!({
+            "schema_version": SCHEMA_VERSION,
+            "index": to_posix_rel(root, &idx_path),
+            "error": "index.json không hợp lệ",
+            "matched": [],
+        });
+    };
+    let norm_paths: Vec<String> = paths
+        .iter()
+        .map(|s| {
+            let abs = if Path::new(s).is_absolute() {
+                PathBuf::from(s)
+            } else {
+                root.join(s)
+            };
+            to_posix_rel(root, &abs)
+        })
+        .collect();
+
+    let mut matched = Vec::new();
+    for flow in idx_json.get("flows").and_then(|v| v.as_array()).into_iter().flatten() {
+        let id = flow.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let model = flow.get("model").and_then(|v| v.as_str()).unwrap_or("");
+        let config = flow.get("config").and_then(|v| v.as_str()).unwrap_or("");
+        let covered: Vec<String> = flow
+            .get("covered_files")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        let mut hit_files = BTreeSet::new();
+        for p in &norm_paths {
+            let direct_spec = (!model.is_empty() && path_matches_covered_pattern(p, model))
+                || (!config.is_empty() && path_matches_covered_pattern(p, config));
+            if direct_spec || covered.iter().any(|pat| path_matches_covered_pattern(p, pat)) {
+                hit_files.insert(p.clone());
+            }
+        }
+        if !hit_files.is_empty() {
+            matched.push(json!({
+                "id": id,
+                "model": model,
+                "config": config,
+                "mode": flow.get("mode").and_then(|v| v.as_str()).unwrap_or("warn"),
+                "invariants": flow.get("invariants").cloned().unwrap_or_else(|| json!([])),
+                "hit_files": hit_files.into_iter().collect::<Vec<_>>(),
+            }));
+        }
+    }
+    json!({
+        "schema_version": SCHEMA_VERSION,
+        "index": to_posix_rel(root, &idx_path),
+        "matched": matched,
+    })
+}
+
+fn collect_git_diff_paths(root: &Path, base_ref: &str, head_ref: &str) -> Result<Vec<String>, String> {
+    let range = format!("{base_ref}...{head_ref}");
+    let out = Command::new("git")
+        .args(["-C", &root.to_string_lossy(), "diff", "--name-status", "-z", &range])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Không chạy được git diff: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let tokens: Vec<&str> = raw.split('\0').filter(|t| !t.is_empty()).collect();
+    let mut paths = BTreeSet::new();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let st = tokens[i];
+        if (st.starts_with('R') || st.starts_with('C')) && i + 2 < tokens.len() {
+            paths.insert(tokens[i + 1].to_string());
+            paths.insert(tokens[i + 2].to_string());
+            i += 3;
+        } else if i + 1 < tokens.len() {
+            paths.insert(tokens[i + 1].to_string());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(paths.into_iter().collect())
+}
+
+pub(crate) fn inspect_mr_spec_drift(root: &Path, base_sha: &str, head_sha: &str) -> Option<Value> {
+    resolve_formal_index_path(root)?;
+    let changed = collect_git_diff_paths(root, base_sha, head_sha).ok()?;
+    if changed.is_empty() {
+        return None;
+    }
+    let matched_val = match_covered_flows(root, &changed);
+    let hits = matched_val
+        .get("matched")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if hits.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "status": "drift_check_recommended",
+        "index": matched_val.get("index").cloned().unwrap_or(Value::Null),
+        "matched_flows": hits,
+        "hint": "Diff chạm vùng được phủ bởi mô hình hình thức; chạy `cogain-fast spec check <model>` trước khi hoàn tất."
+    }))
+}
+
+fn run_covered(args: &[String]) -> i32 {
+    let mut root_arg: Option<String> = None;
+    let mut want_json = false;
+    let mut paths = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--root" if i + 1 < args.len() => {
+                i += 1;
+                root_arg = Some(args[i].clone());
+            }
+            "--json" => want_json = true,
+            arg => paths.push(arg.to_string()),
+        }
+        i += 1;
+    }
+    let root = match resolve_target_root(root_arg.as_deref()) {
+        Ok(r) => r,
+        Err((msg, code)) => {
+            eprintln!("✖ {msg}");
+            return code;
+        }
+    };
+    let payload = match_covered_flows(&root, &paths);
+    if want_json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else {
+        let count = payload.get("matched").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        println!("=== cogain-fast spec covered: {count} flow khớp ===");
+        for f in payload["matched"].as_array().into_iter().flatten() {
+            println!(
+                "- {} ({}) -> {}",
+                f["id"].as_str().unwrap_or(""),
+                f["mode"].as_str().unwrap_or("warn"),
+                f["model"].as_str().unwrap_or("")
+            );
+        }
+    }
+    EXIT_OK
+}
+
+fn collect_working_tree_paths(root: &Path) -> Result<Vec<String>, String> {
+    let out = Command::new("git")
+        .args(["-C", &root.to_string_lossy(), "status", "--porcelain", "-z"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Không chạy được git status: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let entries: Vec<&str> = raw.split('\0').filter(|t| !t.is_empty()).collect();
+    let mut paths = BTreeSet::new();
+    let mut i = 0usize;
+    while i < entries.len() {
+        let rec = entries[i];
+        if rec.len() >= 4 {
+            let status = &rec[..2];
+            let p1 = rec[3..].trim();
+            if !p1.is_empty() {
+                paths.insert(p1.to_string());
+            }
+            if (status.contains('R') || status.contains('C')) && i + 1 < entries.len() {
+                let p2 = entries[i + 1].trim();
+                if !p2.is_empty() {
+                    paths.insert(p2.to_string());
+                }
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    Ok(paths.into_iter().collect())
+}
+
+fn run_drift(args: &[String]) -> i32 {
+    let mut base_ref = "origin/develop".to_string();
+    let mut head_ref = "HEAD".to_string();
+    let mut include_working_tree = false;
+    let mut root_arg: Option<String> = None;
+    let mut want_json = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--base" if i + 1 < args.len() => {
+                i += 1;
+                base_ref = args[i].clone();
+            }
+            "--head" if i + 1 < args.len() => {
+                i += 1;
+                head_ref = args[i].clone();
+            }
+            "--working-tree" | "--worktree" => include_working_tree = true,
+            "--root" if i + 1 < args.len() => {
+                i += 1;
+                root_arg = Some(args[i].clone());
+            }
+            "--json" => want_json = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    let root = match resolve_target_root(root_arg.as_deref()) {
+        Ok(r) => r,
+        Err((msg, code)) => {
+            eprintln!("✖ {msg}");
+            return code;
+        }
+    };
+    if resolve_formal_index_path(&root).is_none() {
+        let payload = json!({
+            "schema_version": SCHEMA_VERSION,
+            "status": "not-applicable",
+            "reason": "Chưa có .planning/formal-specs/index.json hoặc docs/formal-specs/index.json",
+            "matched": [],
+        });
+        if want_json {
+            println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+        } else {
+            println!("not-applicable: chưa cấu hình index.json");
+        }
+        return EXIT_OK;
+    }
+    let mut changed_set: BTreeSet<String> = match collect_git_diff_paths(&root, &base_ref, &head_ref) {
+        Ok(c) => c.into_iter().collect(),
+        Err(e) => {
+            eprintln!("✖ {e}");
+            return EXIT_FAIL;
+        }
+    };
+    if include_working_tree {
+        match collect_working_tree_paths(&root) {
+            Ok(wt) => changed_set.extend(wt),
+            Err(e) => {
+                eprintln!("✖ {e}");
+                return EXIT_FAIL;
+            }
+        }
+    }
+    let changed: Vec<String> = changed_set.into_iter().collect();
+    let matched_val = match_covered_flows(&root, &changed);
+    let hits = matched_val
+        .get("matched")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let status = if hits.is_empty() { "not-applicable" } else { "drift_detected" };
+    let payload = json!({
+        "schema_version": SCHEMA_VERSION,
+        "status": status,
+        "base": base_ref,
+        "head": head_ref,
+        "working_tree": include_working_tree,
+        "index": matched_val.get("index").cloned().unwrap_or(Value::Null),
+        "matched": hits,
+    });
+    if want_json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else if hits.is_empty() {
+        println!("not-applicable: diff không chạm luồng nào trong index.json");
+    } else {
+        println!("drift_detected: {} flow bị chạm, cần chạy `cogain-fast spec check`:", hits.len());
+        for f in &hits {
+            println!("  - {}: {}", f["id"].as_str().unwrap_or(""), f["model"].as_str().unwrap_or(""));
+        }
+    }
+    EXIT_OK
+}
+
 fn print_help() {
     println!(
         "cogain-fast spec - Kiểm chứng mô hình TLA+ / TLC và xuất biểu đồ trạng thái Mermaid
 
 Cách dùng:
-  cogain-fast spec <status|init|check|graph|install-tlc> [options]
+  cogain-fast spec <status|init|check|graph|covered|drift|install-tlc> [options]
 
 Subcommands:
-  status        Kiểm tra java, tla2tools.jar và danh sách .tla trong .agent/specs/
+  status        Kiểm tra java, tla2tools.jar và danh sách .tla trong .planning/formal-specs/
   init <Name>   Tạo bộ khung <Name>.tla và <Name>.cfg chuẩn
-  check <tla>   Chạy bộ kiểm TLC tìm vi phạm invariant / deadlock và phản ví dụ ngắn nhất
+  check <tla>   Chạy bộ kiểm TLC tìm vi phạm invariant / liveness / deadlock và phản ví dụ ngắn nhất
   graph <tla>   Xuất biểu đồ Mermaid stateDiagram-v2 từ không gian trạng thái TLC (-dump dot)
+  covered <p..> Đối chiếu tệp sửa đổi với index.json (không cần Java)
+  drift         Quét git diff --name-status (thêm --working-tree để quét cả tệp chưa commit) đối chiếu với index.json (không cần Java)
   install-tlc   Tải tla2tools.jar ({DEFAULT_TLA2TOOLS_VERSION}) có xác minh SHA-256 vào thư mục công cụ"
     );
 }
@@ -945,9 +1295,11 @@ pub fn run(args: &[String]) -> i32 {
         "init" => run_init(&args[1..]),
         "check" => run_check(&args[1..]),
         "graph" => run_graph(&args[1..]),
+        "covered" => run_covered(&args[1..]),
+        "drift" => run_drift(&args[1..]),
         "install-tlc" => run_install_tlc(&args[1..]),
         other => {
-            eprintln!("✖ Subcommand spec không hợp lệ '{other}'. Dùng: status | init | check | graph | install-tlc");
+            eprintln!("✖ Subcommand spec không hợp lệ '{other}'. Dùng: status | init | check | graph | covered | drift | install-tlc");
             EXIT_INVALID_ARGS
         }
     }
@@ -990,6 +1342,8 @@ mod tests {
     #[test]
     fn dot_to_mermaid_renders_valid_state_diagram() {
         let dot = r#"digraph DiskGraph {
+node [shape=box];
+edge [color=black];
 "101" [label="status = \"Draft\"", style = filled];
 "202" [label="status = \"Closed\""];
 "101" -> "202" [label="Close"];
@@ -999,7 +1353,43 @@ mod tests {
         assert_eq!(edges, 1);
         assert!(!trunc);
         assert!(m.starts_with("stateDiagram-v2"));
+        assert!(!m.contains("state \"node\""));
+        assert!(!m.contains("state \"edge\""));
         assert!(m.contains("[*] --> s0"));
         assert!(m.contains("s0 --> s1 : Close"));
+    }
+
+    #[test]
+    fn parse_tlc_output_detects_temporal_violation_and_covered_matches_index() {
+        let temp_out = "Error: Temporal properties were violated.\nState 1: <Init>\nstatus = \"NeedsReview\"\n10 states generated, 4 distinct states found";
+        let t = parse_tlc_output(temp_out, "", 13, false);
+        assert_eq!(t.status, "temporal_violation");
+        assert_eq!(t.counterexample.len(), 1);
+
+        let root = temp_workdir("cogain-spec-covered");
+        fs::create_dir_all(root.join(".planning/formal-specs")).unwrap();
+        fs::write(
+            root.join(".planning/formal-specs/index.json"),
+            serde_json::to_string_pretty(&json!({
+                "schema_version": 1,
+                "flows": [{
+                    "id": "insurance-accept",
+                    "model": ".planning/formal-specs/InsuranceAccept.tla",
+                    "config": ".planning/formal-specs/InsuranceAccept.cfg",
+                    "covered_files": ["backend/src/Services/HR/HR.Services/Implement/HR/EmploymentInsuranceDeclaration/EmploymentInsuranceDeclarationService.cs"],
+                    "mode": "warn",
+                    "invariants": ["NoOrphanWorkItem"]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let res = match_covered_flows(
+            &root,
+            &["backend/src/Services/HR/HR.Services/Implement/HR/EmploymentInsuranceDeclaration/EmploymentInsuranceDeclarationService.cs".to_string()],
+        );
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(res["matched"].as_array().map(|a| a.len()), Some(1));
+        assert_eq!(res["matched"][0]["id"], "insurance-accept");
     }
 }

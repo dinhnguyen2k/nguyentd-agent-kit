@@ -723,7 +723,8 @@
           "dotnet test",
           "dotnet format --verify-no-changes",
           "vitest run",
-          "git stash/diff"
+          "git stash/diff",
+          "node .agent/skills/playwright-skill/run.js (ghi bằng chứng vào .agent/reports/ui-evidence/**, .agent/scratch/**, /tmp/playwright-*)"
         ],
         "deny": [
           "mọi lệnh ghi vào backend/src/** hoặc frontend/src/**"

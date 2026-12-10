@@ -51,7 +51,7 @@ Chi tiết đầy đủ cho router [.agent/rules/backend.md](../backend.md). `AI
 - **Phân tầng Validation (FluentValidation vs Service)**:
   - **Stateless DTO validation** (required, `MaximumLength`, `IsInEnum`, khoảng ngày/regex, quy tắc chéo giữa các trường trong cùng DTO) **bắt buộc** khai báo qua `AbstractValidator<TDto>` trong `<Service>.Services/Validation/` (đã auto-scan qua `AddValidatorsFromAssemblyContaining` và chặn tự động trước Controller bởi `FluentValidationActionFilter`; không mutate/Trim DTO trong validator; form công khai có honeypot bọc bằng `When(x => string.IsNullOrWhiteSpace(x.Honeypot), ...)`). Mẫu tham chiếu: `HR.Services/Validation/HR/EmployeeContractValidators.cs`.
   - **Service layer** chỉ giữ chuẩn hóa (`Trim`, rỗng -> `null`) và **stateful/DB validation** (kiểm tra khóa ngoại tồn tại/active, quyền, trạng thái WorkItem/lifecycle, check dữ liệu đã lưu trong DB).
-- Log Serilog có cấu trúc qua `ILogger`; cấm nuốt lỗi. Worker backend không sửa `backend/tests/*` (`R2`) hay chạy `dotnet test` (`R1`); chạy `dotnet build <csproj> --no-restore` trước khi bàn giao.
+- Log Serilog có cấu trúc qua `ILogger`; cấm nuốt lỗi. Worker backend chạy `backend/fast-build.sh <Svc>.API.csproj` (hoặc `dotnet build <csproj> --no-restore`) trước khi bàn giao; được chạy `dotnet test --filter` hẹp trên `*UnitTests*`/`*Architecture.Tests*` (không chạm DB/`IntegrationTests`) và `Edit` tệp test sẵn có cùng miền bị thay đổi làm gãy, cấm tạo mới tệp test (`test-author`) hay chạy full suite (`R1`/`R2`).
 
 ## §7. Enum, Nhãn Động & Description Metadata
 

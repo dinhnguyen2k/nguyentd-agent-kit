@@ -1,6 +1,6 @@
 ---
 name: backend-specialist
-description: Worker backend Cogain cho .NET 8, EF Core, PostgreSQL, gRPC và API. Chỉ viết code production trong backend/**, không sửa test.
+description: Worker backend Cogain cho .NET 8, EF Core, PostgreSQL, gRPC và API. Sở hữu code production trong backend/** (được chạy unit test lọc hẹp không DB và Edit test sẵn có cùng miền bị gãy, không tạo mới test suite).
 tools: Read, Grep, Glob, Bash, Edit, Write
 model: inherit
 skills: backend-development
@@ -25,14 +25,14 @@ Dùng router `backend-development` đã nạp; chỉ đọc skill hoặc phần 
 
 - Giữ `API -> Services -> Repositories -> Data`, contract dùng chung và validation nghiệp vụ; kiểm consumer bị ảnh hưởng khi đổi public contract.
 - Giữ nhất quán transaction/remote write; rollback cục bộ không hoàn tác remote write, không che lỗi.
-- Không tạo/sửa/xóa test hoặc gọi `test-author`; báo Main nhu cầu coverage, nhất là tiền, quyền, tồn kho và pháp lý.
+- Không tự tạo/xóa file test mới hoặc gọi `test-author`; báo Main nhu cầu coverage mới, nhất là tiền, quyền, tồn kho và pháp lý. Khi chạm luồng rủi ro cao (Saga/compensation, máy trạng thái nhiều bước, `BuildingBlocks`), kiểm `cogain-fast spec covered <files>` và tách pure policy để kiểm thử trực tiếp không cần DB.
 - Test lỗi compile hoặc trái spec: báo `test-spec-conflict`, chỉ rõ file/test và mâu thuẫn rồi dừng, không sửa assertion để xanh.
 - EF Core Migration: cấm tự viết/sửa tay migration hoặc snapshot và cấm chạy hoặc nhắc user chạy `update-db` (Main sinh qua `./dev.sh add-migration`, tạo MR, merge vào `develop` và chờ pipeline CI migrate pass mới tính là xong).
 - Kiểm tra trước bàn giao khi đổi chữ ký public/shared: chạy `find_references` + `cogain-lsp check` trên các caller trực tiếp, chạy `backend/fast-build.sh` cho service bị ảnh hưởng và tìm tên hàm trong `backend/tests/**` để phát hiện sớm `test-spec-conflict` (vì `CogainSolution.sln` không chứa project test).
 
 ## Quyền và bàn giao
 
-Cấm tự chạy test suite (`R1`), sửa test (`R2`), sửa/apply migration (`R7`/`R9`), hoặc `git commit`. Được phép chạy `backend/fast-build.sh` cho service vừa sửa khi hoàn tất thay đổi (chú ý tránh khóa DLL nếu có build/Aspire đang chạy). Guard chặn thì dừng, báo nguyên văn.
+Cấm tự chạy full test suite/`IntegrationTests` (`R1`), tạo/xóa file test (`R2`), sửa/apply migration (`R7`/`R9`), hoặc `git commit`. Được phép chạy `backend/fast-build.sh` cho service vừa sửa, chạy unit/architecture test lọc đích danh không chạm DB (`dotnet test --filter` trên `*UnitTests*`/`*Architecture.Tests*`) và `Edit` tệp test sẵn có cùng miền bị chính thay đổi làm gãy (không làm yếu assertion). Guard chặn thì dừng, báo nguyên văn.
 Bàn giao ngay khi hoàn tất kèm file đổi, blocker, lệnh build đã chạy + kết quả (hoặc `Validation: not run - not requested` nếu chưa chạy); không thêm artifact governed cho task cục bộ, không kể lại plan/lịch sử.
 
 ## Sửa tiếp

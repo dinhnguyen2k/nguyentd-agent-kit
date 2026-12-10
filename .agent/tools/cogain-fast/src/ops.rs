@@ -82,10 +82,33 @@ fn flag_val<'a>(args: &'a [String], prefix: &str) -> Option<&'a str> {
     None
 }
 
+fn parse_entry_ts_ms(entry: &Value) -> Option<i64> {
+    if let Some(s) = entry.get("ts").and_then(|v| v.as_str()) {
+        if let Some(ms) = parse_iso_epoch_ms(s) {
+            return Some(ms);
+        }
+        if let Ok(sec) = s.trim().parse::<i64>() {
+            return Some(sec * 1000);
+        }
+    }
+    if let Some(sec) = entry.get("ts").and_then(|v| v.as_i64()) {
+        return Some(if sec > 1_000_000_000_000 { sec } else { sec * 1000 });
+    }
+    None
+}
+
+fn opt_flag_val<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    let prefix = format!("{name}=");
+    if let Some(v) = flag_val(args, &prefix) {
+        return Some(v);
+    }
+    args.windows(2).find(|w| w[0] == name).map(|w| w[1].as_str())
+}
+
 pub fn run_summarize_friction(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast summarize-friction\n\nDùng:\n  cogain-fast summarize-friction [--json] [--snapshot] [--root=<dir>] [--warn-days=14] [--friction=<p>] [--guard-log=<p>] [--registry=<p>]"
+            "cogain-fast summarize-friction\n\nDùng:\n  cogain-fast summarize-friction [--json] [--snapshot] [--days=N] [--since=YYYY-MM-DD] [--root=<dir>] [--warn-days=14] [--friction=<p>] [--guard-log=<p>] [--registry=<p>]"
         );
         return EXIT_OK;
     }
@@ -96,6 +119,21 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
         .and_then(|s| s.parse().ok())
         .unwrap_or(14)
         .max(1);
+    let now_epoch_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let days_filter_ms: Option<i64> = opt_flag_val(args, "--days")
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|&d| d > 0)
+        .map(|d| now_epoch_ms - d * 86_400_000);
+    let since_filter_ms: Option<i64> = opt_flag_val(args, "--since").and_then(parse_iso_epoch_ms);
+    let cutoff_ms: Option<i64> = match (days_filter_ms, since_filter_ms) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
     let root = flag_val(args, "--root=")
         .or_else(|| {
             args.windows(2)
@@ -129,6 +167,8 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
     let mut rule_health: BTreeMap<String, TelemetryRuleStat> = BTreeMap::new();
     let mut repeat_map: HashMap<(String, String, String), (u64, String)> = HashMap::new();
     let mut replay_candidates: HashMap<(String, String, String), (String, String, String, u64)> = HashMap::new();
+    let mut last_friction_burst_unused: HashMap<(String, String), i64> = HashMap::new();
+    let _ = &mut last_friction_burst_unused;
 
     if let Ok(raw) = fs::read_to_string(&friction_path) {
         let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -137,12 +177,19 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
                 fr_malformed += 1;
                 continue;
             };
+            let entry_ts_ms = parse_entry_ts_ms(&entry);
+            if let Some(cut) = cutoff_ms {
+                if entry_ts_ms.map(|t| t < cut).unwrap_or(true) {
+                    continue;
+                }
+            }
+            let rule_id = entry.get("rule_id").and_then(|v| v.as_str()).unwrap_or("unknown");
+            let role = entry.get("role").and_then(|v| v.as_str()).unwrap_or("unknown");
+            fr_total += 1;
             let is_v2 = entry.get("v").and_then(|v| v.as_u64()) == Some(2);
             let kind_str = entry.get("kind").and_then(|v| v.as_str()).unwrap_or("");
             if is_v2 && !kind_str.is_empty() {
                 *kind_counts.entry(kind_str.to_string()).or_insert(0) += 1;
-                let rule_id = entry.get("rule_id").and_then(|v| v.as_str()).unwrap_or("unknown");
-                let role = entry.get("role").and_then(|v| v.as_str()).unwrap_or("unknown");
                 let st = rule_health.entry(rule_id.to_string()).or_default();
                 match kind_str {
                     "guard-deny" => {
@@ -188,7 +235,6 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
                 }
             }
         }
-        fr_total = lines.len() - fr_malformed;
     }
     let mut fr_vec: Vec<FrGroup> = fr_groups.into_values().collect();
     fr_vec.sort_by(|a, b| b.count.cmp(&a.count));
@@ -279,14 +325,41 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
         sample: String,
     }
     let mut total_denies = 0u64;
+    let mut retired_denies = 0u64;
     let mut role_expired = 0u64;
     let mut guard_errors = 0u64;
     let mut rule_map: HashMap<String, RuleStat> = HashMap::new();
-    let mut suspect_fp: Vec<Value> = Vec::new();
+    let mut retired_rule_map: HashMap<String, RuleStat> = HashMap::new();
+    let mut last_role_expired_ms: HashMap<String, i64> = HashMap::new();
+    let mut last_guard_burst: HashMap<(String, String), i64> = HashMap::new();
+    let suspect_fp: Vec<Value> = Vec::new();
+    let _ = (&blocked_re, &ro_re);
     if let Ok(raw) = fs::read_to_string(&guard_log_path) {
         for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+            let line_ts_ms = line.split_whitespace().next().and_then(parse_iso_epoch_ms);
+            if let Some(cut) = cutoff_ms {
+                if line_ts_ms.map(|t| t < cut).unwrap_or(true) {
+                    continue;
+                }
+            }
             if line.contains(" ROLE-EXPIRED ") {
-                role_expired += 1;
+                let expired_role = line
+                    .split("value=")
+                    .nth(1)
+                    .and_then(|s| s.split_whitespace().next())
+                    .unwrap_or("default")
+                    .to_string();
+                let is_dup = line_ts_ms.is_some_and(|t| {
+                    last_role_expired_ms
+                        .get(&expired_role)
+                        .is_some_and(|prev| (t - *prev).abs() <= 600_000)
+                });
+                if !is_dup {
+                    role_expired += 1;
+                    if let Some(t) = line_ts_ms {
+                        last_role_expired_ms.insert(expired_role, t);
+                    }
+                }
                 continue;
             }
             if line.contains(" GUARD-ERROR ") {
@@ -300,7 +373,29 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
             } else {
                 continue;
             };
+            if let Some(t) = line_ts_ms {
+                let gkey = (rule.clone(), role.clone());
+                if last_guard_burst.get(&gkey).is_some_and(|prev| (t - *prev).abs() <= 2000) {
+                    continue;
+                }
+                last_guard_burst.insert(gkey, t);
+            }
             let reason = reason.as_str();
+            if rule.starts_with("R8") {
+                retired_denies += 1;
+                let entry = retired_rule_map.entry(rule.clone()).or_insert_with(|| RuleStat {
+                    rule: rule.clone(),
+                    count: 0,
+                    roles: BTreeMap::new(),
+                    sample: String::new(),
+                });
+                entry.count += 1;
+                *entry.roles.entry(role.clone()).or_insert(0) += 1;
+                if entry.sample.is_empty() {
+                    entry.sample = reason.chars().take(140).collect();
+                }
+                continue;
+            }
             total_denies += 1;
             let entry = rule_map.entry(rule.clone()).or_insert_with(|| RuleStat {
                 rule: rule.clone(),
@@ -313,20 +408,6 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
             if entry.sample.is_empty() {
                 entry.sample = reason.chars().take(140).collect();
             }
-            if rule.starts_with("R8") && suspect_fp.len() < 10 {
-                let cmd_trim = blocked_re
-                    .captures(reason)
-                    .and_then(|bc| bc.get(1).map(|m| m.as_str().trim()))
-                    .unwrap_or_else(|| reason.trim());
-                static COMPOUND_BUILD_RE: OnceLock<Regex> = OnceLock::new();
-                let cb_re = COMPOUND_BUILD_RE.get_or_init(|| {
-                    Regex::new(r"(?i)(?:&&|;|\n)\s*(?:[^\n;&]*\s)?(?:dotnet\s+(?:build|publish|msbuild)|tsc\b|fast-build\.sh|fast-check\.sh|ci-parity\.sh|vite\s+build)\b").unwrap()
-                });
-                if ro_re.is_match(cmd_trim) && !cb_re.is_match(cmd_trim) {
-                    let snip: String = cmd_trim.chars().take(140).collect();
-                    suspect_fp.push(json!({ "rule": rule, "role": role, "snippet": snip }));
-                }
-            }
         }
     }
     let mut rvec: Vec<RuleStat> = rule_map.into_values().collect();
@@ -334,6 +415,12 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
     let top_rules: Vec<Value> = rvec
         .into_iter()
         .take(10)
+        .map(|r| json!({ "rule": r.rule, "count": r.count, "roles": r.roles, "sample": r.sample }))
+        .collect();
+    let mut retired_vec: Vec<RuleStat> = retired_rule_map.into_values().collect();
+    retired_vec.sort_by(|a, b| b.count.cmp(&a.count));
+    let retired_rules: Vec<Value> = retired_vec
+        .into_iter()
         .map(|r| json!({ "rule": r.rule, "count": r.count, "roles": r.roles, "sample": r.sample }))
         .collect();
 
@@ -394,9 +481,11 @@ pub fn run_summarize_friction(args: &[String]) -> i32 {
         },
         "guard": {
             "totalDenies": total_denies,
+            "retiredDenies": retired_denies,
             "roleExpired": role_expired,
             "guardErrors": guard_errors,
             "topRules": top_rules,
+            "retiredRules": retired_rules,
             "suspectFalsePositives": suspect_fp,
             "replayedNowAllowed": replayed_now_allowed,
             "repeatDenyBursts": repeat_deny_bursts,

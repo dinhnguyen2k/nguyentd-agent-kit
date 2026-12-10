@@ -19,9 +19,16 @@
           {
             "type": "command",
             "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook agy-lifecycle; for s in ./.agent/scripts/cogain-fast.sh ../.agent/scripts/cogain-fast.sh; do [ -f \"$s\" ] && exec bash \"$s\" hook agy-lifecycle; done; printf '{}\\n'",
-            "timeout": 20
+            "timeout": 25
           }
         ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook agy-lifecycle; for s in ./.agent/scripts/cogain-fast.sh ../.agent/scripts/cogain-fast.sh; do [ -f \"$s\" ] && exec bash \"$s\" hook agy-lifecycle; done; printf '{}\\n'",
+        "timeout": 5
       }
     ],
     "Stop": [

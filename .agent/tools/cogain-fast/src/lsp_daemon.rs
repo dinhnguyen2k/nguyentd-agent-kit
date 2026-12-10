@@ -350,9 +350,9 @@ impl LspServerState {
 
         if self.supports_pull_diag.load(Ordering::SeqCst) {
             let pull_timeout = if self.lang == "csharp" {
-                Duration::from_secs(35)
-            } else {
                 Duration::from_secs(15)
+            } else {
+                Duration::from_secs(12)
             };
             let res = self.request(
                 "textDocument/diagnostic",

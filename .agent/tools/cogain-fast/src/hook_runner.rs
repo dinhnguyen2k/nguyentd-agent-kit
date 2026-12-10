@@ -3,9 +3,10 @@ use crate::contracts::prepare_dispatch_assignment;
 use crate::guard::{evaluate_boundary_checks_detailed, GuardOptions};
 use crate::lifecycle::{
     arm_session_continuation, build_changed_lines_map_from_checks, check_lsp_circuit,
-    check_subagent_stop_gate, detect_recent_other_sessions, evaluate_main_stop_gate,
-    format_warm_lsp_errors, get_compaction_summary, inspect_plan_dir_remaining,
-    mark_session_files_checked, normalize_tool_checks, query_warm_lsp_check, record_lsp_outcome,
+    check_subagent_stop_gate, detect_recent_other_sessions, drain_session_notices,
+    enqueue_session_notices, evaluate_main_stop_gate, format_warm_lsp_errors,
+    get_compaction_summary, inspect_plan_dir_remaining, mark_session_files_checked,
+    normalize_tool_checks, query_warm_lsp_check, record_lsp_outcome, record_main_direct_edit,
     record_session_bg_task, record_session_check_outcome, record_session_dispatch,
     record_session_edit, record_session_slice_completed, record_session_swarm_active,
     record_session_ui_evidence, reset_session_turn_counters, run_post_edit_tsx_ux_check,
@@ -645,13 +646,56 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
         })
     } else if decision.warn_only {
         let rid = decision.rule_id.as_deref().unwrap_or("R10");
-        json!({
-            "decision": "allow",
-            "systemMessage": format!("[boundary-guard WARN {rid}] {}", decision.reason.unwrap_or_default())
-        })
+        if !conv_id.is_empty() {
+            if let Some(ref r) = opts.root {
+                enqueue_session_notices(
+                    r,
+                    conv_id,
+                    &[format!(
+                        "[boundary-guard WARN {rid}] {}",
+                        decision.reason.unwrap_or_default()
+                    )],
+                );
+            }
+        }
+        json!({ "decision": "allow" })
     } else {
         json!({ "decision": "allow" })
     }
+}
+
+fn is_app_source_for_main_limit(rel: &str) -> bool {
+    let r = rel.trim_start_matches("./");
+    if !(r.starts_with("backend/src/") || r.starts_with("frontend/")) {
+        return false;
+    }
+    if r.contains("/__tests__/") || r.contains(".test.") || r.contains(".spec.") {
+        return false;
+    }
+    true
+}
+
+fn count_edit_delta_lines(chk: &Value) -> u64 {
+    let ti = chk.get("tool_input").unwrap_or(chk);
+    let mut best = 0u64;
+    for key in ["new_content", "content", "Content", "new_string", "CodeContent", "Replacement"] {
+        if let Some(s) = ti.get(key).and_then(|v| v.as_str()) {
+            let n = s.lines().count().max(1) as u64;
+            if n > best {
+                best = n;
+            }
+        }
+    }
+    if best == 0 {
+        if let Some(arr) = ti.get("ReplacementChunks").and_then(|v| v.as_array()) {
+            for ch in arr {
+                if let Some(s) = ch.get("ReplacementContent").and_then(|v| v.as_str()) {
+                    best = best.saturating_add(s.lines().count().max(1) as u64);
+                }
+            }
+        }
+    }
+    best.max(1)
 }
 
 fn collect_ui_evidence_json_paths(dir: &Path, depth: usize, out: &mut Vec<String>) {
@@ -1031,9 +1075,26 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 .unwrap_or_else(|| root.clone());
             let checks = normalize_tool_checks(&tool_name, &args, &base_cwd);
             let mut touched_files = Vec::new();
+            let role_for_edit = resolve_agy_conversation_role(&root, conv_id);
+            let is_main_direct = role_for_edit
+                .as_deref()
+                .map(|r| r == "implementer")
+                .unwrap_or(true);
             for chk in &checks {
                 if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
                     record_session_edit(&root, conv_id, fp);
+                    if is_main_direct {
+                        let abs = if Path::new(fp).is_absolute() {
+                            PathBuf::from(fp)
+                        } else {
+                            root.join(fp)
+                        };
+                        let rel = to_posix_rel(&root, &abs);
+                        if is_app_source_for_main_limit(&rel) {
+                            let delta = count_edit_delta_lines(chk);
+                            record_main_direct_edit(&root, conv_id, &rel, delta);
+                        }
+                    }
                     touched_files.push(fp.to_string());
                 }
             }
@@ -1069,13 +1130,36 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                     }
                 }
             }
-            if notices.is_empty() {
+            if !notices.is_empty() {
+                enqueue_session_notices(&root, conv_id, &notices);
+            }
+            json!({})
+        }
+        "PreInvocation" => {
+            let drained = drain_session_notices(&root, conv_id);
+            if drained.is_empty() {
                 json!({})
             } else {
-                json!({ "additionalContext": notices.join("\n\n") })
+                json!({
+                    "injectSteps": [{
+                        "systemMessage": {
+                            "systemMessage": drained.join("\n\n")
+                        }
+                    }]
+                })
             }
         }
         "Stop" => {
+            let term_reason = payload
+                .get("terminationReason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !term_reason.is_empty() && term_reason != "NO_TOOL_CALL" {
+                return json!({});
+            }
+            if payload.get("fullyIdle").and_then(|v| v.as_bool()) == Some(false) {
+                return json!({});
+            }
             if has_active_bg_task_in_transcript(conv_id) {
                 return json!({});
             }
@@ -1090,12 +1174,13 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 txt_raw.to_string()
             };
             let active = payload
-                .get("stopHookActive")
+                .get("continuationActive")
+                .or_else(|| payload.get("stopHookActive"))
                 .or_else(|| payload.get("stop_hook_active"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if let Some(reason) = evaluate_main_stop_gate(&root, conv_id, &txt_owned, active) {
-                json!({ "decision": "block", "reason": reason })
+                json!({ "decision": "continue", "reason": reason })
             } else {
                 json!({})
             }
@@ -1136,7 +1221,7 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
                 }
                 return json!({});
             }
-            if lower == "agent" || lower == "task" {
+            if lower == "agent" || lower == "task" || lower == "spawn_agent" {
                 let sub_type = args
                     .get("subagent_type")
                     .or_else(|| args.get("agent_type"))
@@ -1356,6 +1441,11 @@ pub fn evaluate_omp_guard(payload: &Value) -> Value {
         agent_name,
         check_fs: true,
         slice_allowed_paths,
+        conversation_id: payload
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string()),
         ..Default::default()
     };
     let decision = evaluate_boundary_checks_detailed(&checks, &opts);
@@ -1450,9 +1540,22 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
             }
             let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
             let checks = normalize_tool_checks(tool_name, &input, &base_cwd);
+            let is_sub = payload.get("isSub").and_then(|v| v.as_bool()).unwrap_or(false);
             for chk in &checks {
                 if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
                     record_session_edit(&root, sid, fp);
+                    if !is_sub {
+                        let abs = if Path::new(fp).is_absolute() {
+                            PathBuf::from(fp)
+                        } else {
+                            root.join(fp)
+                        };
+                        let rel = to_posix_rel(&root, &abs);
+                        if is_app_source_for_main_limit(&rel) {
+                            let delta = count_edit_delta_lines(chk);
+                            record_main_direct_edit(&root, sid, &rel, delta);
+                        }
+                    }
                 }
             }
             if !checks.is_empty() {
@@ -1682,9 +1785,34 @@ mod tests {
             "hookEventName": "Stop",
             "cwd": root.to_string_lossy(),
             "conversationId": conv,
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": true,
+            "continuationActive": false,
             "lastAssistantMessage": "working"
         }));
-        assert_eq!(blocked_before.get("decision").and_then(|v| v.as_str()), Some("block"));
+        assert_eq!(blocked_before.get("decision").and_then(|v| v.as_str()), Some("continue"));
+
+        let canceled_stop = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "Stop",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "terminationReason": "USER_CANCELED",
+            "fullyIdle": true,
+            "continuationActive": false,
+            "lastAssistantMessage": "working"
+        }));
+        assert!(canceled_stop.as_object().map(|m| m.is_empty()).unwrap_or(false));
+
+        let busy_stop = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "Stop",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": false,
+            "continuationActive": false,
+            "lastAssistantMessage": "working"
+        }));
+        assert!(busy_stop.as_object().map(|m| m.is_empty()).unwrap_or(false));
 
         let _ = evaluate_agy_lifecycle(&json!({
             "hookEventName": "PostToolUse",
@@ -1698,6 +1826,8 @@ mod tests {
             "hookEventName": "Stop",
             "cwd": root.to_string_lossy(),
             "conversationId": conv,
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": true,
             "lastAssistantMessage": "waiting for background seed"
         }));
         assert!(allowed_while_running.as_object().map(|m| m.is_empty()).unwrap_or(false));
@@ -1716,10 +1846,52 @@ mod tests {
             "hookEventName": "Stop",
             "cwd": root.to_string_lossy(),
             "conversationId": conv,
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": true,
+            "continuationActive": false,
             "lastAssistantMessage": "still need next steps"
         }));
         let _ = fs::remove_dir_all(&root);
-        assert_eq!(blocked_after_done.get("decision").and_then(|v| v.as_str()), Some("block"));
+        assert_eq!(blocked_after_done.get("decision").and_then(|v| v.as_str()), Some("continue"));
+    }
+
+    #[test]
+    fn agy_post_tool_queues_notices_for_pre_invocation_drain_once() {
+        let root = unique_temp_repo("preinv-queue");
+        let conv = "conv-preinv-test";
+        let post = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "PostToolUse",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "error": "exit status 1",
+            "toolCall": {
+                "name": "run_command",
+                "args": { "CommandLine": "bash frontend/fast-check.sh bizdoc --quick" }
+            }
+        }));
+        assert!(post.get("additionalContext").is_none());
+
+        enqueue_session_notices(&root, conv, &["[PREMISE-CHECK] sample notice".to_string()]);
+        let pre1 = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "PreInvocation",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "invocationNum": 1
+        }));
+        let msg = pre1
+            .pointer("/injectSteps/0/systemMessage/systemMessage")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(msg.contains("[PREMISE-CHECK]"));
+
+        let pre2 = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "PreInvocation",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "invocationNum": 2
+        }));
+        let _ = fs::remove_dir_all(&root);
+        assert!(pre2.as_object().map(|m| m.is_empty()).unwrap_or(false));
     }
 
     #[test]

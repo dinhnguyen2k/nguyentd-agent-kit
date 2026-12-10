@@ -12,7 +12,7 @@ Chỉ đọc mục được router `.agent/rules/frontend.md` chỉ định trư
 - Cấm ép kiểu `as unknown as`, `@ts-ignore`, tắt `eslint-disable react-hooks/exhaustive-deps`, `useEffectEvent` (React 19.1.1), thẻ `<select>` thô (dùng `Select`/`CustomSelect`/`LazyCombobox`) và `import * as ... from 'lucide-react'` (`R10`).
 - Quyền dùng `@shared/permission` và `useHasPermission`; `X-Employee-Id` do interceptor gán.
 - Text dùng locale key đủ `vi`/`en`, không hardcode hoặc fallback text; nhãn nghiệp vụ tiếng Việt tự nhiên, không rò tên kỹ thuật nội bộ.
-- Không tự chạy test suite (`R1`); kiểm type/i18n/build sau khi hoàn tất thay đổi bằng `cogain-lsp check`, `check-i18n-gate.mjs --baseline HEAD --file`, và `bash frontend/fast-check.sh <app> --quick` (hoặc `<app>`).
+- Cấm tự chạy toàn bộ test suite (`vitest`/`playwright test`, `R1`); kiểm type/i18n/build sau khi hoàn tất thay đổi bằng `cogain-lsp check`, `check-i18n-gate.mjs --baseline HEAD --file`, và `bash frontend/fast-check.sh <app> --quick` (hoặc `<app>`). Được chạy `vitest run <1 tệp>` hẹp cho pure helper/hook và `Edit` tệp test sẵn có cùng miền bị chính thay đổi làm gãy; tạo mới bộ test do `test-author` sở hữu (`R2`).
 - Co-location vs tách tệp theo ngân sách rõ ràng:
   - Giữ gọn cùng file (`< 350` dòng) nếu logic gắn kết chỉ phục vụ một màn hình đơn giản; CẤM tách vụn helper 3-5 dòng dùng một lần.
   - BẮT BUỘC tách sub-component, dialog con, trình dựng công thức, columns hoặc pure schema/mapper sang `_components/` hoặc `_schema/` khi tệp vượt `450-500` dòng, có `> 10 useState`, hoặc tái sử dụng từ 2 nơi trở lên.

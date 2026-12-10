@@ -22,7 +22,7 @@ pub const LSP_CIRCUIT_REL: &str = ".agent/scratch/.runtime/lsp-circuit.json";
 pub const WARM_LSP_CIRCUIT_REL: &str = ".agent/scratch/.runtime/warm-lsp-circuit.json";
 pub const STATE_TTL_MS: u128 = 24 * 60 * 60 * 1000;
 pub const LSP_CIRCUIT_TTL_MS: u128 = 4 * 60 * 1000;
-pub const LSP_PROBE_TIMEOUT_MS: u64 = 30 * 1000;
+pub const LSP_PROBE_TIMEOUT_MS: u64 = 18 * 1000;
 
 fn now_ms() -> u128 {
     SystemTime::now()
@@ -239,7 +239,7 @@ pub fn normalize_tool_checks(tool_name: &str, tool_input: &Value, cwd: &Path) ->
 
     if matches!(
         tool_name,
-        "Bash" | "bash" | "RunCommand" | "run_command" | "shell"
+        "Bash" | "bash" | "RunCommand" | "run_command" | "shell" | "exec_command"
     ) {
         if let Some(cmd) = obj.get("command").or_else(|| obj.get("CommandLine")).and_then(|v| v.as_str()) {
             if !cmd.trim().is_empty() {
@@ -530,6 +530,10 @@ fn default_session_value(sid: &str) -> Value {
         "continuationArmed": false,
         "uiEvidencePaths": [],
         "checkFailures": {},
+        "pendingNotices": [],
+        "mainDirectFiles": [],
+        "mainDirectLines": 0,
+        "premiseFiredCount": 0,
         "userPrompt": ""
     })
 }
@@ -672,6 +676,112 @@ pub fn record_session_edit(root: &Path, session_id: &str, file_path: &str) {
     write_single_session(root, session_id, &val);
 }
 
+pub fn enqueue_session_notices(root: &Path, session_id: &str, notices: &[String]) {
+    if notices.is_empty() {
+        return;
+    }
+    let mut val = read_single_session(root, session_id);
+    let sess = ensure_session_obj(&mut val, session_id);
+    let arr = sess
+        .entry("pendingNotices")
+        .or_insert_with(|| json!([]))
+        .as_array_mut();
+    if let Some(list) = arr {
+        for n in notices {
+            let trimmed = n.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !list.iter().any(|v| v.as_str() == Some(trimmed)) {
+                list.push(json!(trimmed));
+                if list.len() > 8 {
+                    let excess = list.len() - 8;
+                    list.drain(0..excess);
+                }
+            }
+        }
+    }
+    write_single_session(root, session_id, &val);
+}
+
+pub fn drain_session_notices(root: &Path, session_id: &str) -> Vec<String> {
+    let p = session_file_path(root, &normalized_sid(session_id));
+    if !p.exists() {
+        return Vec::new();
+    }
+    let mut val = read_single_session(root, session_id);
+    let drained: Vec<String> = val
+        .get("pendingNotices")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .filter(|s| !s.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if drained.is_empty() {
+        return drained;
+    }
+    let sess = ensure_session_obj(&mut val, session_id);
+    sess.insert("pendingNotices".to_string(), json!([]));
+    write_single_session(root, session_id, &val);
+    drained
+}
+
+pub fn record_main_direct_edit(root: &Path, session_id: &str, file_path: &str, delta_lines: u64) {
+    let mut val = read_single_session(root, session_id);
+    let sess = ensure_session_obj(&mut val, session_id);
+    let abs = if Path::new(file_path).is_absolute() {
+        PathBuf::from(file_path)
+    } else {
+        root.join(file_path)
+    };
+    let rel = to_posix_rel(root, &abs);
+    {
+        let files = sess
+            .entry("mainDirectFiles")
+            .or_insert_with(|| json!([]))
+            .as_array_mut();
+        if let Some(arr) = files {
+            if !arr.iter().any(|v| v.as_str() == Some(&rel)) {
+                arr.push(json!(rel));
+            }
+        }
+    }
+    let prev_lines = sess
+        .get("mainDirectLines")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    sess.insert(
+        "mainDirectLines".to_string(),
+        json!(prev_lines.saturating_add(delta_lines)),
+    );
+    write_single_session(root, session_id, &val);
+}
+
+pub fn get_main_direct_stats(root: &Path, session_id: &str) -> (Vec<String>, u64) {
+    let p = session_file_path(root, &normalized_sid(session_id));
+    if !p.exists() {
+        return (Vec::new(), 0);
+    }
+    let val = read_single_session(root, session_id);
+    let files: Vec<String> = val
+        .get("mainDirectFiles")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let lines = val
+        .get("mainDirectLines")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    (files, lines)
+}
+
 pub fn classify_check_family(command: &str) -> Option<&'static str> {
     if command.contains("cogain-lsp") || command.contains("lsp-cli") {
         Some("lsp")
@@ -730,32 +840,51 @@ pub fn record_session_check_outcome(
     let mut val = read_single_session(root, session_id);
     let fp = compute_session_edit_fingerprint(root, family, &val);
     let sess = ensure_session_obj(&mut val, session_id);
-    let cf_map = sess
-        .entry("checkFailures")
-        .or_insert_with(|| json!({}))
-        .as_object_mut();
     let mut count = 1u64;
-    if let Some(map) = cf_map {
-        let prev = map
-            .get(family)
-            .and_then(|v| v.get("count"))
+    let mut is_new_attempt = true;
+    {
+        let cf_map = sess
+            .entry("checkFailures")
+            .or_insert_with(|| json!({}))
+            .as_object_mut();
+        if let Some(map) = cf_map {
+            let prev_entry = map.get(family);
+            let prev = prev_entry
+                .and_then(|v| v.get("count"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let prev_fp = prev_entry
+                .and_then(|v| v.get("lastFingerprint"))
+                .and_then(|v| v.as_str());
+            if prev == 0 || prev_fp != Some(fp.as_str()) {
+                count = prev + 1;
+            } else {
+                count = prev;
+                is_new_attempt = false;
+            }
+            map.insert(
+                family.to_string(),
+                json!({
+                    "count": count,
+                    "lastFingerprint": fp,
+                    "updatedAt": now_ms() as u64,
+                }),
+            );
+        }
+    }
+    let should_fire = is_new_attempt && count >= 2;
+    if should_fire {
+        let fired = sess
+            .get("premiseFiredCount")
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
-        count = prev + 1;
-        map.insert(
-            family.to_string(),
-            json!({
-                "count": count,
-                "lastFingerprint": fp,
-                "updatedAt": now_ms() as u64,
-            }),
-        );
+        sess.insert("premiseFiredCount".to_string(), json!(fired + 1));
     }
     write_single_session(root, session_id, &val);
 
-    if count >= 3 {
+    if should_fire {
         Some(format!(
-            "[PREMISE-CHECK] Lệnh kiểm tra nhóm '{family}' đã thất bại {count} lần liên tiếp; hãy dừng vá triệu chứng, dùng `cogain-fast why` và kiểm tra lại giả thuyết gốc trước khi sửa tiếp."
+            "[PREMISE-CHECK] Lệnh kiểm tra nhóm '{family}' đã thất bại sau {count} lần sửa khác nhau; hãy dừng vá triệu chứng, dùng `cogain-fast why` và kiểm tra lại giả thuyết gốc trước khi sửa tiếp."
         ))
     } else {
         None
@@ -1848,15 +1977,28 @@ mod tests {
     }
 
     #[test]
-    fn premise_trigger_fires_after_three_consecutive_failures_and_resets_on_pass() {
+    fn premise_trigger_fires_after_two_distinct_failures_and_ignores_same_fingerprint() {
         let root = temp_lifecycle_root("premise");
         let cmd = "bash frontend/fast-check.sh bizdoc --quick";
+        let f_rel = "frontend/bizdoc/src/sample.tsx";
+        fs::create_dir_all(root.join("frontend/bizdoc/src")).unwrap();
+        fs::write(root.join(f_rel), "export const v = 1;\n").unwrap();
+        record_session_edit(&root, "p1", f_rel);
+
+        // Lần fail 1: count = 1, chưa nổ
+        assert!(record_session_check_outcome(&root, "p1", cmd, true).is_none());
+        // Lặp lại cùng lệnh khi chưa sửa file (cùng fingerprint): không tăng giả, không nổ
         assert!(record_session_check_outcome(&root, "p1", cmd, true).is_none());
         assert!(record_session_check_outcome(&root, "p1", cmd, true).is_none());
+
+        // Sửa file sang nội dung mới và đổi mtime -> fingerprint khác -> lần fail 2 nổ [PREMISE-CHECK]
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(root.join(f_rel), "export const v = 2;\n").unwrap();
         let notice = record_session_check_outcome(&root, "p1", cmd, true);
         assert!(notice.is_some());
         assert!(notice.unwrap().contains("[PREMISE-CHECK]"));
 
+        // Chạy xanh thì reset bộ đếm
         assert!(record_session_check_outcome(&root, "p1", cmd, false).is_none());
         assert!(record_session_check_outcome(&root, "p1", cmd, true).is_none());
         let _ = fs::remove_dir_all(&root);

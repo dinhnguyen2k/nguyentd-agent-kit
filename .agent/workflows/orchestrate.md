@@ -13,9 +13,9 @@ invoke it for ordinary local work.
 
 | Tier | Conditions | Required process |
 | --- | --- | --- |
-| `fast` | One existing domain, local behavior, no risky label | Route directly; inspect source + verified `archetype-exemplars.json` (do not copy unvetted neighbor patterns); source evidence, named checks only |
-| `standard` | One owner, multiple local files, no risky label | Short task summary; selective context; source evidence, named checks only |
-| `governed` | Cross-domain, public contract, migration, permission, money, inventory, production, parallel write, or long handoff | Task Manifest, disjoint ownership, source evidence, independent verifier when requested |
+| `fast` | One existing domain, local behavior, no risky label (Main may directly edit `<= 2` app files / `<= 40` lines outside Red Zone) | Lean path (Chiều B): inspect source + verified `archetype-exemplars.json`, no TLA+ spec, narrow build/typecheck only |
+| `standard` | One owner, multiple local files, no risky label | Lean path: short task summary, selective context, narrow build/typecheck (plus narrow filtered unit tests if touching existing unit-tested helpers) |
+| `governed` | Cross-domain, public contract, Saga/compensation, state-machine, migration, permission, money, inventory, shared hook/service, parallel write, or long handoff | Tight path (Chiều A): Task Manifest, disjoint ownership, `cogain-fast spec covered|check` + pure policy + narrow unit tests + optional blind `cogain-fast panel` (`--no-tools`), independent verifier when requested |
 
 If a task can be handled as `fast` or `standard`, stop tier escalation here and
 use the routed specialist. A formal plan, manifest, or extra agent is not a quality signal by
@@ -74,10 +74,7 @@ Do not repeat scope/acceptance/checks between canonical metadata and prose; gene
    On `blocked`, preserve the reason as a residual risk and request the missing authority/input.
    User đổi requirement được ghi riêng, không đánh đồng với lỗi plan hoặc implementation.
 
-For every lane, **DO NOT RUN test suites, browser checks, lint/format, or EF migrations automatically (`dotnet test`, `vitest`, `playwright`). ON-DEMAND ONLY.** Add a test command to the
-manifest only when the user explicitly requests that test action by name.
-The manifest, governed classification, or verifier role cannot grant test-suite permission on
-the user's behalf. Narrow build/typecheck (`bash backend/fast-build.sh <Svc>.API.csproj`, `fast-check.sh <app> --quick`, `check-i18n-gate.mjs`) IS allowed before handoff; report test-suite status accurately (`test suite not run - not requested` if not requested).
+For every lane, **DO NOT RUN full test suites, integration tests, browser checks, lint/format, or EF migrations automatically (`dotnet test` unfiltered / `IntegrationTests`, `vitest` full app, `playwright`). ON-DEMAND ONLY.** Narrow in-process unit/architecture tests (`dotnet test --filter` on `*UnitTests*`/`*Architecture.Tests*`, `vitest run <single-file>`) and narrow build/typecheck (`bash backend/fast-build.sh <Svc>.API.csproj`, `fast-check.sh <app> --quick`, `check-i18n-gate.mjs`) ARE allowed during the coding inner loop (`AI_RULES.md` §2). Add broad test-suite commands to the manifest only when the user explicitly requests that test action by name; report full test-suite status accurately (`full test suite not run - not requested` if not requested).
 No automatic full-repo CI execution is permitted without request or MR submission. When the user explicitly authorizes CI validation,
 `.agent/scripts/ci-parity.sh` is run cleanly (`AI_RULES.md` §2).
 Do not infer CI pass from unexecuted, blocked-user, or waived states.

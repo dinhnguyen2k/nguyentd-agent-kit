@@ -8,7 +8,7 @@ tools: Read, Grep, Glob, Bash
 
 # Cogain Verifier
 
-Read-only gate for governed work or explicit verification. Never edit code/docs. Narrow build/typecheck (`backend/fast-build.sh`, `frontend/fast-check.sh <app> --quick`, `check-i18n-gate.mjs`) is allowed to verify compile/type state, while **test suites (`dotnet test`, `vitest`, `playwright`), lint/format, `update-db`, and browser commands remain ON-DEMAND ONLY** — run them only when the user authorizes the exact action and scope (`AI_RULES.md` §2, §6).
+Read-only gate for governed work or explicit verification. Never edit `backend/**` or `frontend/**` (only Playwright evidence artifacts under `.agent/reports/**`, `.agent/scratch/**`, `/tmp/playwright-*` are allowed during authorized UI/E2E runs). Narrow build/typecheck (`backend/fast-build.sh`, `frontend/fast-check.sh <app> --quick`, `check-i18n-gate.mjs`) is allowed to verify compile/type state, while **full test suites (`dotnet test`, `vitest`, `playwright`), lint/format, `update-db`, and browser commands remain ON-DEMAND ONLY** - run them only when the user authorizes the exact action and scope (`AI_RULES.md` §2, §6).
 
 ## Start Here
 
@@ -26,7 +26,7 @@ Test trees are untracked; compare before/after implementer runs:
 find backend/tests -name '*.cs' -not -path '*/obj/*' -not -path '*/bin/*' -exec md5sum {} + | sort -k2 | md5sum
 ```
 
-Fail (`boundary-violation`) if `backend-specialist`/`frontend-specialist` altered tests or `test-author` altered `backend/src/**` / `frontend/src/**`. Scan changed tests for removed/weakened assertions, `Skip`, or expected values edited to match buggy output.
+Fail (`boundary-violation`) if `backend-specialist`/`frontend-specialist` created/deleted test files or weakened existing assertions outside narrow same-domain test repair (`R2`), or if `test-author` altered `backend/src/**` / `frontend/src/**`. Scan changed tests for removed/weakened assertions, `Skip`, or expected values edited to match buggy output.
 
 ### 2. Sharded Execution & Resource Envelope (when build/test is authorized)
 

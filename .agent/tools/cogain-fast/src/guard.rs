@@ -1437,6 +1437,14 @@ fn has_dynamic_shell_eval(cmd: &str) -> bool {
 }
 
 fn split_shell_clauses(cmd: &str) -> Result<Vec<String>, ()> {
+    split_shell_clauses_inner(cmd, true)
+}
+
+fn split_shell_pipelines(cmd: &str) -> Result<Vec<String>, ()> {
+    split_shell_clauses_inner(cmd, false)
+}
+
+fn split_shell_clauses_inner(cmd: &str, split_single_pipe: bool) -> Result<Vec<String>, ()> {
     if has_dynamic_shell_eval(cmd) {
         return Err(());
     }
@@ -1518,7 +1526,10 @@ fn split_shell_clauses(cmd: &str) -> Result<Vec<String>, ()> {
             let next_ch = chars.get(i + 1).map(|x| x.1);
             let sep_step = if (ch == '&' && next_ch == Some('&')) || (ch == '|' && next_ch == Some('|')) {
                 Some((2usize, chars.get(i + 2).map(|x| x.0).unwrap_or(cmd.len())))
-            } else if matches!(ch, ';' | '|' | '\n') || (ch == '&' && next_ch != Some('>')) {
+            } else if matches!(ch, ';' | '\n')
+                || (split_single_pipe && ch == '|')
+                || (ch == '&' && next_ch != Some('>'))
+            {
                 Some((1usize, chars.get(i + 1).map(|x| x.0).unwrap_or(cmd.len())))
             } else {
                 None
@@ -1619,6 +1630,214 @@ fn command_has_any_write_hint(low_cmd: &str) -> bool {
         .any(|k| low_cmd.contains(k))
 }
 
+fn strip_safe_sample_secret_names(raw: &str) -> String {
+    static SAFE_SAMPLE_RE: OnceLock<Regex> = OnceLock::new();
+    let re = SAFE_SAMPLE_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:appsettings|ocelot)[^/\s`'\x22]*\.(?:example|sample|template)\.json|\.env\.(?:example|sample|template)(?:\b|$)").unwrap()
+    });
+    re.replace_all(raw, "SAFE_SAMPLE_TEMPLATE").into_owned()
+}
+
+fn is_safe_sample_secret_path(path: &str) -> bool {
+    let low = path.trim().to_ascii_lowercase();
+    let base = low.rsplit('/').next().unwrap_or(&low);
+    base.ends_with(".example")
+        || base.ends_with(".sample")
+        || base.ends_with(".template")
+        || base.ends_with(".example.json")
+        || base.ends_with(".sample.json")
+        || base.ends_with(".template.json")
+}
+
+fn is_metadata_or_mr_clause(cache: &RegistryCache, clause: &str) -> bool {
+    let trimmed = clause.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let first_pipe = trimmed.split('|').next().unwrap_or(trimmed).trim();
+    static META_RE: OnceLock<Regex> = OnceLock::new();
+    let re = META_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^\s*(?:(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?(?:cogain-fast\s+gitlab-mr\b|git\s+(?:status|ls-files|check-ignore|branch|tag)\b|git\s+(?:diff|log|show)\s+[^|;&]*(?:--stat|--name-only|--name-status)\b|(?:ls|find|stat|test|\[)\b)",
+        )
+        .unwrap()
+    });
+    if !re.is_match(first_pipe) {
+        return false;
+    }
+    // Nếu có pipe sang stage lọc (grep/rg/awk/head/tail...), chỉ cho phép khi stage sau không trỏ đường dẫn secret unquoted
+    for stage in trimmed.split('|').skip(1) {
+        let unquoted = strip_quotes_for_command_match(stage);
+        if group_matches(cache, "secret_source", &unquoted) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_verifier_temp_playwright_path(rel: &str) -> bool {
+    let norm = rel.trim().replace('\\', "/");
+    let low = norm.to_ascii_lowercase();
+    let is_tmp_prefix = low.starts_with("/tmp/playwright-")
+        || low.starts_with("tmp/playwright-")
+        || low.starts_with("/tmp/probe-")
+        || low.starts_with("tmp/probe-");
+    let has_allowed_ext = low.ends_with(".js")
+        || low.ends_with(".cjs")
+        || low.ends_with(".mjs")
+        || low.ends_with(".json");
+    is_tmp_prefix && has_allowed_ext
+}
+
+fn strip_any_heredoc_body(command: &str) -> String {
+    let mut out = String::with_capacity(command.len());
+    let mut skip_until: Option<String> = None;
+    for line in command.split_inclusive('\n') {
+        if let Some(ref delim) = skip_until {
+            let trimmed = line.trim_end_matches(['\r', '\n']).trim_matches([' ', '\t']);
+            if trimmed == delim {
+                skip_until = None;
+            }
+            continue;
+        }
+        out.push_str(line);
+        if let Some(idx) = line.find("<<") {
+            let rest = &line[idx + 2..];
+            if !rest.starts_with('<') {
+                let d = rest
+                    .trim_start_matches('-')
+                    .trim_start_matches([' ', '\t'])
+                    .trim_start_matches(['\'', '"'])
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or("");
+                if !d.is_empty() && line.ends_with('\n') {
+                    skip_until = Some(d.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_verifier_e2e_shell_command(raw_command: &str, eph_stripped_body: &str) -> bool {
+    let low_all = raw_command.to_ascii_lowercase();
+    let touches_app_mut_raw = (low_all.contains("backend/") || low_all.contains("frontend/"))
+        && smart_regex_is_match(
+            r"(?:>|>>|\b(?:rm|mv|cp|tee|touch|sed\s+-i|perl\s+-i|truncate|chmod|chown|writeFile|unlink|rmtree)\b)",
+            &low_all,
+            true,
+        );
+    if touches_app_mut_raw {
+        return false;
+    }
+    let body_no_heredoc = strip_any_heredoc_body(raw_command);
+    let clauses = match split_shell_clauses(&body_no_heredoc) {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let mut saw_e2e = false;
+    for cl in clauses {
+        let trim = cl.trim();
+        if trim.is_empty() {
+            continue;
+        }
+        let low = trim.to_ascii_lowercase();
+        if low.contains(".agent/skills/playwright-skill/run.js")
+            || low.contains("cogain-browser.cjs")
+            || low.contains("run-ui-gate.cjs")
+        {
+            saw_e2e = true;
+            continue;
+        }
+        if smart_regex_is_match(
+            r"^\s*mkdir(?:\s+-p)?\s+(?:\S*(?:\.agent/reports/ui-evidence|\.agent/scratch|/tmp/)|\S*e2e-evidence\b)",
+            &low,
+            true,
+        ) {
+            saw_e2e = true;
+            continue;
+        }
+        let is_ro_companion = smart_regex_is_match(
+            r"^\s*(?:ss|lsof|ps|pgrep|curl|grep|rg|ls|cat|head|tail|echo|printf|sleep|true|cd|pwd|cogain-fast\s+(?:detect-servers|validate-ui-evidence|api-probe))\b",
+            &low,
+            true,
+        );
+        if !is_ro_companion {
+            return false;
+        }
+    }
+    let _ = eph_stripped_body;
+    saw_e2e
+}
+
+fn is_narrow_pure_unit_test_clause(clause: &str) -> bool {
+    let lcq = strip_quotes_for_command_match(clause).to_ascii_lowercase();
+    if lcq.contains("integrationtests") || lcq.contains("masterdataimport") || lcq.contains("playwright") {
+        return false;
+    }
+    // Backend: dotnet test ... --filter ... nhắm *UnitTests* hoặc *Architecture.Tests*
+    if lcq.contains("dotnet") && lcq.contains("test") {
+        let has_filter = lcq.contains("--filter");
+        let has_pure_proj = lcq.contains("unittests") || lcq.contains("architecture.tests");
+        return has_filter && has_pure_proj;
+    }
+    // Frontend: vitest run <file.test.ts|tsx|spec.ts|tsx>
+    if lcq.contains("vitest") && lcq.contains(" run ") {
+        let has_file = smart_regex_is_match(
+            r"\S+\.(?:test|spec)\.(?:ts|tsx|js|jsx)\b",
+            clause,
+            true,
+        );
+        return has_file;
+    }
+    false
+}
+
+fn is_narrow_pure_unit_test_command(eph_stripped_quote: &str, shell_c_inner: &[String]) -> bool {
+    let clauses = match split_shell_clauses(eph_stripped_quote) {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let mut checked_any = false;
+    for cl in clauses.iter().chain(shell_c_inner.iter()) {
+        let trim = cl.trim();
+        if trim.is_empty() {
+            continue;
+        }
+        let hits_test_runner = smart_regex_is_match(
+            r"\b(?:dotnet\s+(?:[^;&|\x22']+\s+)?test|vitest|jest|playwright\s+test|(?:npm|pnpm|yarn|npx)\s+(?:run\s+)?test(?::\S+)?)\b",
+            trim,
+            true,
+        );
+        if hits_test_runner {
+            checked_any = true;
+            if !is_narrow_pure_unit_test_clause(trim) {
+                return false;
+            }
+        }
+    }
+    checked_any
+}
+
+fn is_app_source_path(rel: &str) -> bool {
+    let r = rel.trim_start_matches("./");
+    if !(r.starts_with("backend/src/") || r.starts_with("frontend/")) {
+        return false;
+    }
+    if r.contains("/__tests__/") || r.contains(".test.") || r.contains(".spec.") {
+        return false;
+    }
+    true
+}
+
+fn is_main_red_zone_path(rel: &str) -> bool {
+    let r = rel.trim_start_matches("./");
+    r.starts_with("backend/src/BuildingBlocks/")
+        || r.ends_with(".proto")
+        || r.contains("/Migrations/")
+}
+
 // Chỉ nhận diện đầu vào tĩnh, không mở tệp bí mật để quyết định quyền.
 fn credential_read_decision(
     cache: &RegistryCache,
@@ -1635,16 +1854,21 @@ fn credential_read_decision(
         let code = input.get("code").and_then(Value::as_str).unwrap_or("");
         return Some(credential_shell_decision(cache, code).unwrap_or_else(GuardDecision::allow));
     }
+    let matches_secret_path = |raw_path: &str| {
+        let norm = normalize_slash(raw_path);
+        !is_safe_sample_secret_path(&norm) && group_matches(cache, "secret_source", &norm)
+    };
     let blocked = [
         "file_path", "path", "Path", "AbsolutePath", "TargetFile", "SearchPath", "search_path", "glob",
     ]
     .iter()
     .filter_map(|key| input.get(*key).and_then(Value::as_str))
-    .any(|path| group_matches(cache, "secret_source", &normalize_slash(path)))
+    .any(matches_secret_path)
         || input.get("paths").and_then(Value::as_array).is_some_and(|paths| {
-            paths.iter().filter_map(Value::as_str).any(|path| {
-                group_matches(cache, "secret_source", &normalize_slash(path))
-            })
+            paths
+                .iter()
+                .filter_map(Value::as_str)
+                .any(matches_secret_path)
         });
     Some(if blocked {
         GuardDecision::deny("R5-secret-read", &cache.groups["secret_source"].deny_message)
@@ -1654,26 +1878,44 @@ fn credential_read_decision(
 }
 
 fn credential_shell_decision(cache: &RegistryCache, command: &str) -> Option<GuardDecision> {
-    let has_source = group_matches(cache, "secret_source", command);
-    let has_client = command.as_bytes().windows(4).any(|word| word.eq_ignore_ascii_case(b"psql"));
+    let stripped = strip_heredoc_data_bodies(command);
+    let sanitized = strip_safe_sample_secret_names(&stripped);
+    let has_source = group_matches(cache, "secret_source", &sanitized);
+    let has_client = sanitized
+        .as_bytes()
+        .windows(4)
+        .any(|word| word.eq_ignore_ascii_case(b"psql"));
     if !has_source && !has_client {
         return None;
     }
-    let shell_bodies = extract_shell_c_bodies(command);
-    if has_source
-        && (group_matches(cache, "secret_reader", command)
-            || shell_bodies.iter().any(|body| group_matches(cache, "secret_reader", body)))
-    {
-        return Some(GuardDecision::deny(
-            "R5-secret-read",
-            &cache.groups["secret_source"].deny_message,
-        ));
+    let shell_bodies: Vec<String> = extract_shell_c_bodies(&stripped)
+        .into_iter()
+        .map(|b| strip_safe_sample_secret_names(&b))
+        .collect();
+    if has_source {
+        let pipelines = split_shell_pipelines(&sanitized).unwrap_or_else(|_| vec![sanitized.clone()]);
+        for pipe in pipelines.iter().chain(shell_bodies.iter()) {
+            if is_metadata_or_mr_clause(cache, pipe) {
+                continue;
+            }
+            let sub_clauses = split_shell_clauses(pipe).unwrap_or_else(|_| vec![pipe.clone()]);
+            for clause in &sub_clauses {
+                if group_matches(cache, "secret_source", clause)
+                    && group_matches(cache, "secret_reader", clause)
+                {
+                    return Some(GuardDecision::deny(
+                        "R5-secret-read",
+                        &cache.groups["secret_source"].deny_message,
+                    ));
+                }
+            }
+        }
     }
     if !has_client {
         return None;
     }
     // Kiểm từng nhánh; wrapper không miễn kiểm tra lệnh nối phía sau.
-    let clauses = split_shell_clauses(command).unwrap_or_else(|_| vec![command.to_string()]);
+    let clauses = split_shell_clauses(&sanitized).unwrap_or_else(|_| vec![sanitized.clone()]);
     for clause in clauses.iter().chain(shell_bodies.iter()) {
         if group_matches(cache, "db_direct_client", clause) {
             let help_only = smart_regex_is_match(
@@ -1915,30 +2157,40 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             );
         }
 
-        // R2 test-write ownership
+        // R2 test-write ownership (narrow edit exception for existing test files of specialist's domain or Main small-edit)
+        let specialist_name = resolved
+            .agent_entry
+            .as_ref()
+            .map(|e| e.name.as_str())
+            .unwrap_or("");
         let is_test_file = test_paths.iter().any(|g| glob_matches(g, &rel));
-        if is_test_file && !matches!(resolved.role.as_str(), "test-author" | "maintainer") {
+        let existing_test_file =
+            is_test_file && !is_write_create_tool && (!options.check_fs || effective_root.join(&rel).is_file());
+        let specialist_test_edit = existing_test_file
+            && ((matches!(specialist_name, "backend-specialist") || (specialist_name.is_empty() && resolved.role == "implementer"))
+                && rel.starts_with("backend/tests/")
+                && rel.ends_with(".cs")
+                || (matches!(specialist_name, "frontend-specialist") || (specialist_name.is_empty() && resolved.role == "implementer"))
+                    && rel.starts_with("frontend/")
+                    && (rel.ends_with(".test.ts")
+                        || rel.ends_with(".test.tsx")
+                        || rel.ends_with(".spec.ts")
+                        || rel.ends_with(".spec.tsx")));
+        if is_test_file && !matches!(resolved.role.as_str(), "test-author" | "maintainer") && !specialist_test_edit {
             return GuardDecision::deny(
                 "R2-test-write",
                 format!(
-                    "R2-test-write: tệp test `{rel}` thuộc quyền `test-author` (role hiện tại: `{}`).",
+                    "R2-test-write: tệp test `{rel}` thuộc quyền `test-author` (role hiện tại: `{}`; specialist chỉ được Edit tệp test sẵn có cùng miền).",
                     resolved.role
                 ),
             );
         }
 
         // R4 write boundaries (`write_paths` & `deny_write_paths`)
+        let shared = string_list_at(&registry, "/shared_write_paths");
+        let in_shared = shared.iter().any(|g| glob_matches(g, &rel));
         if let Some(ref entry) = resolved.agent_entry {
-            if entry.kind == "gate" {
-                return GuardDecision::deny(
-                    "R4-outside-write-path",
-                    format!(
-                        "R4-outside-write-path: agent `{}` chỉ đọc, không được ghi `{rel}`.",
-                        entry.name
-                    ),
-                );
-            }
-            if entry.deny_write_paths.iter().any(|g| glob_matches(g, &rel)) {
+            if !specialist_test_edit && entry.deny_write_paths.iter().any(|g| glob_matches(g, &rel)) {
                 return GuardDecision::deny(
                     "R4-outside-write-path",
                     format!(
@@ -1947,9 +2199,20 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                     ),
                 );
             }
-            let shared = string_list_at(&registry, "/shared_write_paths");
-            let in_shared = shared.iter().any(|g| glob_matches(g, &rel));
+            let is_verifier_e2e = entry.name == "verifier"
+                && (in_shared || is_verifier_temp_playwright_path(&rel));
+            if entry.kind == "gate" && !is_verifier_e2e {
+                return GuardDecision::deny(
+                    "R4-outside-write-path",
+                    format!(
+                        "R4-outside-write-path: agent `{}` chỉ đọc, không được ghi `{rel}`.",
+                        entry.name
+                    ),
+                );
+            }
             if !in_shared
+                && !is_verifier_e2e
+                && !specialist_test_edit
                 && !entry.write_paths.is_empty()
                 && !entry.write_paths.iter().any(|g| glob_matches(g, &rel))
             {
@@ -1962,6 +2225,8 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 );
             }
             if !in_shared
+                && !is_verifier_e2e
+                && !specialist_test_edit
                 && !options.slice_allowed_paths.is_empty()
                 && !options.slice_allowed_paths.iter().any(|pat| {
                     let norm_pat = pat.trim().replace('\\', "/");
@@ -1984,6 +2249,43 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                         "R4-outside-slice-scope: `{rel}` nằm ngoài `allowed_paths` của slice; báo lại Main nếu cần mở rộng phạm vi."
                     ),
                 );
+            }
+        }
+
+        // Main small-edit limit (Main implementer without specialist agent_entry in live session: <= 2 files, <= 40 lines, no Red Zone)
+        if resolved.role == "implementer"
+            && resolved.agent_entry.is_none()
+            && is_app_source_path(&rel)
+        {
+            if let Some(ref conv_id) = options.conversation_id {
+                if !conv_id.trim().is_empty() {
+                    if is_main_red_zone_path(&rel) {
+                        return GuardDecision::deny(
+                            "R4-main-small-edit-limit",
+                            format!(
+                                "R4-main-small-edit-limit: Main không được sửa trực tiếp Vùng Đỏ `{rel}`; hãy giao specialist qua `swarm add`."
+                            ),
+                        );
+                    }
+                    let (files, prev_lines) = crate::lifecycle::get_main_direct_stats(&root, conv_id);
+                    let next_files = if files.iter().any(|f| f == &rel) {
+                        files.len()
+                    } else {
+                        files.len() + 1
+                    };
+                    let delta_lines = new_content
+                        .map(|t| t.lines().count().max(1) as u64)
+                        .unwrap_or(1);
+                    let next_lines = prev_lines.saturating_add(delta_lines);
+                    if next_files > 2 || next_lines > 40 {
+                        return GuardDecision::deny(
+                            "R4-main-small-edit-limit",
+                            format!(
+                                "R4-main-small-edit-limit: Main chỉ được sửa trực tiếp <= 2 tệp và <= 40 dòng (hiện thành {next_files} tệp / {next_lines} dòng); hãy giao specialist qua `swarm add`."
+                            ),
+                        );
+                    }
+                }
             }
         }
 
@@ -2068,13 +2370,13 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         .map(|s| strip_quotes_for_command_match(&s))
         .collect();
 
-    // R1 test-runner BEFORE R2 test-write-shell (RegexSet + smart patterns)
+    // R1 test-runner BEFORE R2 test-write-shell (narrow pure unit/arch tests allowed for coding specialists/implementer)
     if !matches!(resolved.role.as_str(), "verifier" | "test-author" | "maintainer") {
         let hit = group_matches(&reg_cache, "test_runner", &eph_stripped_quote)
             || shell_c_inner
                 .iter()
                 .any(|s| group_matches(&reg_cache, "test_runner", s));
-        if hit {
+        if hit && !is_narrow_pure_unit_test_command(&eph_stripped_quote, &shell_c_inner) {
             let deny_msg = reg_cache
                 .groups
                 .get("test_runner")
@@ -2164,13 +2466,31 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         }
     }
 
-    // R11 db_nondev_write: chỉ chặn khi lệnh vừa gọi công cụ DB, vừa nhắm DB ngoài dev, vừa có thao tác ghi
-    let r11_hit = ["client_pattern", "target_pattern", "write_pattern"].iter().all(|key| {
-        registry
-            .pointer(&format!("/enforcement/rules/db_nondev_write/{key}"))
-            .and_then(|v| v.as_str())
-            .is_some_and(|pat| smart_regex_is_match(pat, &eph_stripped_body, true))
-    });
+    // R11 db_nondev_write: kiểm theo từng clause; miễn Docker Postgres local (localhost/127.0.0.1) không nhắm host ngoài dev
+    let r11_clause_matches = |text: &str| -> bool {
+        let is_local_docker = smart_regex_is_match(
+            r"(?i)(?:\bdocker\s+(?:run|exec)\b|\b(?:psql|pgcli)\b[^\n;|&]*\s(?:-h|--host)\s*(?:localhost|127\.0\.0\.1)\b)",
+            text,
+            true,
+        ) && !smart_regex_is_match(
+            r"(?i)(?:\b10\.\d+\.\d+\.\d+|\bpg-uat\b|appsettings\.(?:staging|production|uat|pre_?uat)\.json)",
+            text,
+            true,
+        );
+        if is_local_docker {
+            return false;
+        }
+        ["client_pattern", "target_pattern", "write_pattern"].iter().all(|key| {
+            registry
+                .pointer(&format!("/enforcement/rules/db_nondev_write/{key}"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|pat| smart_regex_is_match(pat, text, true))
+        })
+    };
+    let r11_hit = match &parsed_clauses {
+        Ok(clauses) => clauses.iter().any(|c| r11_clause_matches(c)),
+        Err(()) => r11_clause_matches(&eph_stripped_body),
+    };
     if r11_hit && !is_allowlisted(&root, registry, options, "R11-db-nondev-write", "", Some(&body_stripped)) {
         let deny_msg = registry
             .pointer("/enforcement/rules/db_nondev_write/deny_message")
@@ -2208,8 +2528,11 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         return decision;
     }
 
-    // R4 readonly shell gate
+    // R4 readonly shell gate (verifier cho phép chạy luồng E2E Playwright & thư mục evidence/scratch/tmp)
     if matches!(resolved.role.as_str(), "verifier" | "researcher" | "reviewer") {
+        if resolved.role == "verifier" && is_verifier_e2e_shell_command(raw_command, &eph_stripped_body) {
+            return GuardDecision::allow();
+        }
         let allow_stash = resolved.role == "verifier";
         let has_inline_write = resolved.role != "maintainer"
             && Regex::new(
@@ -2795,5 +3118,152 @@ mod tests {
             }
         });
         assert!(!evaluate_boundary_payload(&ok_edit, &opts).blocked);
+    }
+
+    #[test]
+    fn r5_and_r11_reduce_false_positives_without_weakening_real_blocks() {
+        let root = resolve_target_root(None).unwrap();
+        let opts = GuardOptions {
+            root: Some(root),
+            sandbox: true,
+            env_role: Some("implementer".to_string()),
+            state_role: Some(String::new()),
+            check_fs: false,
+            ..Default::default()
+        };
+
+        // R5: MR submit heredoc nhắc appsettings.json, .env.example, git status | grep .env -> ALLOW
+        for ok_cmd in [
+            "cogain-fast gitlab-mr submit --description-stdin <<'EOF'\n- [ ] RequiredServiceVersions trong appsettings.json\nEOF",
+            "git status --short | grep -qE '\\.env'",
+            "ls -la frontend/*/.env*",
+        ] {
+            let d = evaluate_boundary_payload(&json!({ "tool_name": "Bash", "tool_input": { "command": ok_cmd } }), &opts);
+            assert!(!d.blocked, "expected allow for `{ok_cmd}`, got {:?}", d.rule_id);
+        }
+        let d_example = evaluate_boundary_payload(&json!({
+            "tool_name": "read_file",
+            "tool_input": { "Path": "frontend/interactive/.env.example" }
+        }), &opts);
+        assert!(!d_example.blocked, "expected allow for .env.example");
+
+        // R5: đọc thật .env hoặc appsettings.Development.json vẫn DENY
+        let d_real_env = evaluate_boundary_payload(&json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "cat frontend/hrm/.env" }
+        }), &opts);
+        assert_eq!(d_real_env.rule_id.as_deref(), Some("R5-secret-read"));
+
+        // R11: pg-readonly preuat + docker postgres local test -> ALLOW; psql ghi thẳng preuat -> DENY
+        let d_docker_local = evaluate_boundary_payload(&json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "cogain-fast pg-readonly query --env-pg --sql 'select 1'; docker run -d --name fixpg -e POSTGRES_DB=hr_preuat postgres:16; docker exec fixpg psql -U postgres -d hr_preuat -f load.sql" }
+        }), &opts);
+        assert!(!d_docker_local.blocked, "expected allow for local docker dry-run, got {:?}", d_docker_local.rule_id);
+
+        let d_real_preuat = evaluate_boundary_payload(&json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "PGDATABASE=hr_preuat psql -h 10.8.0.39 -c \"update employee set code='x'\"" }
+        }), &opts);
+        assert_eq!(d_real_preuat.rule_id.as_deref(), Some("R11-db-nondev-write"));
+    }
+
+    #[test]
+    fn verifier_e2e_paths_and_narrow_r1_r2_work_as_designed() {
+        let root = resolve_target_root(None).unwrap();
+        let ver_opts = GuardOptions {
+            root: Some(root.clone()),
+            sandbox: true,
+            agent_name: Some("verifier".to_string()),
+            check_fs: false,
+            ..Default::default()
+        };
+        assert!(!evaluate_boundary_payload(&json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": ".agent/reports/ui-evidence/demo/plan.json", "new_content": "{}" }
+        }), &ver_opts).blocked);
+        assert!(!evaluate_boundary_payload(&json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": "/tmp/playwright-smoke.js", "new_content": "console.log(1)" }
+        }), &ver_opts).blocked);
+        assert!(!evaluate_boundary_payload(&json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "mkdir -p .agent/reports/ui-evidence/demo && node .agent/skills/playwright-skill/run.js <<'EOF'\nconsole.log(1);\nEOF" }
+        }), &ver_opts).blocked);
+        assert!(evaluate_boundary_payload(&json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": "backend/src/Foo.cs", "new_content": "class Foo {}" }
+        }), &ver_opts).blocked);
+
+        let be_opts = GuardOptions {
+            root: Some(root.clone()),
+            sandbox: true,
+            agent_name: Some("backend-specialist".to_string()),
+            check_fs: false,
+            ..Default::default()
+        };
+        assert!(!evaluate_boundary_payload(&json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "dotnet test backend/tests/HR.UnitTests/HR.UnitTests.csproj --filter \"FullyQualifiedName~Insurance\"" }
+        }), &be_opts).blocked);
+        assert_eq!(evaluate_boundary_payload(&json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "dotnet test backend/tests/ServiceDesk.IntegrationTests/ServiceDesk.IntegrationTests.csproj --filter Foo" }
+        }), &be_opts).rule_id.as_deref(), Some("R1-test-runner"));
+        assert!(!evaluate_boundary_payload(&json!({
+            "tool_name": "Edit",
+            "tool_input": { "file_path": "backend/tests/HR.UnitTests/FooTests.cs", "old_content": "a", "new_content": "b" }
+        }), &be_opts).blocked);
+        assert_eq!(evaluate_boundary_payload(&json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": "backend/tests/HR.UnitTests/NewTests.cs", "new_content": "class NewTests {}" }
+        }), &be_opts).rule_id.as_deref(), Some("R2-test-write"));
+    }
+
+    #[test]
+    fn main_small_edit_limit_enforces_two_files_forty_lines_and_red_zone() {
+        let root = resolve_target_root(None).unwrap();
+        let sess = format!("main-limit-{}", std::process::id());
+        let opts = GuardOptions {
+            root: Some(root.clone()),
+            sandbox: true,
+            env_role: Some("implementer".to_string()),
+            state_role: Some(String::new()),
+            check_fs: false,
+            conversation_id: Some(sess.clone()),
+            ..Default::default()
+        };
+        assert_eq!(evaluate_boundary_payload(&json!({
+            "tool_name": "Edit",
+            "tool_input": { "file_path": "backend/src/BuildingBlocks/Infrastructure/Foo.cs", "old_content": "a", "new_content": "b" }
+        }), &opts).rule_id.as_deref(), Some("R4-main-small-edit-limit"));
+
+        let small = evaluate_boundary_payload(&json!({
+            "tool_name": "Edit",
+            "tool_input": { "file_path": "frontend/hrm/src/a.tsx", "old_content": "a", "new_content": "b\nc" }
+        }), &opts);
+        assert!(!small.blocked);
+
+        let too_long = (0..45).map(|i| format!("const x{i} = {i};")).collect::<Vec<_>>().join("\n");
+        let over = evaluate_boundary_payload(&json!({
+            "tool_name": "Edit",
+            "tool_input": { "file_path": "frontend/hrm/src/a.tsx", "old_content": "a", "new_content": too_long }
+        }), &opts);
+        assert_eq!(over.rule_id.as_deref(), Some("R4-main-small-edit-limit"));
+
+        // Specialist (backend-specialist) must NOT be hit by Main small-edit limit
+        let be_opts = GuardOptions {
+            root: Some(root),
+            sandbox: true,
+            agent_name: Some("backend-specialist".to_string()),
+            state_role: Some(String::new()),
+            check_fs: false,
+            conversation_id: Some(sess),
+            ..Default::default()
+        };
+        assert!(!evaluate_boundary_payload(&json!({
+            "tool_name": "Edit",
+            "tool_input": { "file_path": "backend/src/BuildingBlocks/Infrastructure/Foo.cs", "old_content": "a", "new_content": too_long }
+        }), &be_opts).blocked);
     }
 }

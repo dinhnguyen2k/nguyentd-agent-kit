@@ -443,6 +443,23 @@ pub fn run(args: &[String]) -> i32 {
         return EXIT_FAIL;
     };
 
+    let finding = compute_bench_stats_finding(&raw_json);
+
+    let payload = json!({
+        "schema_version": SCHEMA_VERSION,
+        "status": "ok",
+        "scope": { "mode": "bench-stats", "input": in_raw },
+        "findings": [finding],
+        "changes": [],
+        "skipped": [],
+        "verification": { "status": "computed_stats" }
+    });
+    println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+    let _ = SystemTime::now();
+    EXIT_OK
+}
+
+pub(crate) fn compute_bench_stats_finding(raw_json: &Value) -> Value {
     let b = summarize_series(raw_json.get("before"));
     let a = summarize_series(raw_json.get("after"));
     let r = summarize_series(raw_json.get("runs"));
@@ -470,35 +487,84 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
     }
+    if let Some(err_cnt) = raw_json.get("error_count").and_then(|v| v.as_u64()) {
+        if err_cnt > 0 {
+            warnings.push(format!("Phát hiện {err_cnt} lần lỗi trong quá trình đo"));
+        }
+    }
+    if let Some(err_rate) = raw_json.get("error_rate").and_then(|v| v.as_f64()) {
+        if err_rate > 0.0 {
+            warnings.push(format!("Tỷ lệ lỗi {err_rate} > 0"));
+        }
+    }
+    if b.is_some() && a.is_some() {
+        if raw_json.get("interleaved").and_then(|v| v.as_bool()) != Some(true) {
+            warnings.push("Chưa xác nhận chạy xen kẽ A-B-A-B (interleaved: true)".to_string());
+        }
+        if raw_json.get("output_verified").and_then(|v| v.as_bool()) == Some(false) {
+            warnings.push("Chưa xác minh đầu ra đúng (output_verified: false)".to_string());
+        }
+        if raw_json
+            .get("limiter")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+        {
+            warnings.push("Thiếu yếu tố giới hạn / nút cổ chai (limiter)".to_string());
+        }
+        if let (Some(dp), Some((_, _, _, sb)), Some((_, _, _, sa))) = (delta_pct, &b, &a) {
+            let max_spread = sb.max(*sa);
+            if dp.abs() <= max_spread {
+                warnings.push(format!(
+                    "Chênh lệch |{dp}%| <= biên độ nhiễu tối đa ({max_spread}%)"
+                ));
+            }
+        }
+    }
     let verdict = if warnings.is_empty() && has_any_series {
         "conclusive"
     } else {
         "inconclusive"
     };
     let verdict_reason = if warnings.is_empty() {
-        "Đủ kích thước mẫu tối thiểu (n >= 7) và biên độ ổn định (<= 15%)".to_string()
+        "Đủ kích thước mẫu tối thiểu (n >= 7), ổn định (<= 15%) và đạt tiêu chí đối chứng".to_string()
     } else {
         warnings.join("; ")
     };
 
-    let payload = json!({
-        "schema_version": SCHEMA_VERSION,
-        "status": "ok",
-        "scope": { "mode": "bench-stats", "input": in_raw },
-        "findings": [{
-            "before": b.map(|x| x.0),
-            "after": a.map(|x| x.0),
-            "runs": r.map(|x| x.0),
-            "delta_median_pct": delta_pct,
-            "verdict": verdict,
-            "verdict_reason": verdict_reason,
-            "warnings": warnings
-        }],
-        "changes": [],
-        "skipped": [],
-        "verification": { "status": "computed_stats" }
-    });
-    println!("{}", serde_json::to_string_pretty(&payload).unwrap());
-    let _ = SystemTime::now();
-    EXIT_OK
+    json!({
+        "before": b.map(|x| x.0),
+        "after": a.map(|x| x.0),
+        "runs": r.map(|x| x.0),
+        "delta_median_pct": delta_pct,
+        "verdict": verdict,
+        "verdict_reason": verdict_reason,
+        "warnings": warnings
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bench_stats_enforces_interleaving_limiter_and_noise_floor() {
+        let missing_criteria = json!({
+            "before": [100, 101, 99, 100, 102, 98, 100],
+            "after": [95, 96, 94, 95, 97, 93, 95]
+        });
+        let f1 = compute_bench_stats_finding(&missing_criteria);
+        assert_eq!(f1["verdict"], "inconclusive");
+
+        let valid_ab = json!({
+            "before": [100, 101, 99, 100, 102, 98, 100],
+            "after": [70, 71, 69, 70, 72, 68, 70],
+            "interleaved": true,
+            "output_verified": true,
+            "limiter": "CPU compile",
+            "error_count": 0
+        });
+        let f2 = compute_bench_stats_finding(&valid_ab);
+        assert_eq!(f2["verdict"], "conclusive");
+    }
 }

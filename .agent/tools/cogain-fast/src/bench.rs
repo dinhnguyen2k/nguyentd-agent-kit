@@ -657,14 +657,23 @@ fn extract_user_request_text(raw: &str) -> String {
 fn classify_user_followup(text: &str) -> (bool, bool) {
     let low = text.to_ascii_lowercase();
     let lower_utf = text.to_lowercase();
+    let trimmed = lower_utf.trim();
+
+    static APPROVAL_RE: OnceLock<Regex> = OnceLock::new();
+    let appr_re = APPROVAL_RE.get_or_init(|| {
+        Regex::new(r"(?i)^(?:(?:các\s+)?đề\s*xuất\s*(?:ổn|ok)|ok\s*(?:làm|triển\s*khai)|triển\s*khai\s*(?:đi|luôn)|tiếp\s*tục\s*(?:giúp\s*tôi|nhé|đi)?|gắn\s*tag\s*(?:đi|giúp\s*tôi)?|cấp\s*(?:full\s+)?quyền(?:\s*rồi)?)\b").unwrap()
+    });
+    if lower_utf.chars().count() < 140 && appr_re.is_match(trimmed) && !low.contains("lỗi") && !low.contains("chưa") && !low.contains("sao ") {
+        return (false, false);
+    }
 
     static FRICTION_RE: OnceLock<Regex> = OnceLock::new();
     let fric_re = FRICTION_RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:sao không|chưa thấy|chưa tạo|cấp (?:full )?quyền|hình như không lsp|lỗi cogain|fix hẳn hoi|đề xuất ổn|các đề xuất ổn|ok làm|triển khai đi|làm tiếp|tiếp tục|sao dừng|over-?egineer|over-?engineer|nghiên cứu sâu thêm|không sử dụng được hả|hiẻu khôngh|hiểu không)").unwrap()
+        Regex::new(r"(?i)(?:sao không|chưa thấy|chưa tạo|cấp (?:full )?quyền|hình như không lsp|lỗi cogain|fix hẳn hoi|sao dừng|over-?egineer|over-?engineer|nghiên cứu sâu thêm|không sử dụng được hả|hiẻu khôngh|hiểu không)").unwrap()
     });
     static DELIVERY_ONLY_RE: OnceLock<Regex> = OnceLock::new();
     let deliv_re = DELIVERY_ONLY_RE.get_or_init(|| {
-        Regex::new(r"(?i)^(?:push|commit|tạo mr|gắn tag|chỉ commit|đẩy lên|tạo mr mới|push hết|gắn tag đi)").unwrap()
+        Regex::new(r"(?i)^(?:push hết|chỉ commit|đẩy lên|tạo mr mới)\b").unwrap()
     });
     static PRODUCT_RE: OnceLock<Regex> = OnceLock::new();
     let prod_re = PRODUCT_RE.get_or_init(|| {
@@ -673,9 +682,45 @@ fn classify_user_followup(text: &str) -> (bool, bool) {
 
     let is_short = lower_utf.chars().count() < 140;
     let is_fric = fric_re.is_match(&lower_utf)
-        || (is_short && deliv_re.is_match(lower_utf.trim()) && !low.contains("lỗi"));
+        || (is_short && deliv_re.is_match(trimmed) && !low.contains("lỗi"));
     let is_prod = !is_fric && prod_re.is_match(&lower_utf);
     (is_fric, is_prod)
+}
+
+fn classify_guard_deny_kind(err_str: &str) -> &'static str {
+    if err_str.contains("invoke_subagent") {
+        "invoke_subagent_blocked"
+    } else if err_str.contains("đã dùng ở đợt trước") {
+        "swarm_dup_name"
+    } else if err_str.contains("allowed_paths") || err_str.contains("dispatch-contract") || err_str.contains("dispatch-gate") {
+        "swarm_brief_gate"
+    } else if err_str.contains("R8-build-runner") {
+        "R8-build-runner"
+    } else if err_str.contains("R1-test-runner") {
+        "R1-test-runner"
+    } else if err_str.contains("R2-test-write") {
+        "R2-test-write"
+    } else if err_str.contains("R3-self-protect") {
+        "R3-self-protect"
+    } else if err_str.contains("R4-main-small-edit-limit") {
+        "R4-main-small-edit-limit"
+    } else if err_str.contains("R4-") {
+        "R4-write-boundary"
+    } else if err_str.contains("R5-secret-inline") {
+        "R5-secret-inline"
+    } else if err_str.contains("R5-db-wrapper") {
+        "R5-db-wrapper"
+    } else if err_str.contains("R5-") || err_str.contains("(R5)") {
+        "R5-secret-read"
+    } else if err_str.contains("R7-") {
+        "R7-migration"
+    } else if err_str.contains("R11-") {
+        "R11-db-nondev-write"
+    } else if err_str.contains("R10-") || err_str.contains("Asset/module import") {
+        "R10-convention"
+    } else {
+        "other"
+    }
 }
 
 fn detect_multi_step_expectations(text: &str) -> Vec<&'static str> {
@@ -908,25 +953,9 @@ fn parse_agy_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
             }
         } else if status == "ERROR" {
             let err_str = v.get("error").and_then(|x| x.as_str()).unwrap_or("");
-            if err_str.contains("[boundary-guard]") {
+            if err_str.contains("[boundary-guard]") || err_str.contains("Permission Denied") {
                 m.hook_denies += 1;
-                let kind = if err_str.contains("invoke_subagent") {
-                    "invoke_subagent_blocked"
-                } else if err_str.contains("đã dùng ở đợt trước") {
-                    "swarm_dup_name"
-                } else if err_str.contains("allowed_paths") || err_str.contains("dispatch-contract") {
-                    "swarm_brief_gate"
-                } else if err_str.contains("R8-build-runner") {
-                    "R8-build-runner"
-                } else if err_str.contains("R1-test-runner") {
-                    "R1-test-runner"
-                } else if err_str.contains("R4-") {
-                    "R4-write-boundary"
-                } else if err_str.contains("R10-") {
-                    "R10-convention"
-                } else {
-                    "other"
-                };
+                let kind = classify_guard_deny_kind(err_str);
                 *m.hook_deny_by_kind.entry(kind.to_string()).or_insert(0) += 1;
             }
         }
@@ -1056,6 +1085,25 @@ fn parse_omp_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
                         }
                     }
                 }
+            }
+        } else if role == "toolResult" {
+            let is_err = msg.get("isError").and_then(|x| x.as_bool()) == Some(true);
+            let txt = msg
+                .get("content")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| item.get("text").and_then(|v| v.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+            if (is_err || txt.contains("[boundary-guard]"))
+                && (txt.contains("[boundary-guard]") || txt.contains("Permission Denied"))
+            {
+                m.hook_denies += 1;
+                let kind = classify_guard_deny_kind(&txt);
+                *m.hook_deny_by_kind.entry(kind.to_string()).or_insert(0) += 1;
             }
         }
     }

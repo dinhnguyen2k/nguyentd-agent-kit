@@ -819,6 +819,7 @@ fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &
     };
 
     let digest = compute_local_toolchain_digest(repo_root);
+    let formal_spec = crate::formal_specs::inspect_mr_spec_drift(repo_root, &base_sha, &sha);
     let stamp_path = repo_root
         .join(".agent")
         .join("scratch")
@@ -836,7 +837,8 @@ fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &
                     "status": "pass",
                     "cached": true,
                     "mode": p.get("mode"),
-                    "targets": p.get("targets").cloned().unwrap_or(json!([]))
+                    "targets": p.get("targets").cloned().unwrap_or(json!([])),
+                    "formalSpec": formal_spec
                 });
             }
         }
@@ -875,7 +877,13 @@ fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &
     }
     if app_changes.is_empty() {
         write_stamp("no-build-targets", json!([]));
-        return json!({ "status": "pass", "cached": false, "mode": "no-build-targets", "targets": [] });
+        return json!({
+            "status": "pass",
+            "cached": false,
+            "mode": "no-build-targets",
+            "targets": [],
+            "formalSpec": formal_spec
+        });
     }
 
     let current_head = normalize_sha(Some(&run_git_fatal(&["rev-parse", "--verify", "HEAD"])));
@@ -919,7 +927,13 @@ fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &
             Ok(o) => {
                 if o.status.success() {
                     write_stamp("ci-parity", json!(["ci-parity"]));
-                    return json!({ "status": "pass", "cached": false, "mode": "ci-parity", "targets": ["ci-parity"] });
+                    return json!({
+                        "status": "pass",
+                        "cached": false,
+                        "mode": "ci-parity",
+                        "targets": ["ci-parity"],
+                        "formalSpec": formal_spec
+                    });
                 }
                 let comb = redact_secrets(&format!(
                     "{}\n{}",
@@ -1028,7 +1042,13 @@ fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &
 
     if targets.is_empty() {
         write_stamp("no-build-targets", json!([]));
-        return json!({ "status": "pass", "cached": false, "mode": "no-build-targets", "targets": [] });
+        return json!({
+            "status": "pass",
+            "cached": false,
+            "mode": "no-build-targets",
+            "targets": [],
+            "formalSpec": formal_spec
+        });
     }
 
     let tmp_wt = env::temp_dir().join(format!("cogain-mr-gate-{}", std::process::id()));
@@ -1082,7 +1102,13 @@ fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &
     let _ = fs::remove_dir_all(&tmp_wt);
 
     write_stamp("isolated-worktree", json!(targets));
-    json!({ "status": "pass", "cached": false, "mode": "isolated-worktree", "targets": targets })
+    json!({
+        "status": "pass",
+        "cached": false,
+        "mode": "isolated-worktree",
+        "targets": targets,
+        "formalSpec": formal_spec
+    })
 }
 
 fn read_mergeability(

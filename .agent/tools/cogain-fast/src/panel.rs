@@ -150,15 +150,74 @@ pub(crate) fn parse_omp_ndjson_events(raw: &str) -> ParsedOmpJson {
     }
 }
 
+pub(crate) fn verify_model_match(requested: &str, actual_model: Option<&str>) -> bool {
+    let Some(act) = actual_model.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let req_base = requested
+        .trim()
+        .to_ascii_lowercase()
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let act_base = act.rsplit('/').next().unwrap_or(&act).split(':').next().unwrap_or(&act);
+    if req_base.is_empty() {
+        return false;
+    }
+    act_base == req_base || act_base.starts_with(&format!("{req_base}-")) || act_base.starts_with(&format!("{req_base}@"))
+}
+
 pub(crate) fn verify_vendor_match(requested: &str, actual_provider: Option<&str>, actual_model: Option<&str>) -> (bool, bool) {
     let req_v = extract_vendor_from_spec(requested);
     let act_v = actual_provider
         .and_then(extract_vendor_from_spec)
         .or_else(|| actual_model.and_then(extract_vendor_from_spec));
-    match (req_v, act_v) {
-        (Some(r), Some(a)) => (r == a, r != a),
-        _ => (false, false),
+    let vendor_ok = matches!((req_v, act_v), (Some(r), Some(a)) if r == a);
+    let model_ok = verify_model_match(requested, actual_model);
+    let fallback = (req_v.is_some() && act_v.is_some() && !vendor_ok)
+        || (actual_model.is_some() && !model_ok);
+    (vendor_ok, fallback)
+}
+
+pub(crate) fn build_omp_panel_args(
+    overlay_path: &Path,
+    model: &str,
+    thinking: &str,
+    prompt: &str,
+    allow_read_tools: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_string(),
+        "--no-session".to_string(),
+        "--no-lsp".to_string(),
+        "--no-pty".to_string(),
+        "--no-tools".to_string(),
+    ];
+    if allow_read_tools {
+        args.push("--tools".to_string());
+        args.push("read,grep,glob".to_string());
     }
+    args.extend([
+        "--no-extensions".to_string(),
+        "--no-skills".to_string(),
+        "--no-rules".to_string(),
+        "--no-context-files".to_string(),
+        "--agent-name=reviewer".to_string(),
+        "--config".to_string(),
+        overlay_path.to_string_lossy().to_string(),
+        "--model".to_string(),
+        model.to_string(),
+        "--thinking".to_string(),
+        thinking.to_string(),
+        "--mode".to_string(),
+        "json".to_string(),
+        prompt.to_string(),
+    ]);
+    args
 }
 
 fn run_single_panel_member(
@@ -167,6 +226,7 @@ fn run_single_panel_member(
     model: &str,
     thinking: &str,
     timeout_secs: u64,
+    allow_read_tools: bool,
     idx: usize,
 ) -> Value {
     let nanos = SystemTime::now()
@@ -186,17 +246,9 @@ fn run_single_panel_member(
     }
 
     let start = Instant::now();
+    let omp_args = build_omp_panel_args(&overlay_path, model, thinking, prompt, allow_read_tools);
     let mut cmd = Command::new("omp");
-    cmd.arg("-p")
-        .arg("--no-session")
-        .arg("--no-lsp")
-        .arg("--no-pty")
-        .arg("--agent-name=reviewer")
-        .args(["--tools", "read,grep,glob"])
-        .arg("--config")
-        .arg(&overlay_path)
-        .args(["--model", model, "--thinking", thinking, "--mode", "json"])
-        .arg(prompt)
+    cmd.args(&omp_args)
         .current_dir(root)
         .env("COGAIN_PANEL_MODE", "1")
         .env_remove("COGAIN_AGENT_ROLE")
@@ -258,6 +310,7 @@ fn run_single_panel_member(
         parsed.actual_provider.as_deref(),
         parsed.actual_model.as_deref(),
     );
+    let model_verified = verify_model_match(model, parsed.actual_model.as_deref());
 
     let ok = !timed_out && output.status.success() && !parsed.text.trim().is_empty();
     json!({
@@ -269,6 +322,7 @@ fn run_single_panel_member(
         "actual_provider": parsed.actual_provider,
         "actual_model": parsed.actual_model,
         "vendor_verified": vendor_verified,
+        "model_verified": model_verified,
         "fallback_detected": fallback_detected,
         "usage": parsed.usage,
         "text": parsed.text,
@@ -281,12 +335,13 @@ fn print_help() {
         "cogain-fast panel - Chạy phản biện đa mô hình sạch qua omp -p (cách ly state, tắt modelFallback)
 
 Cách dùng:
-  cogain-fast panel (--prompt <text> | --prompt-file <path>) [--models <m1,m2>] [--thinking off|low|medium|high|xhigh] [--timeout <secs>] [--out-dir <dir>] [--root <dir>] [--json]
+  cogain-fast panel (--prompt <text> | --prompt-file <path>) [--models <m1,m2>] [--thinking off|low|medium|high|xhigh] [--timeout <secs>] [--allow-read-tools] [--out-dir <dir>] [--root <dir>] [--json]
 
 Mặc định:
   --models    {DEFAULT_PANEL_MODELS}
   --thinking  high
   --timeout   {DEFAULT_PANEL_TIMEOUT_SECS}s
+  tools       Tắt toàn bộ tool (--no-tools) để chấm bản vá/thiết kế nhanh 1 lượt; bật đọc kho mã bằng --allow-read-tools (read,grep,glob).
 
 Bảo đảm cách ly:
   Đặt COGAIN_PANEL_MODE=1 (tắt hook ghi workflow-state), gỡ COGAIN_AGENT_ROLE & COGAIN_LEAD_GATE,
@@ -307,6 +362,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut timeout_secs = DEFAULT_PANEL_TIMEOUT_SECS;
     let mut out_dir_arg: Option<String> = None;
     let mut root_arg: Option<String> = None;
+    let mut allow_read_tools = false;
     let mut want_json = false;
 
     let mut i = 0usize;
@@ -340,6 +396,7 @@ pub fn run(args: &[String]) -> i32 {
                 i += 1;
                 root_arg = Some(args[i].clone());
             }
+            "--allow-read-tools" => allow_read_tools = true,
             "--json" => want_json = true,
             other => {
                 eprintln!("✖ Tham số không hợp lệ: {other}");
@@ -401,7 +458,17 @@ pub fn run(args: &[String]) -> i32 {
                 let root_ref = &root;
                 let prompt_ref = &prompt;
                 let thinking_ref = &thinking;
-                s.spawn(move || run_single_panel_member(root_ref, prompt_ref, m, thinking_ref, timeout_secs, idx))
+                s.spawn(move || {
+                    run_single_panel_member(
+                        root_ref,
+                        prompt_ref,
+                        m,
+                        thinking_ref,
+                        timeout_secs,
+                        allow_read_tools,
+                        idx,
+                    )
+                })
             })
             .collect();
         handles.into_iter().map(|h| h.join().unwrap_or_else(|_| json!({ "ok": false, "error": "panel worker panicked" }))).collect()
@@ -483,7 +550,22 @@ mod tests {
         assert_eq!(parsed.actual_provider.as_deref(), Some("anthropic"));
         assert_eq!(parsed.actual_model.as_deref(), Some("claude-haiku-4-5"));
         assert_eq!(parsed.text, "OK verified");
-        assert_eq!(verify_vendor_match("anthropic/claude-opus-5-5", parsed.actual_provider.as_deref(), parsed.actual_model.as_deref()), (true, false));
+        assert_eq!(verify_vendor_match("anthropic/claude-opus-5-5", parsed.actual_provider.as_deref(), parsed.actual_model.as_deref()), (true, true));
+        assert_eq!(verify_model_match("anthropic/claude-opus-5-5", parsed.actual_model.as_deref()), false);
+        assert_eq!(verify_vendor_match("anthropic/claude-haiku-4-5", parsed.actual_provider.as_deref(), parsed.actual_model.as_deref()), (true, false));
+        assert_eq!(verify_model_match("anthropic/claude-haiku-4-5", parsed.actual_model.as_deref()), true);
         assert_eq!(verify_vendor_match("openai-codex/gpt-6-luna", parsed.actual_provider.as_deref(), parsed.actual_model.as_deref()), (false, true));
+    }
+
+    #[test]
+    fn build_omp_panel_args_defaults_to_no_tools_and_supports_opt_in_read_tools() {
+        let overlay = Path::new("/tmp/panel.yml");
+        let default_args = build_omp_panel_args(overlay, "anthropic/claude-opus-5-5", "low", "review", false);
+        assert!(default_args.iter().any(|a| a == "--no-tools"));
+        assert!(!default_args.iter().any(|a| a == "--tools"));
+
+        let read_args = build_omp_panel_args(overlay, "anthropic/claude-opus-5-5", "low", "review", true);
+        assert!(read_args.iter().any(|a| a == "--no-tools"));
+        assert!(read_args.windows(2).any(|w| w == ["--tools", "read,grep,glob"]));
     }
 }
