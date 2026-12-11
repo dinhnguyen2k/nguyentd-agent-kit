@@ -18,6 +18,6 @@ Tuân thủ `AI_RULES.md` §3 & §5. Chi tiết điều phối & chia nhánh n�
 ## 2. Quy Trình 3 Nhịp & Kỷ Luật
 - **Bước 0**: Chạy `cogain-fast inventory` khóa khung kiểm kê 100%.
 - **Pha 1**: `1-2` nhánh `researcher` (đơn miền) đến `6` nhánh trực giao (liên phân hệ), giữ model mạnh phiên chính, đọc hết 100% đầu ra `truncated`, nộp **Sổ Kiểm kê Không Mất Mát**.
-- **Pha 2**: `1` nhánh `Gap-Auditor` độc lập đối chiếu Bản nháp + Bước 0 với cây mã nguồn để lấp kín phần khuyết trước khi trả lời.
+- **Pha 2**: `1` nhánh `Gap-Auditor` độc lập đối chiếu **2 trục** trước khi trả lời: (a) kiểm phần thiếu & độ chính xác so với Bước 0 + mã nguồn sống; (b) với nghiên cứu có đề xuất thiết kế/triển khai, kiểm phần thừa & chống over-engineering theo `.agent/rules/solution-complexity.md` (tái sử dụng `@shared`/`BaseService`, gộp tệp/abstraction dùng 1 lần, cắt phạm vi giả định thừa).
 - Ghi rõ `fact`, `reported-experience`, `inference`, `open-question` và điều kiện đảo ngược kết luận; khoảng trống lặp `>= 2` lần ghi `.agent/reports/agent-friction.jsonl`.
-- Dùng `cogain-fast spec check|graph <spec.tla>` khi cần kiểm chứng bất biến máy trạng thái, đồng thời hoặc luồng bù trừ bằng TLC; dùng `cogain-fast panel` khi cần phản biện chéo hãng cho quyết định kiến trúc lớn.
+- Dùng `cogain-fast spec check|graph <spec.tla>` khi cần kiểm chứng bất biến máy trạng thái, đồng thời hoặc luồng bù trừ bằng TLC; dùng `cogain-fast panel` (ưu tiên 1 lượt `--no-tools` kèm lát cắt mã nguồn) khi cần phản biện chéo hãng cho quyết định kiến trúc lớn.

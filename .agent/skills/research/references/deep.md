@@ -34,10 +34,14 @@ Trước khi chia nhánh hoặc kết luận bất kỳ điều gì:
 **CẤM trả lời ngay sau Pha 1** với mọi cuộc nghiên cứu chuyên sâu:
 1. Main tổng hợp đầy đủ phát hiện từ Pha 1 thành **Bản nháp Tổng hợp** (không gọt bỏ các hệ thống lõi lớn để làm đẹp bố cục).
 2. Main khởi chạy **1 nhánh `researcher` độc lập hoàn toàn mới** (trên Antigravity dùng `swarm` `action: "add"` với tiền tố `gap1`, kế thừa model mạnh của phiên chính; trên harness khác dùng subagent `researcher` với model mạnh), cung cấp: Bản nháp Tổng hợp + kết quả `cogain-fast inventory` Bước 0.
-3. Nhiệm vụ duy nhất của `Gap-Auditor`:
-   - Đối chiếu Bản nháp với bảng `hotspots`, `mechanisms`, `git-author`, `callers` và cây mã nguồn thực tế.
-   - Chỉ ra chính xác: (a) các hệ thống lõi, vòng đời, Saga, consumer, job hoặc tính năng lớn đang bị thiếu hoàn toàn hoặc bị gọt mỏng; (b) các số liệu/luận điểm trong Bản nháp chưa khớp source hoặc bị thiên kiến tháng gần nhất/ADR.
-4. Main kiểm chứng bằng `lsp`/`read_file`, bổ sung trọn vẹn phần thiếu từ `Gap-Auditor` rồi mới hoàn tất câu trả lời.
+3. Nhiệm vụ của `Gap-Auditor` (kiểm toán **2 trục đối trọng**):
+   - **Trục 1 - Kiểm phần thiếu & độ chính xác**: đối chiếu Bản nháp với bảng `hotspots`, `mechanisms`, `git-author`, `callers` và mã nguồn sống để chỉ ra chính xác (a) các hệ thống lõi, vòng đời, Saga, consumer, job, phân quyền hoặc tính năng lớn bị thiếu/gọt mỏng; (b) số liệu/luận điểm chưa khớp source hoặc bị thiên kiến commit gần nhất/ADR.
+   - **Trục 2 - Chống over-engineering & kiểm phần thừa** (bắt buộc khi nghiên cứu có kèm đề xuất thiết kế/triển khai, bám `.agent/rules/solution-complexity.md`):
+     - Chỉ rõ hạng mục nào đề xuất viết mới nhưng `@shared/*`, `BaseService` hoặc `AggregateShape` đã hỗ trợ sẵn.
+     - Chỉ đích danh tệp, hook, schema, interface hoặc helper dùng 1 lần bị tách vụn vô ích để gộp lại; đối chiếu danh sách tệp dự kiến tạo/sửa sao cho gọn dễ bảo trì.
+     - Tách rạch ròi yêu cầu nghiệp vụ thật sự cần làm ngay khỏi phần "phòng xa" giả định chưa có nhu cầu thực.
+     - Công cụ/kỹ thuật nặng không tương xứng chi phí với cỡ repo (như Z3, mutation testing, hoặc TLA+ cho luồng CRUD/đơn tuyến) phải ghi thẳng **"Không cần"** kèm lý do, cấm vẽ thêm bước, thêm lớp hay thêm đặc tả cho đủ KPI; TLA+ (`cogain-fast spec`) chỉ mở cho luồng bù trừ liên service hoặc đồng thời nhiều bước.
+4. Main kiểm chứng bằng `lsp`/`read_file`, bổ sung phần thiếu và cắt gọn phần thừa theo phản biện của `Gap-Auditor` rồi mới hoàn tất câu trả lời.
 
 ## 4. Điều phối Thực thi & Quy tắc Đọc Đầy Đủ
 

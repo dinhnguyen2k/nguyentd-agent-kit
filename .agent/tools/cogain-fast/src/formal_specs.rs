@@ -112,35 +112,55 @@ fn run_cmd_with_timeout(
         .spawn()
         .map_err(|e| format!("Không khởi chạy được tiến trình TLC: {e}"))?;
 
+    // Drain stdout/stderr concurrently to avoid 64 KB pipe buffer deadlocks on large TLC counterexamples/dumps.
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+            buf
+        })
+    });
+
     let deadline = start + Duration::from_secs(timeout_secs.max(1));
     let mut timed_out = false;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(st)) => break Ok(st),
             Ok(None) => {
                 if Instant::now() >= deadline {
                     timed_out = true;
                     let _ = child.kill();
-                    let _ = child.wait();
-                    break;
+                    break child.wait();
                 }
                 thread::sleep(Duration::from_millis(50));
             }
             Err(e) => {
                 let _ = child.kill();
-                return Err(format!("Lỗi chờ tiến trình TLC: {e}"));
+                let _ = child.wait();
+                break Err(e);
             }
         }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Lỗi đọc output TLC: {e}"))?;
+    };
+    let stdout_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
     let elapsed_ms = start.elapsed().as_millis();
-    let code = output.status.code().unwrap_or(if timed_out { 124 } else { 1 });
+    let exit_status = status.map_err(|e| format!("Lỗi chờ tiến trình TLC: {e}"))?;
+    let code = exit_status.code().unwrap_or(if timed_out { 124 } else { 1 });
     Ok((
         code,
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
+        String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        String::from_utf8_lossy(&stderr_bytes).into_owned(),
         timed_out,
         elapsed_ms,
     ))

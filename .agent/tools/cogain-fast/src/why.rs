@@ -163,11 +163,13 @@ fn collect_git_commits(
         args.push("-L".to_string());
         args.push(format!("{s},{e}:{}", spec.path));
     } else if let Some(sym) = symbol.filter(|x| !x.trim().is_empty()) {
+        args.push("--follow".to_string());
         args.push("-S".to_string());
         args.push(sym.trim().to_string());
         args.push("--".to_string());
         args.push(spec.path.clone());
     } else {
+        args.push("--follow".to_string());
         args.push("--".to_string());
         args.push(spec.path.clone());
     }
@@ -177,12 +179,13 @@ fn collect_git_commits(
         Ok(out) => out,
         Err(err) => {
             if spec.start_line.is_some() {
-                // Fallback to file-level history when -L exceeds file bounds or file was renamed
+                // Fallback to file-level history (with --follow) when -L exceeds file bounds or file was renamed
                 let fallback_args = [
                     "-C",
                     args[1].as_str(),
                     "log",
                     "--no-patch",
+                    "--follow",
                     args[4].as_str(),
                     args[5].as_str(),
                     "--",

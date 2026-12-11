@@ -631,6 +631,7 @@ struct ParsedSessionMetrics {
     subagent_dispatches: u64,
     ask_tool_calls: u64,
     hook_denies: u64,
+    premise_checks_fired: u64,
     hook_deny_by_kind: BTreeMap<String, u64>,
     uncached_input_tokens: u64,
     cache_read_tokens: u64,
@@ -696,29 +697,37 @@ fn classify_guard_deny_kind(err_str: &str) -> &'static str {
         "swarm_dup_name"
     } else if err_str.contains("allowed_paths") || err_str.contains("dispatch-contract") || err_str.contains("dispatch-gate") {
         "swarm_brief_gate"
-    } else if err_str.contains("R8-build-runner") {
+    } else if err_str.contains("stop-gate") || err_str.contains("còn việc đang mở") {
+        "stop_gate"
+    } else if err_str.contains("R8-build-runner") || err_str.contains("build/typecheck") {
         "R8-build-runner"
-    } else if err_str.contains("R1-test-runner") {
+    } else if err_str.contains("R1-test-runner") || err_str.contains("Running test suites") {
         "R1-test-runner"
-    } else if err_str.contains("R2-test-write") {
+    } else if err_str.contains("R2-test-write") || err_str.contains("tệp test") {
         "R2-test-write"
-    } else if err_str.contains("R3-self-protect") {
+    } else if err_str.contains("R3-self-protect") || err_str.contains("vùng cấu hình/guard") {
         "R3-self-protect"
     } else if err_str.contains("R4-main-small-edit-limit") {
         "R4-main-small-edit-limit"
-    } else if err_str.contains("R4-") {
+    } else if err_str.contains("R4-gate-readonly-shell") || err_str.contains("chỉ được chạy lệnh read-only") {
+        "R4-gate-readonly-shell"
+    } else if err_str.contains("R4-") || err_str.contains("write_paths") || err_str.contains("chỉ đọc, không được ghi") {
         "R4-write-boundary"
     } else if err_str.contains("R5-secret-inline") {
         "R5-secret-inline"
-    } else if err_str.contains("R5-db-wrapper") {
+    } else if err_str.contains("R5-db-wrapper") || err_str.contains("không gọi psql trực tiếp") {
         "R5-db-wrapper"
     } else if err_str.contains("R5-") || err_str.contains("(R5)") {
         "R5-secret-read"
-    } else if err_str.contains("R7-") {
+    } else if err_str.contains("R6-db-destructive") || err_str.contains("phá huỷ dữ liệu DB") {
+        "R6-db-destructive"
+    } else if err_str.contains("R7-") || err_str.contains("migration EF Core") || err_str.contains("migration/snapshot") {
         "R7-migration"
-    } else if err_str.contains("R11-") {
+    } else if err_str.contains("R9-") || err_str.contains("dotnet ef migrations") || err_str.contains("update-db") {
+        "R9-migration-runner"
+    } else if err_str.contains("R11-") || err_str.contains("(R11)") {
         "R11-db-nondev-write"
-    } else if err_str.contains("R10-") || err_str.contains("Asset/module import") {
+    } else if err_str.contains("R10-") || err_str.contains("Asset/module import") || err_str.contains("Static asset") {
         "R10-convention"
     } else {
         "other"
@@ -869,6 +878,9 @@ fn parse_agy_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
         } else if stype == "SYSTEM_MESSAGE" {
             if content_str.contains("[plan review due]") {
                 m.plan_review_due_interrupts += 1;
+            }
+            if content_str.contains("[PREMISE-CHECK]") {
+                m.premise_checks_fired += 1;
             }
         } else if stype == "PLANNER_RESPONSE" {
             cur_turn_had_assistant = true;
@@ -1100,6 +1112,9 @@ fn parse_omp_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
                         .join("\n")
                 })
                 .unwrap_or_default();
+            if txt.contains("[PREMISE-CHECK]") {
+                m.premise_checks_fired += 1;
+            }
             if (is_err || txt.contains("[boundary-guard]"))
                 && (txt.contains("[boundary-guard]") || txt.contains("Permission Denied"))
             {
@@ -1277,13 +1292,17 @@ fn parse_claude_transcript(
                 }
                 if let Some(arr) = msg.get("content").and_then(|x| x.as_array()) {
                     for item in arr {
-                        if item.get("type").and_then(|x| x.as_str()) == Some("tool_result")
-                            && item.get("is_error").and_then(|x| x.as_bool()) == Some(true)
-                        {
-                            let raw_err = serde_json::to_string(item).unwrap_or_default();
-                            if raw_err.contains("boundary-guard") || raw_err.contains("Permission Denied") {
+                        if item.get("type").and_then(|x| x.as_str()) == Some("tool_result") {
+                            let raw_item = serde_json::to_string(item).unwrap_or_default();
+                            if raw_item.contains("[PREMISE-CHECK]") {
+                                m.premise_checks_fired += 1;
+                            }
+                            if item.get("is_error").and_then(|x| x.as_bool()) == Some(true)
+                                && (raw_item.contains("boundary-guard") || raw_item.contains("Permission Denied"))
+                            {
                                 m.hook_denies += 1;
-                                *m.hook_deny_by_kind.entry("claude_hook_deny".to_string()).or_insert(0) += 1;
+                                let kind = classify_guard_deny_kind(&raw_item);
+                                *m.hook_deny_by_kind.entry(kind.to_string()).or_insert(0) += 1;
                             }
                         }
                     }
@@ -1555,6 +1574,7 @@ Cách dùng:
     let total_subagents: u64 = top_sessions.iter().map(|s| s.subagent_dispatches).sum();
     let total_ask_calls: u64 = top_sessions.iter().map(|s| s.ask_tool_calls).sum();
     let total_hook_denies: u64 = sessions.iter().map(|s| s.hook_denies).sum();
+    let total_premise_checks: u64 = sessions.iter().map(|s| s.premise_checks_fired).sum();
     let total_uncached: u64 = sessions.iter().map(|s| s.uncached_input_tokens).sum();
     let total_cache_read: u64 = sessions.iter().map(|s| s.cache_read_tokens).sum();
     let total_output: u64 = sessions.iter().map(|s| s.output_tokens).sum();
@@ -1678,6 +1698,7 @@ Cách dùng:
                 "subagent_dispatches": s.subagent_dispatches,
                 "ask_tool_calls": s.ask_tool_calls,
                 "hook_denies": s.hook_denies,
+                "premise_checks": s.premise_checks_fired,
                 "uncached_input_tokens": s.uncached_input_tokens,
                 "cache_read_tokens": s.cache_read_tokens,
                 "output_tokens": s.output_tokens,
@@ -1710,6 +1731,7 @@ Cách dùng:
             "swarmDispatches": total_swarms,
             "subagentDispatches": total_subagents,
             "hookDeniesInTranscripts": total_hook_denies,
+            "premiseChecksFired": total_premise_checks,
             "guardLogDenies": guard_log_denies,
             "guardLogByRule": guard_log_rules,
         },
@@ -1766,9 +1788,10 @@ Cách dùng:
             total_switch_uncached
         );
         println!(
-            "Guard & Cache  : {} DENY trong transcript | {} DENY trong guard.log | Cache Hit={:.1}% | Thời gian làm thực={}s",
+            "Guard & Cache  : {} DENY trong transcript | {} DENY trong guard.log | PremiseCheck={} | Cache Hit={:.1}% | Thời gian làm thực={}s",
             total_hook_denies,
             guard_log_denies,
+            total_premise_checks,
             cache_hit_pct,
             total_active_wall_sec
         );
