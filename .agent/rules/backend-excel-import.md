@@ -38,7 +38,7 @@ Ngoại lệ có kiểm soát: chỉ aggregate nhiều sheet kèm `WorkItem` (hi
 
 ## 1. Cấu Trúc, Schema Cột & Đối Xứng Import/Export
 
-1. Tách logic lớn theo trách nhiệm (`{Entity}Service.Import.cs`, `.Import.Parsing.cs`, `.Import.Lookups.cs`, `.Export.cs`); giữ luồng tuyến tính: `validate file -> parse -> batch lookup -> validate nghiệp vụ -> persist -> result`.
+1. Tuân thủ `ADR-0006` và `R10-no-micro-partial-service`: import ngắn (`< 100` dòng override hook `BaseService`) giữ trong `#region Import` của `{Entity}Service.cs`; import lớn gom vào duy nhất 1 tệp `{Entity}Service.Import.cs` (và `{Entity}Service.Export.cs` nếu có export riêng), cấm tách `partial` 2 tầng (`.Import.Parsing.cs`, `.Import.Lookups.cs`; nếu cần tách logic thuần cho aggregate đa sheet lớn thì dùng helper class nội bộ). Giữ luồng tuyến tính: `validate file -> parse -> batch lookup -> validate nghiệp vụ -> persist -> result`.
 2. Không hardcode rải rác tên header/sheet hoặc chỉ số cột ma thuật:
    - Luồng mới dùng Excel row DTO gắn attribute biên dịch một lần sang `ExcelSheetSchema` (getter/setter biên dịch sẵn, không reflection từng ô, không gắn attribute Excel lên Entity hay DTO API).
    - Sheet danh mục tham chiếu dùng tiền tố `Data_...` và khai báo tập trung.
@@ -68,7 +68,7 @@ Mọi luồng xuất Excel viết mới hoặc sửa đổi phải dùng bộ h�
    - Tra cứu `Code` trên DB phải lọc `DeletedDate == null`, chuẩn hóa hoa/thường khớp PostgreSQL (`ToUpper()` / `ILike`), kiểm tra trùng mã trong file trước bằng `ExcelImportHelpers.CheckDuplicateCode`, và không để `ValidateImportDtosAsync` ném exception dữ liệu làm mất danh sách lỗi đã gom.
    - Mọi cột đã thu thập và kiểm tra hợp lệ phải được gán thực sự vào entity (tránh cột chết).
    - Với batch create có `WorkItem`, gộp tra cứu phụ trợ (ví dụ kho mặc định `ApplyDefaultFromWarehouseBatchAsync`) một lần trước transaction.
-3. Kiểm chứng: Sau khi sửa mã nguồn, kiểm tra biên dịch hẹp qua `cogain-lsp check` và `backend/fast-build.sh <Svc>.API.csproj` (`AI_RULES.md` §2); không kết luận import/export đúng nếu chỉ dựa vào kết quả biên dịch mà chưa kiểm tra tính đối xứng cột và xử lý dòng lỗi, và không tự chạy `dotnet test` khi user chưa yêu cầu.
+3. Kiểm chứng: Sau khi sửa mã nguồn, kiểm tra biên dịch hẹp qua `cogain-lsp check` và `backend/fast-build.sh <Svc>.API.csproj` (`AI_RULES.md` §2); không kết luận import/export đúng nếu chỉ dựa vào kết quả biên dịch mà chưa kiểm tra tính đối xứng cột và xử lý dòng lỗi; chỉ được chạy unit/architecture test lọc không DB (`dotnet test --filter` trên `*UnitTests*`/`*Architecture.Tests*`) và cấm chạy toàn bộ suite/`IntegrationTests` khi user chưa yêu cầu.
 
 ## 5. Đo Hiệu Năng Import (khi tối ưu hoặc đổi kiến trúc ghi)
 

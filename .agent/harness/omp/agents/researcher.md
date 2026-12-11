@@ -1,7 +1,7 @@
 ---
 name: researcher
 description: "Điều tra mã nguồn và tài liệu để trả lời câu hỏi bằng bằng chứng, không sửa dự án."
-model: "@gate"
+model: "@advisor"
 tools: [read, grep, glob, web_search, write]
 spawns: ""
 autoloadSkills: [research]

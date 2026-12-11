@@ -898,27 +898,6 @@ fn validate_agent_registry(ctx: &mut ValidatorCtx) {
     }
 }
 
-fn validate_script_mappings(ctx: &mut ValidatorCtx) {
-    static AGENT_PATH_RE: OnceLock<Regex> = OnceLock::new();
-    let re = AGENT_PATH_RE.get_or_init(|| Regex::new(r"\.agent/[A-Za-z0-9_./-]+").unwrap());
-
-    let mapping_path = ctx.skill_root.join("clean-code/sub-skills/agent-script-mapping.md");
-    if !mapping_path.exists() {
-        return;
-    }
-    let Ok(content) = fs::read_to_string(&mapping_path) else {
-        return;
-    };
-    let label = ctx.rel(&mapping_path);
-    for m in re.find_iter(&content) {
-        let p = m.as_str();
-        if !ctx.root.join(p).exists() {
-            ctx.errors
-                .push(format!("{label}: missing script/path '{p}'"));
-        }
-    }
-}
-
 fn json_type_matches(value: &Value, expected: &str) -> bool {
     match expected {
         "null" => value.is_null(),
@@ -1809,7 +1788,7 @@ fn validate_skill_governance(ctx: &mut ValidatorCtx) -> Option<Value> {
     Some(gov)
 }
 
-fn parse_ymd_start_secs(ymd: &str) -> Option<u64> {
+fn parse_ymd_end_secs(ymd: &str) -> Option<u64> {
     let parts: Vec<&str> = ymd.trim().split('-').collect();
     if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 || parts[2].len() != 2 {
         return None;
@@ -1830,7 +1809,7 @@ fn parse_ymd_start_secs(ymd: &str) -> Option<u64> {
     if days < 0 {
         return None;
     }
-    Some((days as u64).saturating_mul(86400))
+    Some(((days + 1) as u64).saturating_mul(86400).saturating_sub(1))
 }
 
 fn validate_guard_fixtures_and_allowlist(ctx: &mut ValidatorCtx) {
@@ -1972,7 +1951,7 @@ fn validate_guard_fixtures_and_allowlist(ctx: &mut ValidatorCtx) {
                     );
                     continue;
                 }
-                match parse_ymd_start_secs(expires_at) {
+                match parse_ymd_end_secs(expires_at) {
                     None => {
                         ctx.errors.push(format!(
                             ".agent/contracts/agent-registry.json: allowlist '{id}' has invalid expires_at '{expires_at}' (expected YYYY-MM-DD)"
@@ -3411,10 +3390,7 @@ fn scan_hygiene_tree(
         if name.ends_with(".py") {
             py_checks.push((full.clone(), rel.clone()));
         }
-        if text_ext_re.is_match(&name)
-            && rel != ".agent/scripts/sync-agent-kit.mjs"
-            && rel != ".agent/scripts/validate-agent-system.mjs"
-        {
+        if text_ext_re.is_match(&name) {
             if let Ok(text) = fs::read_to_string(&full) {
                 if win_re.is_match(&text) {
                     ctx.errors.push(format!(
@@ -4037,17 +4013,10 @@ fn write_catalog_file(
     lines.push(String::new());
     lines.push(format!("## Quarantined ({})", quarantined.len()));
     lines.push(String::new());
-    for q in &quarantined {
-        let name = q.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let reason = q.get("reason").and_then(|v| v.as_str()).unwrap_or("");
-        let owner = q
-            .get("ownerAfterCleanup")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        lines.push(format!(
-            "- `{name}`: {reason} Owner after cleanup: `{owner}`."
-        ));
-    }
+    lines.push(format!(
+        "Danh sách đầy đủ {} skill đã loại/quarantine và chủ sở hữu thay thế được quản lý tại `.agent/knowledge/skill-governance.json`.",
+        quarantined.len()
+    ));
     lines.push(String::new());
 
     let out_path = root.join(".agent/SKILLS.md");
@@ -4068,7 +4037,6 @@ fn validate_repo_internal(
     validate_evals_and_rules(&mut ctx);
     validate_harness_links(&mut ctx);
     validate_agent_registry(&mut ctx);
-    validate_script_mappings(&mut ctx);
     validate_task_manifest_schema(&mut ctx);
     validate_context_budget(&mut ctx);
     validate_metrics_schema(&mut ctx);

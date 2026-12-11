@@ -24,6 +24,6 @@ Dùng trực tiếp các mẫu tham số chuẩn dưới đây với `call_mcp_t
 
 ## 3. Đọc tệp nhanh, MCP `filesystem` & Quy tắc chống tràn bộ đệm (`> 10KB`)
 
-- Ưu tiên `read_file` native (tối đa `800` dòng/`45 KB`, không đi qua hook `PreToolUse`/`PostToolUse`), gom nhiều tệp hoặc nhiều khung `StartLine..EndLine` độc lập gọi song song trong cùng một lượt.
+- Ưu tiên `read_file` native (tối đa `800` dòng/`45 KB`, `PreToolUse` chỉ kiểm `R5-secret-read`), gom nhiều tệp hoặc nhiều khung `StartLine..EndLine` độc lập gọi song song trong cùng một lượt.
 - Không dùng MCP `filesystem` (`filesystem:read_multiple_files`, `filesystem:directory_tree`) để đọc mã nguồn vì vừa dính hook vừa dễ tràn bộ đệm `~10-20KB` ra tệp tạm khiến tốn gấp đôi lượt đọc lại.
 - `filesystem` (`search_files` với `{ "path": "<thư_mục>", "pattern": "*Overtime*" }`) **chỉ khớp tên tệp**, không tìm chuỗi bên trong nội dung mã nguồn. Để tìm nội dung chuỗi nhanh nhất: dùng công cụ `Grep` nội tại (trên Claude/OMP/App) hoặc `rg -n "<mẫu>" <thư_mục>` chỉ đọc (khi runtime cấp lệnh đọc).

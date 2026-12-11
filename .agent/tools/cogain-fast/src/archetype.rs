@@ -68,7 +68,9 @@ fn audit_file_invariants(rel: &str, text: &str) -> Vec<Value> {
         }
 
         let tt_re = TABLE_TAG_RE.get_or_init(|| Regex::new(r"CustomTable|ReportDetailTable").unwrap());
-        let lf_re = LOADING_FETCHING_RE.get_or_init(|| Regex::new(r"loading=\{[^}]*\.isFetching").unwrap());
+        let lf_re = LOADING_FETCHING_RE.get_or_init(|| {
+            Regex::new(r"(?s)<(?:CustomTable|ReportDetailTable)\b[^>]*loading=\{[^}]*\.isFetching\b").unwrap()
+        });
         if tt_re.is_match(text) && lf_re.is_match(text) {
             findings.push(json!({
                 "file": rel,

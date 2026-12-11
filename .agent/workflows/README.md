@@ -5,10 +5,9 @@ Mục tiêu: giúp khám phá workflow khi công cụ không có menu `/` native
 ## Execution Roles
 
 Tên role trong workflow là phase responsibility, không tự cấp quyền code cho current agent.
-Mặc định Main discovery, chốt giải pháp, giao specialist triển khai và nghiệm thu source theo `AI_RULES.md` §6, kể cả task nhỏ hoặc một slice.
-Main chỉ code khi user giao rõ làm trực tiếp tại Main cho task hiện tại; không dispatch được specialist thì báo blocker, không tự làm thay.
+Mặc định Main discovery, chốt giải pháp, giao specialist triển khai và nghiệm thu source theo `AI_RULES.md` §6; Main được phép tự sửa nhỏ dưới ngưỡng (`<= 4` tệp ứng dụng cùng 1 miền, `<= 40` dòng thực đổi, ngoài Vùng Đỏ), vượt ngưỡng hoặc đụng Vùng Đỏ phải giao specialist (không dispatch được thì báo blocker).
 Runtime agents được đăng ký tại `.agent/contracts/agent-registry.json`: `orchestrator`, `backend-specialist`, `frontend-specialist`, `test-author`, `verifier`, `researcher` và `reviewer`.
-`verifier` và `test-author` là subagent thật, xem `.agent/harness/README.md`.
+`verifier` và `test-author` là vai trò độc lập có ranh giới cứng (trên AGY gọi qua `swarm add`, trên Claude/OMP qua subagent), xem `.agent/harness/README.md`.
 Code review chỉ chạy khi user yêu cầu rõ ràng qua skill `code-reviewer` hoặc role `reviewer`.
 `AI_RULES.md` quyết định routing và luôn có ưu tiên cao hơn workflow.
 
@@ -24,7 +23,7 @@ Code review chỉ chạy khi user yêu cầu rõ ràng qua skill `code-reviewer`
 Tương đương slash command:
 
 - `workflow plan` == `/plan`
-- `run workflow audit` == `run /audit`
+- `run workflow health` == `run /health`
 
 ## Available Workflows
 

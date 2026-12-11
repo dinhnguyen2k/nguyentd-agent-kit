@@ -2,8 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "version": 3,
   "invariants": {
-    "test_authorship_separation": "An agent that writes production code must never create or modify test files, and must never weaken an existing assertion to make a build pass. Test authorship belongs to `test-author` only. Enforced at runtime by `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`, rule R2), not by prose.",
-    "execution_role_separation": "Agent được phép và nên chạy kiểm tra biên dịch/kiểu/i18n phạm vi hẹp sau khi hoàn tất sửa mã (frontend/fast-check.sh <app> --quick hoặc <app>, node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file ..., backend/fast-build.sh <Svc>.API.csproj, hoặc .agent/scripts/ci-parity.sh cuối đợt). Test suites vẫn chỉ dành cho verifier/test-author qua luật R1; lệnh DB phá huỷ (R6) và migration thủ công/update-db (R7/R9) vẫn bị chặn."
+    "test_authorship_separation": "Creating new test suites belongs to `test-author` only (`R2`). Coding specialists and Main (under small-edit threshold) may run filtered non-DB unit/architecture tests (`dotnet test --filter` on `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 file>`) and `Edit` an existing in-domain test file broken by the current change without weakening assertions. Enforced at runtime by `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`, rules R1/R2).",
+    "execution_role_separation": "Agent được phép và nên chạy kiểm tra biên dịch/kiểu/i18n phạm vi hẹp sau khi hoàn tất sửa mã (frontend/fast-check.sh <app> --quick hoặc <app>, node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file ..., backend/fast-build.sh <Svc>.API.csproj, hoặc .agent/scripts/ci-parity.sh cuối đợt). Full test suites/`IntegrationTests`/Playwright vẫn chỉ dành cho verifier/test-author qua luật R1; lệnh DB phá huỷ (R6), ghi DB ngoài dev (R11) và migration thủ công/update-db (R7/R9) vẫn bị chặn."
   },
   "test_paths": [
     "backend/tests/**",
@@ -58,13 +58,13 @@
       "installer": ".agent/scripts/install-harness-wiring.sh",
       "claude": {
         "wiring": ".agent/harness/claude/settings.json",
-        "symlink": ".claude/settings.json -> ../.agent/harness/claude/settings.json; .claude/{skills,rules,commands} -> ../.agent/{skills,rules,workflows}; .claude/agents/*.md -> ../../.agent/agents/*.md",
+        "symlink": ".claude/settings.json -> ../.agent/harness/claude/settings.json; .claude/{skills,commands} -> ../.agent/{skills,workflows}; .claude/rules/*.md -> ../../.agent/rules/*.md (5 rule có paths); .claude/agents/*.md -> ../../.agent/agents/*.md",
         "enforcement": "hook (cứng)"
       },
       "omp": {
         "wiring": ".agent/harness/omp/ (RULES.md, WATCHDOG.md, WATCHDOG.yml, config.yml, rules/, hooks/, agents/)",
         "symlink": ".omp/RULES.md -> ../AI_RULES.md; .omp/{WATCHDOG.md,WATCHDOG.yml,config.yml,lsp.json,rules,hooks} -> ../.agent/harness/omp/*; .omp/agents/*.md là file sinh (header OMP + thân .agent/agents/)",
-        "enforcement": "hook (cứng R1-R10): tool_call gọi cogain-fast hook omp-guard (kể cả nội dung + của apply_patch); role subagent lấy từ ctx.agent.name"
+        "enforcement": "hook (cứng R1-R7, R9-R11): tool_call gọi cogain-fast hook omp-guard (kể cả nội dung + của apply_patch); role subagent lấy từ ctx.agent.name"
       },
       "codex": {
         "wiring": ".agent/harness/codex/ (config.toml, hooks.json)",
@@ -74,7 +74,7 @@
       "antigravity": {
         "wiring": ".agent/harness/agy/ (hooks.json, agents/)",
         "symlink": ".agents/hooks.json -> ../.agent/harness/agy/hooks.json; .agents/{skills,workflows} -> ../.agent/*; .agents/agents/*.md là file sinh (header AGY + thân .agent/agents/)",
-        "enforcement": "hook regex-filtered (cứng R1-R3, R5-R10): PreToolUse chỉ kích hoạt trên tool ghi/chạy lệnh và gọi cogain-fast hook agy-pre; R4 theo worker dựa vào danh tính agent/env"
+        "enforcement": "hook regex-filtered (cứng R1-R7, R9-R11): PreToolUse kích hoạt trên tool đọc/ghi/chạy lệnh và gọi cogain-fast hook agy-pre; R4 theo worker dựa vào danh tính agent/env"
       }
     },
     "role_state": ".agent/scratch/.runtime/agent-role",
@@ -170,7 +170,7 @@
           "MultiEdit",
           "NotebookEdit"
         ],
-        "note": "write_paths/deny_write_paths chỉ được áp khi một role cụ thể đang bật; role mặc định `implementer` không chịu R4. Đường dẫn tuyệt đối ngoài repo gốc được quy về checkout chứa nó (thư mục có `.git`: git worktree, Treehouse) trước khi so glob R2/R4/R7/R10, nên không khai báo đường dẫn tuyệt đối của worktree vào registry."
+        "note": "write_paths/deny_write_paths áp cho role cụ thể đang bật; role mặc định `implementer` (Main) chịu `R4-main-small-edit-limit` (<= 4 tệp cùng 1 miền, <= 40 dòng thực đổi, ngoài Vùng Đỏ `BuildingBlocks/`, `.proto`, `/Migrations/`). Đường dẫn tuyệt đối ngoài repo gốc được quy về checkout chứa nó (thư mục có `.git`: git worktree, Treehouse) trước khi so glob R2/R4/R7/R10, nên không khai báo đường dẫn tuyệt đối của worktree vào registry."
       },
       "secret_inline": {
         "id": "R5",
@@ -254,7 +254,7 @@
           "maintainer"
         ],
         "echo_command": true,
-        "deny_message": "Permission Denied: Agent không chạy trực tiếp dotnet ef migrations add/remove, dotnet ef database update hoặc update-db. Sinh/gỡ migration chưa apply chỉ qua ./dev.sh add-migration|remove-migration (Main chạy 1 lần/service khi đổi schema, sau đó commit riêng phạm vi migration, tạo MR vào develop, tự động merge và giám sát pipeline CI migrate-dev pass theo backend.md §4.6); không áp DB cục bộ hoặc sửa tay migration/snapshot.",
+        "deny_message": "Permission Denied: Agent không chạy trực tiếp dotnet ef migrations add/remove, dotnet ef database update hoặc update-db. Sinh/gỡ migration chưa apply cục bộ chỉ qua ./dev.sh add-migration|remove-migration (commit/push/MR chỉ khi người dùng yêu cầu rõ theo backend.md §4.6); không áp DB cục bộ hoặc sửa tay migration/snapshot.",
         "patterns": [
           "\\bdotnet\\s+ef\\s+migrations\\s+(add|remove)\\b",
           "\\bdotnet\\s+ef\\s+database\\s+update\\b",
@@ -321,11 +321,12 @@
             "path_globs": [
               "CHANGELOG.md",
               ".agent/SKILLS.md",
-              "frontend/**/routeTree.gen.ts"
+              "frontend/**/routeTree.gen.ts",
+              "backend/src/ApiGateways/OcelotApiGw/ocelot.json"
             ],
             "pattern": "[\\s\\S]*",
-            "message": "Cấm sửa tay file auto-generated (CHANGELOG.md, .agent/SKILLS.md, routeTree.gen.ts). Dùng generator/script chính thức.",
-            "source_feedback": "AI_RULES.md §8: không sửa tay CHANGELOG.md hoặc file auto-generated"
+            "message": "Cấm sửa tay file auto-generated (CHANGELOG.md, .agent/SKILLS.md, routeTree.gen.ts, ocelot.json). Dùng generator/script chính thức (vd `cogain-fast ocelot-keys add ... --merge`).",
+            "source_feedback": "AI_RULES.md §8 & references/backend.md §1.7: không sửa tay file auto-generated"
           },
           {
             "id": "no-cross-route-private-components",
@@ -333,9 +334,9 @@
               "frontend/*/src/routes/**/*.ts",
               "frontend/*/src/routes/**/*.tsx"
             ],
-            "pattern": "(?:\\.\\./)+(?!\\.)[^/'\"]+/(?:_components|-components)/",
-            "message": "Cấm import component nội bộ (_components/-components) của route khác. Hãy đưa component dùng chung lên @shared hoặc module chung.",
-            "source_feedback": "ESLint route boundary: cấm mượn component nội bộ của route khác; (?!\\.) bỏ qua _components của route tổ tiên (vd '../../_components/' từ $id/detail, friction 2026-11-23)"
+            "pattern": "(?:\\.\\./)+(?!\\.)[^/'\"]+/(?:_components|-components|_hooks|-hooks)/",
+            "message": "Cấm import component/hook nội bộ (_components/-components/_hooks/-hooks) của route khác. Hãy đưa mã dùng chung lên @shared hoặc module chung.",
+            "source_feedback": "ESLint route boundary & frontend.md: cấm mượn component/hook nội bộ của route khác; (?!\\.) bỏ qua thư mục nội bộ của route tổ tiên"
           },
           {
             "id": "no-html-number-input",
@@ -377,7 +378,7 @@
             ],
             "pattern": "\\bas\\s+unknown\\s+as\\b",
             "message": "Cấm ép kiểu kép 'as unknown as'. Hãy khai báo đúng type từ @shared/types hoặc narrow kiểu an toàn.",
-            "source_feedback": ".agent/rules/frontend.md & typescript-pro"
+            "source_feedback": ".agent/rules/frontend.md: cấm ép kiểu kép as unknown as"
           },
           {
             "id": "no-empty-catch-cs",
@@ -532,6 +533,35 @@
             "pattern": "\\bfont-mono\\b",
             "message": "Cấm class font-mono ngoài CodeWithCopy; dùng font hệ thống --app-font-sans (Gilroy) và tabular-nums cho số/mã.",
             "source_feedback": "UI-UX deep research 2026-12-03"
+          },
+          {
+            "id": "no-micro-partial-service",
+            "kind": "semantic",
+            "path_globs": [
+              "backend/src/Services/**/*Service.*.cs"
+            ],
+            "message": "Cấm tách micro-partial Service file ngoài whitelist (.Method.cs, .Import.cs, .Export.cs, .Excel.cs, .Print.cs); giữ nghiệp vụ chính trong <Entity>Service.cs với #region (ADR-0006).",
+            "source_feedback": "FB-20261209-02 & ADR-0006 (thực thi semantic tại guard.rs)"
+          },
+          {
+            "id": "no-cross-service-data-using",
+            "kind": "semantic",
+            "path_globs": [
+              "backend/src/Services/**/*.cs"
+            ],
+            "message": "Cấm using chéo tầng Data/Repositories của microservice khác; giao tiếp liên service qua gRPC/Contracts/Shared.",
+            "source_feedback": "backend.md §1 (thực thi semantic tại guard.rs)"
+          },
+          {
+            "id": "missing-static-asset",
+            "kind": "semantic",
+            "mode": "warn",
+            "path_globs": [
+              "frontend/**/*.ts",
+              "frontend/**/*.tsx"
+            ],
+            "message": "Cảnh báo import tương đối hoặc static asset chưa tồn tại trên đĩa tại thời điểm ghi; kiểm lại bằng cogain-lsp check sau khi tạo đủ tệp.",
+            "source_feedback": "giảm 16 false-positive ghi top-down/song song trên frontend-specialist (thực thi semantic tại guard.rs)"
           }
         ]
       }
@@ -607,16 +637,17 @@
         "allow": [
           "cogain-lsp check <files>",
           "backend/fast-build.sh <Service>.API.csproj",
-          "dotnet format style",
+          "dotnet test --filter (chỉ *UnitTests* / *Architecture.Tests* không DB)",
+          "dotnet format style --verify-no-changes",
           "dotnet restore"
         ],
         "deny": [
-          "dotnet test",
+          "dotnet test (toàn bộ suite hoặc IntegrationTests)",
           "dotnet ef database update",
           "add-migration"
         ]
       },
-      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files> và backend/fast-build.sh <Service>.API.csproj sau khi hoàn tất thay đổi (không tự chạy dotnet test khi user chưa yêu cầu)."
+      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files> và backend/fast-build.sh <Service>.API.csproj sau khi hoàn tất thay đổi (được chạy unit/architecture test lọc không DB và Edit test sẵn có bị gãy; cấm chạy full suite/IntegrationTests khi user chưa yêu cầu)."
     },
     {
       "name": "frontend-specialist",
@@ -649,14 +680,14 @@
           "cogain-lsp check <files>",
           "node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file <files>",
           "frontend/fast-check.sh <app> --quick",
-          "eslint <changed files>"
+          "vitest run <1 tệp test cùng miền>"
         ],
         "deny": [
-          "vitest",
+          "vitest (toàn app không lọc)",
           "playwright test"
         ]
       },
-      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files>, check-i18n-gate.mjs --baseline HEAD --file <files> và frontend/fast-check.sh <app> --quick sau khi hoàn tất thay đổi (chỉ chạy test suite khi user yêu cầu)."
+      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files>, check-i18n-gate.mjs --baseline HEAD --file <files> và frontend/fast-check.sh <app> --quick sau khi hoàn tất thay đổi (được chạy vitest run <1 tệp> và Edit test sẵn có bị gãy; cấm chạy toàn bộ test suite khi user chưa yêu cầu)."
     },
     {
       "name": "test-author",
@@ -746,6 +777,7 @@
         "Read",
         "Grep",
         "Glob",
+        "Bash",
         "WebSearch",
         "WebFetch",
         "MCP:lsp",
@@ -792,7 +824,7 @@
           "build, test, format, ghi tệp vào cây dự án"
         ]
       },
-      "activation": "Chỉ khi user yêu cầu review rõ ràng và Main quyết định cần subagent read-only. Không tự kích hoạt sau task triển khai; dùng skill code-reviewer/code-review phù hợp phạm vi."
+      "activation": "Chỉ khi user yêu cầu review rõ ràng và Main quyết định cần subagent read-only. Không tự kích hoạt sau task triển khai; dùng skill code-reviewer phù hợp phạm vi."
     }
   ]
 }

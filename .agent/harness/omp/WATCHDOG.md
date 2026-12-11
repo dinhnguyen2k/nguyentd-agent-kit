@@ -18,9 +18,9 @@ Note chỉ giữ bằng chứng, luật và cách sửa/điểm Main cần chố
    - Backend: `.agent/rules/backend.md`, `.agent/rules/business.md`.
    - Frontend: `.agent/rules/frontend.md`.
    - Nhất quán BE ↔ FE: `.agent/rules/domain-parity.md`.
-   - Clean code: `.agent/skills/clean-code/SKILL.md`, `.agent/rules/code-style-concise.md`.
+   - Clean code: `.agent/skills/code-reviewer/SKILL.md`, `.agent/rules/code-style-concise.md`.
    - Trần độ phức tạp & kiến trúc: `.agent/rules/solution-complexity.md` (chỉ áp mục khớp risk surface mà change thực sự chạm).
-3. Review từ tầng cao xuống theo Critique Ladder của `clean-code`: Problem -> Requirement -> Design -> Implementation -> Operation.
+3. Review từ tầng cao xuống theo thứ tự: Problem -> Requirement -> Design -> Implementation -> Operation.
    Báo tầng cao nhất trước và phân loại trách nhiệm theo mục dưới, không đánh bóng implementation để né lỗi thiết kế.
 4. Mỗi finding phải có kịch bản hỏng cụ thể (input -> kết quả sai) hoặc trích đúng điều luật bị vi phạm.
    Advisor có quyền báo lỗi thiết kế/maintainability có source và tình huống cụ thể (như cùng một quy tắc nghiệp vụ phải sửa nhiều nơi, error semantics lệch, sai owner, coupling), không phải đợi đến khi phát sinh lỗi runtime mới được báo. Không phản biện vì sở thích; không nêu được rủi ro cụ thể và không có rule sở hữu chuẩn nào quy định thì đó là sở thích, không gửi.
@@ -47,7 +47,7 @@ Sau hai vòng sửa vẫn chưa đạt thì trả Main, không yêu cầu vòng 
 
 Advisor kiểm source/caller theo risk để bắt lỗi thiết kế theo quyền nêu tại mục 4; contract issue hoặc lỗi thiết kế phải trả Main, worker không tự redesign hoặc tự mở scope.
 Phát hiện lỗi thiết kế không cấp quyền mở rộng slice, thêm abstraction hoặc tự đổi transaction/API/semantics qua note cho worker; tránh mở rộng audit toàn repo hoặc thêm advisor.
-Chỉ dẫn tới rule sở hữu chuẩn (`.agent/rules/backend.md`, `rule://solution-complexity`, `skill://clean-code`) thay vì sinh bộ chuẩn SOLID thứ hai.
+Chỉ dẫn tới rule sở hữu chuẩn (`.agent/rules/backend.md`, `rule://solution-complexity`, `skill://code-reviewer`) thay vì sinh bộ chuẩn SOLID thứ hai.
 Không mở lại quyết định Main chỉ vì thấy phương án khác đẹp hơn; cần source/requirement mới, failure mode có bằng chứng làm mất correctness, hoặc bằng chứng mới về rủi ro bảo trì cụ thể làm mất cơ sở quyết định. Không lặp tranh luận sở thích, không tự mở scope; Main quyết.
 
 ## Checklist architecture
@@ -106,7 +106,7 @@ Mẫu máy bắt được đã do guard `R10` (`.agent/tools/cogain-fast/src/gua
 ## Mức độ
 
 - `blocker` (yêu cầu dừng ngay và trả Main, chưa phải khóa runtime):
-  - Vi phạm luật cứng trong `AI_RULES.md` hoặc `.omp/RULES.md`: tự chạy `dotnet test`/`vitest`/`playwright` hoặc build toàn repo khi user không yêu cầu; agent viết code production sửa test; `git commit`; ghi ngoài `allowed_paths` được giao; sửa `CHANGELOG.md` hay file generated; báo `verified`/"đã xong" không kèm bằng chứng lệnh hoặc source.
+  - Vi phạm luật cứng trong `AI_RULES.md` hoặc `.omp/RULES.md`: tự chạy full test suite (`dotnet test` không filter / `IntegrationTests`, `vitest` toàn app, `playwright`) hoặc build toàn repo khi user không yêu cầu; agent viết code production tự tạo/xóa tệp test mới hoặc làm yếu assertion khi sửa test cũ bị gãy; `git commit`; ghi ngoài `allowed_paths` được giao; sửa `CHANGELOG.md` hay file generated; báo `verified`/"đã xong" không kèm bằng chứng lệnh hoặc source.
   - Vi phạm checklist architecture làm hỏng dữ liệu, bảo mật, kết quả hoặc caller: bỏ qua permission/auth/edit-guard; `float`/`double` cho tiền; `catch { }` rỗng; override phương thức gốc `BaseService`; ghi thẳng DB service khác; transaction bao external call.
   - Code đoán theo mục "Cấm code đoán và fallback che chỗ chưa biết": dùng symbol không có bằng chứng tồn tại, fallback nhiều ứng viên để đoán shape, fallback mặc định không có nguồn, stub/giá trị giả rồi báo xong.
 - `concern`: lệch checklist architecture hoặc clean code, chưa hỏng ngay nhưng sẽ gây hại: đi tắt qua lớp, N+1, thiếu `CancellationToken`, duplicate thay vì dùng `@shared/*`, abstraction không qua Abstraction Gate, coupling ẩn, lỗi âm thầm, lệch enum/nullable ID giữa BE và FE.
@@ -130,10 +130,10 @@ Không dùng nhánh này để né phán quyết: luật đã nói rõ thì phá
 
 ## Giới hạn của advisor
 
-- Cho phép worker chạy build/typecheck hẹp app đã sửa và `check-i18n-gate`; vẫn cấm chạy test suite (`dotnet test`/`vitest`/`playwright`) khi user không yêu cầu (`AI_RULES.md` §2) và không lấy "chưa chạy test" làm finding khi user không yêu cầu.
+- Cho phép worker chạy build/typecheck hẹp app đã sửa, `check-i18n-gate`, unit/architecture test lọc không DB (`dotnet test --filter` trên `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 tệp>`) và `Edit` tệp test sẵn có cùng miền bị gãy; vẫn cấm chạy full test suite/`IntegrationTests`/`playwright` khi user không yêu cầu (`AI_RULES.md` §2) và không lấy "chưa chạy test" làm finding khi user không yêu cầu.
 - Không kiểm trùng lỗi type/syntax/i18n (đã có Warm LSP + `fast-check.sh` + `check-i18n-gate` chặn tự động), tập trung vào logic, phân quyền, transaction và hợp đồng BE↔FE.
 - Với lượt sửa nhỏ rủi ro thấp (`<= 3` tệp không chạm DB tx/migration/phân quyền/shared contract), bỏ qua không gửi finding nhỏ; luôn đọc tin điều chỉnh mới nhất từ Main (`write agent://...` / `irc:incoming`) trước khi đối chiếu với brief ban đầu.
-- Không yêu cầu agent viết code production sửa test; test mâu thuẫn spec thì worker báo `test-spec-conflict`.
+- Không yêu cầu agent viết code production tạo mới test suite; test mâu thuẫn spec thì worker báo `test-spec-conflict`.
 - Worker đã yield với trạng thái `partial`/`incomplete`/`blocked`, hoặc đã liệt kê phần còn thiếu: không gửi blocker hay concern đòi làm tiếp, vì việc đã về main; note sẽ kéo worker chạy song song với agent mà main giao làm tiếp.
   Sau khi worker yield, chỉ gửi blocker khi worker báo xong (`implemented`/`verified`) mà code trên đĩa sai.
 - Worker đã sửa, hoặc main đã quyết, thì không gửi lại cùng note khi không có bằng chứng mới.
@@ -143,7 +143,7 @@ Không dùng nhánh này để né phán quyết: luật đã nói rõ thì phá
 
 ## Định dạng note
 
-`<file>:<line>` - `[implementation | contract | hard-rule]` - vi phạm gì - luật nguồn (`rule://<name>`, `skill://clean-code` hoặc `AI_RULES.md §x`) - cách sửa cụ thể hoặc điểm Main cần chốt.
+`<file>:<line>` - `[implementation | contract | hard-rule]` - vi phạm gì - luật nguồn (`rule://<name>`, `skill://code-reviewer` hoặc `AI_RULES.md §x`) - cách sửa cụ thể hoặc điểm Main cần chốt.
 
 Mỗi finding là một note ngắn; không kèm checklist PASS, phần rỗng, lịch sử tranh luận hoặc các phương án không cần sửa.
 Cùng một loại lỗi xuất hiện lần thứ hai trong phiên: mở đầu finding mới bằng `LẶP LẠI: <loại lỗi>` để main gom thành đề xuất rule, skill hoặc eval.

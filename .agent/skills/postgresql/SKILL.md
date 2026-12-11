@@ -17,13 +17,12 @@ cogain-fast pg-readonly indexes --service ServiceDesk --table work_items --json
 cogain-fast pg-readonly explain --service ServiceDesk --sql "SELECT id FROM work_items LIMIT 10" --json
 ```
 
-## 2. Hard DoD Extension (Mandatory for Schema/Index/Query Changes)
-1. **Access patterns**: liệt kê 1-3 truy vấn đại diện (`list`, `detail`, `report/job`) và phân biệt tải `OLTP` vs `Report`.
-2. **Index-to-query mapping**: mọi index mới/sửa phải khớp predicate & thứ tự cột (`equality` trước `range`/`sort`); cột FK mặc định phải có index; unique trên bảng soft-delete cần `.HasFilter("\"deleted_date\" IS NULL")`.
-3. **Plan evidence**: đính kèm `EXPLAIN` (dùng `cogain-fast.sh pg-readonly explain`), tránh `Seq Scan` / `Nested Loop` thừa trên bảng lớn.
-4. **Migration safety**: đánh giá rủi ro khóa bảng (`CREATE INDEX CONCURRENTLY` không chạy trong transaction) và kế hoạch rollback (`backend.md` §4.6).
+## 2. Schema, Index & Query Checklist (Áp cho thay đổi schema/index hoặc tối ưu query lớn)
+1. **Access patterns**: liệt kê truy vấn đại diện (`list`, `detail`, `report/job`) khi thiết kế bảng/index mới hoặc xử lý bảng lớn.
+2. **Index-to-query mapping**: mọi index mới/sửa phải khớp predicate & thứ tự cột (`equality` trước `range`/`sort`); cột FK mặc định có index; unique trên bảng soft-delete cần `.HasFilter("\"deleted_date\" IS NULL")`.
+3. **Plan evidence (khi tối ưu hoặc thêm index bảng lớn)**: đính kèm `EXPLAIN` bằng `cogain-fast pg-readonly explain` để kiểm chứng tránh `Seq Scan` / `Nested Loop` thừa (không đòi `EXPLAIN` cho thêm cột nullable đơn giản).
+4. **Migration safety**: đánh giá khóa bảng (`CREATE INDEX CONCURRENTLY` không chạy trong transaction) và tuân thủ `backend.md` §4.6.
 
-## 3. Core Cogain Modeling Rules & Modules
-- Chuẩn Cogain: `snake_case`, `TIMESTAMPTZ`, `NUMERIC` cho tiền (cấm `float`), chuẩn 3NF trước khi phi chuẩn hóa có số đo.
+## 3. Core Cogain Modeling Rules
+- Chuẩn Cogain: `snake_case`, `UUID`/`Guid` PK, `TIMESTAMPTZ`, `NUMERIC` cho tiền (cấm `float`), `varchar(n)` qua EF `HasMaxLength`, chuẩn 3NF trước khi phi chuẩn hóa có số đo; `ON CONFLICT` hỗ trợ partial unique index có `WHERE deleted_date IS NULL`; dùng `GIN` index cho cột `JSONB` cần lọc containment `@>`.
 - Chi tiết kiểu dữ liệu & gotchas: [PG Types & Gotchas](references/pg-types-gotchas.md).
-- Workload modules (đọc khi chạm): [Update-Heavy](sub-skills/update-heavy-tables.md), [Insert-Heavy](sub-skills/insert-heavy-workloads.md), [Upsert](sub-skills/upsert-friendly-design.md), [Schema Evolution](sub-skills/safe-schema-evolution.md), [JSONB](sub-skills/jsonb.md), [Forbidden Types](sub-skills/do-not-use-the-following-data-types.md), [Users](sub-skills/users.md), [Orders](sub-skills/orders.md).

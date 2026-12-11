@@ -11,13 +11,13 @@ Rule miền trong `.agent/rules/` nạp theo trigger; không đọc lại nội 
 
 - Mặc định `backend/**`, API, EF, gRPC, database, broker -> `backend-specialist`
 - Mặc định `frontend/**`, React, route, query, form, Tailwind -> `frontend-specialist`
-- Main được sửa trực tiếp dưới ngưỡng (<= 2 tệp, <= 40 dòng, ngoài Vùng Đỏ theo `AI_RULES.md` §6); vượt ngưỡng hoặc đụng Vùng Đỏ phải giao specialist.
+- Main được sửa trực tiếp dưới ngưỡng (<= 4 tệp cùng 1 miền, <= 40 dòng thực đổi, ngoài Vùng Đỏ theo `AI_RULES.md` §6); vượt ngưỡng hoặc đụng Vùng Đỏ phải giao specialist.
 - Không dispatch được specialist thì báo blocker, không tự chuyển sang Main code.
 - Cross-domain hoặc rủi ro cao -> `/orchestrate`
 - Tra cứu một chữ ký, tùy chọn API hoặc trạng thái tệp đơn lẻ Main tự kiểm tra trực tiếp (`lsp`, `context7`, `read_file`). Mọi yêu cầu nghiên cứu chuyên môn chạy theo **một mô hình Nghiên cứu Sâu Vét Cạn 2 Pha (`DEEP`) duy nhất** tại `.agent/skills/research/SKILL.md` (co giãn `1-6` nhánh theo độ rộng bài toán, giữ nguyên Bước 0 `cogain-fast inventory` -> Pha 1 đào sâu xuyên thân hàm không cắt bớt danh mục -> Pha 2 nhánh `Gap-Auditor` độc lập kiểm tra phần bỏ sót). Researcher chỉ đọc, không tạo agent con; Main giữ quyền quyết định.
 - Công cụ CLI & điều tra: ưu tiên gọi thẳng `cogain-fast <subcmd>` (đã cài sẵn trong `$PATH`; chỉ fallback `bash .agent/scripts/cogain-fast.sh` nếu máy chưa cài) cùng `read_file`, `rg`, `jq`; tránh viết `python3 -c` hoặc `node -e` ad-hoc để đọc/lọc mã nguồn hoặc JSON.
 - Review code theo yêu cầu rõ ràng -> skill `code-reviewer` (hoặc `/merge-gate`, `/health` khi user gọi đích danh)
-- Trước khi giao specialist tạo mới hoặc mở rộng màn hình danh sách/form, luồng duyệt hoặc báo cáo: Main đối chiếu `.agent/skills/cogain-screen-archetypes/SKILL.md` và tự xác minh 5 bất biến nghiệp vụ theo `.agent/workflows/plan.md` từ runtime contract + `archetype-exemplars.json` (mẫu lân cận chỉ đọc để hiểu tương thích runtime, không sao chép kiến trúc nếu chưa kiểm định); chỉ điểm thực sự thuộc Vùng Đỏ chưa có tiền lệ mới đưa vào `Hộp thư Quyết định` (treo riêng nhánh đó, tiếp tục các nhánh độc lập khác).
+- Trước khi tạo mới hoặc tái thiết kế lớn màn hình/form/luồng duyệt/báo cáo: đối chiếu `.agent/contracts/archetype-exemplars.json` và kiểm đúng bất biến thuộc archetype bị chạm (màn CRUD/dialog theo mẫu sẵn đi thẳng không cần chạy đủ UX Blueprint 7 điểm; chỉ màn bố cục mới hoặc tái thiết kế lớn mới mở `ux-design-brief.md`); điểm thực sự thuộc Vùng Đỏ chưa có tiền lệ mới đưa vào `Hộp thư Quyết định` (treo riêng nhánh đó, tiếp tục các nhánh độc lập khác).
 
 Ranh giới ghi: `.agent/contracts/agent-registry.json`, hook `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`).
 Chỉ đọc `.agent/harness/README.md` khi sửa wiring; catalog `.agent/SKILLS.md` và `.agent/workflows/README.md` khi cần tra cứu.

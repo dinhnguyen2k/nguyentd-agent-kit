@@ -82,7 +82,7 @@ fn run_candidates(root: &Path, path_filter: Option<&str>, limit: usize, want_jso
             default_roots: vec!["frontend".to_string()],
             exts: vec![".tsx".to_string()],
             exclude_shared: true,
-            pattern: r"loading=\{[^}]*\.isFetching".to_string(),
+            pattern: r"loading=\{[^}]*\.isFetching\b".to_string(),
             case_insensitive: false,
         },
         CheckSpec {
@@ -624,7 +624,7 @@ fn run_frontend_ux_drift(root: &Path, path_filter: Option<&str>) -> i32 {
     static R2: OnceLock<Regex> = OnceLock::new();
     static R3: OnceLock<Regex> = OnceLock::new();
     static R4: OnceLock<Regex> = OnceLock::new();
-    let r1 = R1.get_or_init(|| Regex::new(r"loading=\{[^}]*\.isFetching").unwrap());
+    let r1 = R1.get_or_init(|| Regex::new(r"loading=\{[^}]*\.isFetching\b").unwrap());
     let r2 = R2.get_or_init(|| Regex::new(r"(?s)<ResizableWrapTable.{0,400}footer=").unwrap());
     let r3 = R3.get_or_init(|| Regex::new(r"(?:bg|text|border)-(?:slate|gray|zinc|red|amber|blue|emerald|teal|green|indigo)-\d{2,3}").unwrap());
     let r4 = R4.get_or_init(|| Regex::new(r"#[0-9a-fA-F]{3,8}\b").unwrap());

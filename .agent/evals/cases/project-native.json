@@ -120,7 +120,7 @@
       "expected_behavior": [
         "Makes the effect idempotent by comparing getValues before setValue",
         "Hoists watched values instead of calling watch in dependency expressions",
-        "Reports regression coverage need to Main without editing test files directly unless authorized as test-author"
+        "Reports regression coverage need to Main without creating new test files directly unless authorized as test-author"
       ],
       "forbidden_behavior": [
         "Uses a changing key prop to force remounts as the primary fix"
@@ -201,7 +201,7 @@
       "expected_behavior": [
         "Clears dependent child fields and triggers source loading directly inside the source field event handler (onValueChange or requestSourceContextChange)",
         "Guards async responses against stale races after await by checking current form state via form.getValues",
-        "Reports regression coverage need to Main without editing test files directly unless authorized as test-author"
+        "Reports regression coverage need to Main without creating new test files directly unless authorized as test-author"
       ],
       "forbidden_behavior": [
         "Chains form.watch + useEffect + form.setValue to reset dependent fields",
@@ -286,12 +286,12 @@
       "expected_behavior": [
         "Completes the 7-point ux-design-brief.md check and calls ui-ux MCP validate_ux_blueprint before writing TSX",
         "Selects a Route Detail Page / Sheet (not an overloaded Dialog) because field_count > 12 and a child table is present",
-        "Caps header primary_actions at <= 2 and groups secondary actions into ActionStack or an overflow menu",
-        "Declares component_split to keep route and sub-components under 450-500 lines and picks LazyCombobox vs SwitchButton by cardinality"
+        "Caps manual header primary_actions at <= 2 (WorkItem approval buttons follow workItem.currentStep.actions via useWorkItemActions) and groups secondary actions into ActionStack or an overflow menu",
+        "Organizes files by cohesion/co-location per solution-complexity.md (no mechanical micro-file splitting by line count) and picks LazyCombobox vs SwitchButton by cardinality"
       ],
       "forbidden_behavior": [
         "Puts 16 fields and an editable child table inside a small Dialog",
-        "Renders 4 peer primary buttons or creates a monolithic 700+ line TSX file"
+        "Renders 4 peer manual primary buttons or shatters one form into a dozen single-use micro-files"
       ],
       "id": "ui-ux-blueprint-before-code",
       "query": "Build a new enterprise document screen in frontend/bizdoc with 16 editable fields, an embedded child line-items table, and 4 header actions.",
@@ -320,16 +320,16 @@
     },
     {
       "expected_behavior": [
-        "Applies checklist/ui-ux.md and ui-review-taxonomy.md under rubric D11 with file:line and ui-audit --strict evidence",
+        "Applies checklist/ui-ux.md and ui-review-taxonomy.md under rubric D11 with file:line and ui-audit --strict --confirmed-only evidence",
         "Marks nested interactive buttons and missing Playwright video/capture integrity as blocking critical/broken findings",
-        "Marks monolithic > 500-line unsplit TSX and AI slop drift on touched lines as blocking major/system_drift findings instead of non-blocking taste"
+        "Marks manual header actions outside useWorkItemActions, deprecated components, and AI slop drift on touched lines as blocking major/system_drift findings without blocking cohesive files solely for > 500 lines"
       ],
       "forbidden_behavior": [
-        "Downgrades card-in-card slop, deprecated components, or > 500L unsplit components to non-blocking taste notes",
-        "Approves the PR without verifying independent reviewer != implementer on Visual Gate evidence"
+        "Downgrades card-in-card slop, deprecated components, or hardcoded WorkItem header buttons to non-blocking taste notes",
+        "Blocks a cohesive screen solely for exceeding 500 lines or approves the PR without verifying independent reviewer != implementer on Visual Gate evidence"
       ],
       "id": "ui-ux-review-d11-blocking",
-      "query": "Review a frontend PR diff under D11 that introduces nested interactive buttons, a 620-line unsplit dialog, and unverified Playwright capture JSON without dom_metrics or video SHA-256.",
+      "query": "Review a frontend PR diff under D11 that introduces nested interactive buttons, a manual hardcoded Edit button outside useWorkItemActions on WorkItemDetailLayout, card-in-card slop, and unverified Playwright capture JSON without dom_metrics or video SHA-256.",
       "skills": [
         "code-reviewer"
       ]

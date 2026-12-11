@@ -12,19 +12,13 @@ lsp:
   diagnosticsOnEdit: false
   formatOnWrite: false
 skills:
-  # Skill không thuộc phạm vi ERP; vẫn nằm ở .agent/skills cho harness khác.
-  ignoredSkills:
-    - blog
-    - portfolio
-    - seo
-    - mobile
-    - update
+  ignoredSkills: []
 # Số đo thực tế 28-30/09: tách tải verifier/researcher khỏi pool chính để chống cạn hạn mức.
 compaction:
   # Nâng ngưỡng lên 220k để giữ đủ ngữ cảnh cho phân tích sâu mà vẫn gọn khi phiên kéo dài qua đêm.
   thresholdTokens: 220000
 advisor:
-  # Main (Opus) là nơi chốt; advisor main chiếm ~12.7% cost. Luật cứng máy kiểm được nằm ở boundary-guard (R1-R7, R9-R10); vẫn bật tay được bằng `/advisor on`.
+  # Main (Opus) là nơi chốt; advisor main chiếm ~12.7% cost. Luật cứng máy kiểm được nằm ở boundary-guard (R1-R7, R9-R11); vẫn bật tay được bằng `/advisor on`.
   enabled: false
 task:
   # Đợi pre-dispatch gate kiểm brief đầy đủ trước khi worker có thể chạy.

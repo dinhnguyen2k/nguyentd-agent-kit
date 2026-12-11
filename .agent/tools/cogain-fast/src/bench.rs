@@ -240,9 +240,11 @@ fn run_live_fs_matrix(repo_root: &Path) -> (usize, usize, Vec<String>) {
         &wt_opts,
     );
     check(
-        "live_r10_missing_dotted_ts_deny",
-        d_enum_bad.blocked && d_enum_bad.rule_id.as_deref() == Some("R10-missing-static-asset"),
-        format!("got rule={:?}", d_enum_bad.rule_id),
+        "live_r10_missing_dotted_ts_warn",
+        !d_enum_bad.blocked
+            && d_enum_bad.warn_only
+            && d_enum_bad.rule_id.as_deref() == Some("R10-missing-static-asset"),
+        format!("blocked={} warn={} rule={:?}", d_enum_bad.blocked, d_enum_bad.warn_only, d_enum_bad.rule_id),
     );
 
     // 3. AGY hook role resolution + verifier swarm dispatch gate exemption

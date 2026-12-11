@@ -16,7 +16,7 @@ Không tự động chặn hay tự động chạy sau mỗi task viết code th
 
 ## 2. Quy trình thực hiện khi được gọi
 
-1. **Kiểm tra diff trên đĩa**: Xem `git diff --stat` và đối chiếu Rubric D1-D11 + checklist `.agent/skills/code-reviewer/SKILL.md` theo mức rủi ro (chạm transaction/gRPC/phân quyền phải đọc xuyên thân hàm & callers; chạm `frontend/**` phải chạy `cogain-fast ui-audit --strict` + đối chiếu `.agent/skills/code-reviewer/references/checklist/ui-ux.md`).
+1. **Kiểm tra diff trên đĩa**: Xem `git diff --stat` và đối chiếu Rubric D1-D11 tại `.agent/skills/code-reviewer/SKILL.md` theo mức rủi ro (chạm transaction/gRPC/phân quyền phải đọc xuyên thân hàm & callers; chạm `frontend/**` chạy `cogain-fast ui-audit --strict --confirmed-only` + đối chiếu `.agent/skills/code-reviewer/references/checklist/ui-ux.md`).
 2. **Kiểm định 4 câu hỏi cốt lõi (Zero-Tolerance với Blocker/Major)**:
    - *Scope & Requirement*: Đúng và đủ theo yêu cầu ban đầu?
    - *Standards & Security*: Đúng kiến trúc Cogain (`AI_RULES.md`), phân quyền, parameterize SQL, không secret/PII?
@@ -35,16 +35,4 @@ Không tự động chặn hay tự động chạy sau mỗi task viết code th
 
 ## 3. Rubric Review (D1-D11)
 
-| # | Tiêu chí | Mức độ |
-| --- | --- | --- |
-| D1 | Toàn vẹn dữ liệu & tương thích hợp đồng/migration: không mất mát, không ghi dở dang, xử lý concurrency/retry an toàn | Blocker |
-| D2 | Kỷ luật ranh giới & khớp hợp đồng BE ↔ FE: đúng `allowed_paths`, đúng schema/enum (`domain-parity`), không breaking API | Blocker |
-| D3 | Tái sử dụng component/helper/hook sẵn có, không tự tạo convention thứ hai | Major |
-| D4 | Không viết code đoán mò / fallback bịa đặt (`?? ''`, `x \|\| 0`, `as unknown as`, `catch {}`, fallback che lỗi) | Blocker |
-| D5 | Đúng ranh giới kiến trúc (Clean Architecture, hook `BaseService`, không phụ thuộc vòng, không chạm DB service khác) | Major |
-| D6 | Hiệu năng hợp lý: tránh N+1 query/request, tải dữ liệu có phân trang (`performance-profiling`) | Major |
-| D7 | Invariant nghiệp vụ trọng yếu (tiền tệ, phân quyền, tồn kho, trạng thái workflow) được bảo toàn | Blocker |
-| D8 | Xử lý lỗi tường minh: trả `Result.Failure(msg)` hoặc để TanStack Query/state lỗi xử lý, không nuốt exception | Major |
-| D9 | Bảo mật, cấu hình, phân quyền endpoint/rate-limit và an toàn dữ liệu nhạy cảm | Blocker |
-| D10 | Quản lý nợ kỹ thuật: bề mặt khó quay lui (schema DB, public contract, permission, tiền tệ) bắt buộc sửa ngay; vấn đề cục bộ ghi nhận vào `.planning/codebase/CONCERNS.md` | Minor |
-| D11 | UI-UX & Hệ thống thiết kế (`frontend/**`): đúng surface-fit, dùng `@shared` primitives, semantic tokens, sạch AI slop, tách module khi `>500L`, đạt `ui-audit --strict` & Visual Gate (khi bật) | Blocker |
+Nguồn duy nhất của bảng Rubric `D1-D11` (gồm `D5` FluentValidation/`partial` Service và `D11` UI-UX theo `solution-complexity.md` + `useWorkItemActions`) nằm tại `.agent/skills/code-reviewer/SKILL.md`; không nhân đôi bảng tại đây để tránh lệch chuẩn.

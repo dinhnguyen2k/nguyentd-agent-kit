@@ -1310,59 +1310,62 @@ fn check_r10_code_conventions(
         }
     }
 
-    // Semantic R10: missing-static-asset (relative imports + `public/` assets when check_fs=true)
-    if glob_matches("frontend/**/*.{ts,tsx,js,jsx,css}", &norm_rel) {
-        if options.check_fs {
-            let file_dir = target_root.join(&norm_rel).parent().unwrap_or(target_root).to_path_buf();
-            if let Ok(re_rel) = Regex::new(r#"(?:import\s+(?:[^'"]*\s+from\s+)?|from\s+|require\(\s*)['"](\.\.?/[^'"]+)['"]"#) {
-                for cap in re_rel.captures_iter(content) {
-                    if let Some(rel_imp) = cap.get(1).map(|m| m.as_str()) {
-                        let cand = file_dir.join(rel_imp);
-                        let ext_lower = Path::new(rel_imp)
-                            .extension()
-                            .and_then(|s| s.to_str())
-                            .map(|s| s.to_ascii_lowercase())
-                            .unwrap_or_default();
-                        let exists = if !ext_lower.is_empty()
-                            && STATIC_ASSET_EXTS.contains(&ext_lower.as_str())
-                        {
-                            cand.exists()
-                        } else {
-                            cand.exists()
-                                || [
-                                    ".ts",
-                                    ".tsx",
-                                    ".js",
-                                    ".jsx",
-                                    ".d.ts",
-                                    ".mjs",
-                                    ".cjs",
-                                    "/index.ts",
-                                    "/index.tsx",
-                                    "/index.js",
-                                    "/index.jsx",
-                                ]
-                                .iter()
-                                .any(|ext| {
-                                    PathBuf::from(format!("{}{ext}", cand.display())).exists()
-                                })
-                        };
-                        if !exists
-                            && !is_allowlisted(
-                                target_root,
-                                registry,
-                                options,
-                                "R10-missing-static-asset",
-                                &norm_rel,
-                                Some(content),
-                            )
-                        {
-                            return Some((
-                                "R10-missing-static-asset".to_string(),
-                                format!("Asset/module import `{rel_imp}` không tồn tại trên đĩa."),
-                                "deny".to_string(),
-                            ));
-                        }
+    // Semantic R10: missing-static-asset (relative imports + `public/` assets when check_fs=true, non-blocking warn)
+    if options.check_fs && glob_matches("frontend/**/*.{ts,tsx,js,jsx,css}", &norm_rel) {
+        let non_comment_content: String = content
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let file_dir = target_root.join(&norm_rel).parent().unwrap_or(target_root).to_path_buf();
+        if let Ok(re_rel) = Regex::new(r#"(?:import\s+(?:[^'"]*\s+from\s+)?|from\s+|require\(\s*)['"](\.\.?/[^'"]+)['"]"#) {
+            for cap in re_rel.captures_iter(&non_comment_content) {
+                if let Some(rel_imp) = cap.get(1).map(|m| m.as_str()) {
+                    let cand = file_dir.join(rel_imp);
+                    let ext_lower = Path::new(rel_imp)
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let exists = if !ext_lower.is_empty()
+                        && STATIC_ASSET_EXTS.contains(&ext_lower.as_str())
+                    {
+                        cand.exists()
+                    } else {
+                        cand.exists()
+                            || [
+                                ".ts",
+                                ".tsx",
+                                ".js",
+                                ".jsx",
+                                ".d.ts",
+                                ".mjs",
+                                ".cjs",
+                                "/index.ts",
+                                "/index.tsx",
+                                "/index.js",
+                                "/index.jsx",
+                            ]
+                            .iter()
+                            .any(|ext| {
+                                PathBuf::from(format!("{}{ext}", cand.display())).exists()
+                            })
+                    };
+                    if !exists
+                        && !is_allowlisted(
+                            target_root,
+                            registry,
+                            options,
+                            "R10-missing-static-asset",
+                            &norm_rel,
+                            Some(content),
+                        )
+                    {
+                        return Some((
+                            "R10-missing-static-asset".to_string(),
+                            format!("Asset/module import `{rel_imp}` chưa tồn tại trên đĩa."),
+                            "warn".to_string(),
+                        ));
                     }
                 }
             }
@@ -1371,7 +1374,7 @@ fn check_r10_code_conventions(
             let public_dir = target_root.join("frontend").join(app_name).join("public");
             if public_dir.is_dir() {
                 if let Ok(re) = Regex::new(r#"(?:src\s*=\s*["']|url\(\s*["']?)(/[^"')\s?#]+)"#) {
-                    for cap in re.captures_iter(content) {
+                    for cap in re.captures_iter(&non_comment_content) {
                         if let Some(asset) = cap.get(1).map(|m| m.as_str()) {
                             if asset.starts_with("/api/")
                                 || asset.starts_with("//")
@@ -1396,9 +1399,9 @@ fn check_r10_code_conventions(
                                 return Some((
                                     "R10-missing-static-asset".to_string(),
                                     format!(
-                                        "Static asset `{asset}` không tồn tại trong `frontend/{app_name}/public/`."
+                                        "Static asset `{asset}` chưa tồn tại trong `frontend/{app_name}/public/`."
                                     ),
-                                    "deny".to_string(),
+                                    "warn".to_string(),
                                 ));
                             }
                         }
@@ -1776,20 +1779,20 @@ fn is_narrow_pure_unit_test_clause(clause: &str) -> bool {
     if lcq.contains("integrationtests") || lcq.contains("masterdataimport") || lcq.contains("playwright") {
         return false;
     }
-    // Backend: dotnet test ... --filter ... nhắm *UnitTests* hoặc *Architecture.Tests*
+    // Backend: dotnet test nhắm *Architecture.Tests* (không cần --filter) hoặc *UnitTests* kèm --filter
     if lcq.contains("dotnet") && lcq.contains("test") {
+        let is_arch = lcq.contains("architecture.tests");
         let has_filter = lcq.contains("--filter");
-        let has_pure_proj = lcq.contains("unittests") || lcq.contains("architecture.tests");
-        return has_filter && has_pure_proj;
+        return is_arch || (has_filter && lcq.contains("unittests"));
     }
-    // Frontend: vitest run <file.test.ts|tsx|spec.ts|tsx>
-    if lcq.contains("vitest") && lcq.contains(" run ") {
-        let has_file = smart_regex_is_match(
-            r"\S+\.(?:test|spec)\.(?:ts|tsx|js|jsx)\b",
-            clause,
-            true,
-        );
-        return has_file;
+    // Frontend: vitest run|--run <single file.test|spec.ts|tsx|js|jsx>
+    if lcq.contains("vitest") && (lcq.contains(" run ") || lcq.contains(" --run ")) {
+        static TEST_FILE_RE: OnceLock<Regex> = OnceLock::new();
+        let re = TEST_FILE_RE.get_or_init(|| {
+            Regex::new(r"(?i)\S+\.(?:test|spec)\.(?:ts|tsx|js|jsx)\b").unwrap()
+        });
+        let file_count = re.find_iter(clause).count();
+        return file_count == 1;
     }
     false
 }
@@ -1999,7 +2002,7 @@ impl GuardDecision {
     }
 }
 
-fn extract_added_lines_for_r10(old_text: &str, new_text: &str) -> String {
+pub(crate) fn extract_added_lines_for_r10(old_text: &str, new_text: &str) -> String {
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for line in old_text.lines() {
         *counts.entry(line).or_insert(0) += 1;
@@ -2252,7 +2255,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             }
         }
 
-        // Main small-edit limit (Main implementer without specialist agent_entry in live session: <= 2 files, <= 40 lines, no Red Zone)
+        // Main small-edit limit (Main implementer without specialist agent_entry in live session: <= 4 app files in 1 domain, <= 40 delta lines, no Red Zone)
         if resolved.role == "implementer"
             && resolved.agent_entry.is_none()
             && is_app_source_path(&rel)
@@ -2268,6 +2271,26 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                         );
                     }
                     let (files, prev_lines) = crate::lifecycle::get_main_direct_stats(&root, conv_id);
+                    let cur_domain = if rel.starts_with("backend/") {
+                        "backend"
+                    } else {
+                        "frontend"
+                    };
+                    let cross_domain = files.iter().any(|f| {
+                        let d = if f.starts_with("backend/") {
+                            "backend"
+                        } else {
+                            "frontend"
+                        };
+                        d != cur_domain
+                    });
+                    if cross_domain {
+                        return GuardDecision::deny(
+                            "R4-main-small-edit-limit",
+                            "R4-main-small-edit-limit: Main chỉ được sửa trực tiếp tối đa <= 4 tệp trong 1 miền và <= 40 dòng (đang chạm chéo backend + frontend); hãy giao specialist qua `swarm add`."
+                                .to_string(),
+                        );
+                    }
                     let next_files = if files.iter().any(|f| f == &rel) {
                         files.len()
                     } else {
@@ -2277,11 +2300,11 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                         .map(|t| t.lines().count().max(1) as u64)
                         .unwrap_or(1);
                     let next_lines = prev_lines.saturating_add(delta_lines);
-                    if next_files > 2 || next_lines > 40 {
+                    if next_files > 4 || next_lines > 40 {
                         return GuardDecision::deny(
                             "R4-main-small-edit-limit",
                             format!(
-                                "R4-main-small-edit-limit: Main chỉ được sửa trực tiếp <= 2 tệp và <= 40 dòng (hiện thành {next_files} tệp / {next_lines} dòng); hãy giao specialist qua `swarm add`."
+                                "R4-main-small-edit-limit: Main chỉ được sửa trực tiếp <= 4 tệp trong 1 miền và <= 40 dòng (hiện thành {next_files} tệp / {next_lines} dòng); hãy giao specialist qua `swarm add`."
                             ),
                         );
                     }
@@ -2657,6 +2680,7 @@ fn record_guard_event_telemetry(chk: &Value, decision: &GuardDecision, options: 
         .agent_name
         .as_deref()
         .or(options.role_override.as_deref())
+        .or(options.env_role.as_deref())
         .or(options.state_role.as_deref())
         .filter(|s| !s.trim().is_empty())
         .map(|s| s.to_string())

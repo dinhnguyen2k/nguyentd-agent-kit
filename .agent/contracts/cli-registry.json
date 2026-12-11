@@ -370,9 +370,159 @@
       "help_check": true
     },
     {
+      "id": "docs-sync",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["docs-sync"],
+      "runtime": "bash",
+      "mode": "preview-apply",
+      "standalone_kit": false,
+      "help_check": true
+    },
+    {
       "id": "cogain-fast",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "query-key-graph",
+      "owner_skill": "cogain-query-cache",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["query-key-graph"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "codemod",
+      "owner_skill": "codemod",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["codemod"],
+      "runtime": "bash",
+      "mode": "preview-apply",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "check-parity",
+      "owner_skill": "backend-development",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["check-parity"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "inspect-hooks",
+      "owner_skill": "cogain-baseservice-hooks",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["inspect-hooks"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "detect-servers",
+      "owner_skill": "playwright-skill",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["detect-servers"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "scan-linq",
+      "owner_skill": "performance-profiling",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["scan-linq"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "audit-archetype",
+      "owner_skill": "cogain-screen-archetypes",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["audit-archetype"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "summarize-friction",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["summarize-friction"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "report-context",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["report-context"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "ocelot-keys",
+      "owner_skill": "backend-development",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["ocelot-keys"],
+      "runtime": "bash",
+      "mode": "preview-apply",
+      "standalone_kit": false,
+      "help_check": true
+    },
+    {
+      "id": "prune-state",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["prune-state"],
+      "runtime": "bash",
+      "mode": "local-sync",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "sys-watcher",
+      "owner_skill": "performance-profiling",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["sys-watcher"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "treehouse",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["treehouse"],
+      "runtime": "bash",
+      "mode": "local-sync",
+      "standalone_kit": false,
+      "help_check": true
+    },
+    {
+      "id": "sh-accel",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["sh-accel"],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,

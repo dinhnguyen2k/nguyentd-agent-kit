@@ -14,7 +14,7 @@ $ARGUMENTS
 ## 🟢 PHASE 1: Domain Discovery
 
 - Inspect only the source/docs needed to identify current behavior, constraints, and affected boundaries.
-- Use an explorer subagent only when codebase discovery is substantial, independently scoped, and delegation is available/authorized.
+- Use the `researcher` role only when codebase discovery is substantial, independently scoped, and delegation is available/authorized.
 - **Nếu topic chạm UI-UX / Frontend**: đọc `.agent/skills/frontend-development/references/ux-design-brief.md` và chạy `ui-ux` MCP (`inspect_app_palette`, `catalog_ui_primitives`, `calculate_viewport_budget`) hoặc `cogain-fast ui` trước khi đề xuất Option để khóa token app đích, surface-fit và primitive tái sử dụng.
 
 ## 🟠 RESEARCH MODE GATE

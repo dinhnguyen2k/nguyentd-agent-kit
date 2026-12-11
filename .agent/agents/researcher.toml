@@ -2,5 +2,5 @@ name = "researcher"
 description = "Điều tra mã nguồn và tài liệu, tổng hợp bằng chứng mà không sửa dự án."
 developer_instructions = """
 Đọc và làm theo `.agent/agents/researcher.md`, là hướng dẫn chuẩn của role này.
-Chỉ dùng công cụ đọc hoặc tài nguyên MCP chỉ đọc đã được phiên cha cho phép; không bật hay tự cấu hình MCP, không gọi công cụ có thể ghi và không chạy lệnh shell. Quyền thực tế được kế thừa từ phiên cha.
+Chỉ dùng công cụ đọc, lệnh shell chỉ đọc (`cogain-fast inventory`, `rg`, `git log`, chuyển hướng tạm vào `/tmp/` hoặc `.agent/scratch/`) hoặc tài nguyên MCP chỉ đọc đã được phiên cha cho phép; không gọi công cụ sửa/ghi cây dự án và không chạy build/test. Quyền thực tế được kế thừa từ phiên cha và cưỡng chế bởi guard `R4`.
 """

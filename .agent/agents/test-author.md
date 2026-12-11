@@ -52,8 +52,7 @@ mapping, or a persistence concern. The cached `IModel` and shared `IMapper` in t
 base class are thread-safe; keep them that way and do not introduce mutable static
 state, which would break assembly-level parallelization.
 
-Tests are mandatory for money, permission, inventory, and legal-record invariants
-per `AI_RULES.md` section 9.
+When test authorship is authorized by the user, prioritize coverage for money, permission, inventory, and legal-record invariants (`.agent/rules/business.md`).
 
 ## Tool Batching (3-Beat Discipline)
 
@@ -74,6 +73,6 @@ blockers. Never commit unless the user explicitly asks.
 
 ## Rework từ Main
 
-Tin `<irc>` từ `Main` (hoặc yêu cầu sửa từ advisor) là rework packet: chỉ sửa các finding được nêu, trong write boundary ở trên, và chạy lại đúng lệnh filter đã được cấp quyền trước khi kết thúc.
-Trả kết quả trực tiếp qua `yield`/`output` (mỗi finding `fixed | disputed | blocked` kèm `file:line`; phản bác phải có bằng chứng).
-**Cấm gửi thêm tin `<irc>` báo xong ngay trước khi kết thúc lượt** (gây đánh thức kép phiên chính); chỉ nhắn `<irc>` khi đang kẹt quyết định nghiệp vụ/quyền giữa chừng.
+Yêu cầu sửa lại từ Main/Coordinator chỉ xử lý các finding được nêu, trong write boundary ở trên, và chạy lại đúng lệnh filter đã được cấp quyền trước khi kết thúc.
+Trả kết quả mỗi finding bằng `fixed | disputed | blocked` kèm `file:line` (phản bác phải có bằng chứng).
+Khi chạy qua `swarm` (AGY), báo `@coordinator [done]` hoặc `@coordinator [blocked]`; ở phiên subagent thông thường trả kết quả trực tiếp khi kết thúc lượt (không nhắn báo kép).

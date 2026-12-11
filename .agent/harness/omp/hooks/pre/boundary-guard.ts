@@ -53,24 +53,31 @@ function splitApplyPatchIntoFileChecks(patchText: string): GuardCheck[] {
 
 	const hasV4A = lines.some(l => /^\*\*\* (?:Add|Update|Delete) File:\s*\S/.test(l));
 	if (hasV4A) {
-		let current: { path: string; moveTo: string | null; added: string[] } | null = null;
+		let current: { op: string; path: string; moveTo: string | null; added: string[]; removed: string[] } | null = null;
 		const flushV4A = () => {
 			if (!current) return;
+			const toolName = current.op === "Update" ? "Edit" : "Write";
 			if (current.moveTo && current.moveTo !== current.path) {
 				checks.push({ tool_name: "Write", tool_input: { file_path: current.path, new_content: "" } });
 				checks.push({ tool_name: "Write", tool_input: { file_path: current.moveTo, new_content: current.added.join("\n") } });
+			} else if (toolName === "Edit") {
+				checks.push({
+					tool_name: "Edit",
+					tool_input: { file_path: current.path, old_content: current.removed.join("\n"), new_content: current.added.join("\n") },
+				});
 			} else {
 				checks.push({ tool_name: "Write", tool_input: { file_path: current.path, new_content: current.added.join("\n") } });
 			}
 			current = null;
 		};
 		for (const line of lines) {
-			const fileMatch = line.match(/^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$/);
+			const fileMatch = line.match(/^\*\*\* (Add|Update|Delete) File:\s*(.+)$/);
 			if (fileMatch) {
 				flushV4A();
-				const filePath = cleanPathToken(fileMatch[1]);
+				const op = fileMatch[1];
+				const filePath = cleanPathToken(fileMatch[2]);
 				if (filePath && !URL_SCHEME.test(filePath)) {
-					current = { path: filePath, moveTo: null, added: [] };
+					current = { op, path: filePath, moveTo: null, added: [], removed: [] };
 				}
 				continue;
 			}
@@ -87,6 +94,8 @@ function splitApplyPatchIntoFileChecks(patchText: string): GuardCheck[] {
 			if (line === "*** End of File" || line === "*** Begin Patch") continue;
 			if (current && line.startsWith("+") && !/^\+\+\+\s/.test(line)) {
 				current.added.push(line.slice(1));
+			} else if (current && line.startsWith("-") && !/^---\s/.test(line)) {
+				current.removed.push(line.slice(1));
 			}
 		}
 		flushV4A();
@@ -333,7 +342,10 @@ export default function boundaryGuard(pi: ExtensionAPI): void {
 			const agentName = isSub ? ctx.agent?.name : undefined;
 			const scopedWriter =
 				isSub && (agentName === "frontend-specialist" || agentName === "backend-specialist" || agentName === "test-author");
-			const sliceAllowedPaths = scopedWriter && checks.some(c => c.tool_name === "Write") ? extractSliceAllowedPaths(root, ctx) : [];
+			const sliceAllowedPaths =
+				scopedWriter && checks.some(c => c.tool_name === "Write" || c.tool_name === "Edit")
+					? extractSliceAllowedPaths(root, ctx)
+					: [];
 			const decision = callOmpGuard(root, {
 				cwd: ctx.cwd,
 				toolName: event.toolName,

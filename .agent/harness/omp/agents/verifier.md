@@ -4,7 +4,7 @@ description: Read-only verification gate for Cogain changes; runs only user-auth
 model: "@gate"
 tools: [read, grep, glob, bash]
 spawns: ""
-autoloadSkills: [requesting-code-review]
+autoloadSkills: [testing-patterns, code-reviewer]
 ---
 
 <!-- File sinh bởi .agent/scripts/install-harness-wiring.sh. Sửa header ở .agent/harness/omp/agents/, sửa thân ở .agent/agents/. -->

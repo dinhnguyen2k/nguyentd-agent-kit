@@ -511,8 +511,14 @@ fn sanitize_text(raw_text: &str, rel_path: &str, project_root: &Path) -> String 
             if let Some(cases_val) = parsed.get_mut("cases").and_then(|v| v.as_array_mut()) {
                 let excluded_skills: HashSet<&str> = EXCLUDED_EXACT_OR_PREFIX
                     .iter()
-                    .filter(|p| p.starts_with(".agent/skills/"))
-                    .filter_map(|p| p.split('/').nth(2))
+                    .filter_map(|p| {
+                        let rest = p.trim_end_matches('/').strip_prefix(".agent/skills/")?;
+                        if !rest.is_empty() && !rest.contains('/') {
+                            Some(rest)
+                        } else {
+                            None
+                        }
+                    })
                     .collect();
                 cases_val.retain(|c| {
                     let has_excluded_skill = c

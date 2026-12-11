@@ -1,7 +1,7 @@
 ---
 name: researcher
 description: "Điều tra mã nguồn và tài liệu để trả lời câu hỏi bằng bằng chứng, không sửa dự án."
-tools: Read, Grep, Glob, WebSearch, WebFetch
+tools: Read, Grep, Glob, Bash, WebSearch, WebFetch
 model: inherit
 skills: research
 ---

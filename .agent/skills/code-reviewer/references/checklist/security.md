@@ -1,8 +1,7 @@
-# Security
+# Security (Cogain)
 
-- [ ] Input validated and sanitized
-- [ ] No SQL/NoSQL injection vulnerabilities
-- [ ] No XSS or CSRF vulnerabilities
-- [ ] No hardcoded secrets or sensitive credentials
-- [ ] **AI-Specific:** Protection against Prompt Injection (if applicable)
-- [ ] **AI-Specific:** Outputs are sanitized before being used in critical sinks
+- [ ] Input validated via `AbstractValidator<TDto>` (BE) / Zod (FE) and sanitized at boundary
+- [ ] Parameterized SQL only (`FromSqlInterpolated`, EF LINQ; no `FromSqlRaw($"...")`)
+- [ ] Authz enforced (`[HasPermission("Resource", Action)]`, `X-Employee-Id`, `CanAccessRecordAsync`, no IDOR)
+- [ ] No XSS (`DOMPurify` for dynamic HTML), no open redirect, safe file upload validation
+- [ ] No hardcoded secrets, tokens, credentials, or unmasked PII in logs/code

@@ -37,7 +37,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "layout": { "type": "string", "description": "list | detail | report" },
+                    "layout": { "type": "string", "description": "list | detail | detail-with-timeline | master-detail | dialog | sheet | report" },
                     "viewportWidth": { "type": "number" },
                     "viewportHeight": { "type": "number" },
                     "zoomPercent": { "type": "number" },
@@ -53,7 +53,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "audit_tsx_ux",
-            "description": "Quét tĩnh AST UI-UX (13+ luật: inline component, RHF watch, table fetching, shared import leakage, god-component, AI slop, deprecated primitives) bằng oxc_parser.",
+            "description": "Quét tĩnh AST UI-UX (inline component, table fetching, hardcoded palette, AI slop, deprecated primitives, excessive useState, a11y, nested interactive) bằng oxc_parser.",
             "inputSchema": {
                 "type": "object",
                 "required": ["paths"],

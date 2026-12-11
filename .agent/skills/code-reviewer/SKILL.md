@@ -25,7 +25,7 @@ metadata:
 | D8 | Explicit errors (`Result.Failure` / Query error state), no swallowed exceptions | Major |
 | D9 | Security: `[HasPermission]`, `X-Employee-Id`, parameterized SQL (`FromSqlInterpolated`), `DOMPurify` for dynamic HTML, secret/PII masking in Serilog | Blocker |
 | D10 | Technical debt triage: fix irreversible flaws now; log local debt to `CONCERNS.md` | Minor |
-| D11 | UI-UX & Design System Fidelity (surface-fit, `@shared` primitives, semantic tokens, anti-slop, decomposition `<=500L`, `ui-audit` / Visual Gate on FE changes) | Blocker |
+| D11 | UI-UX & Design System Fidelity (surface-fit, `@shared` primitives, semantic tokens, anti-slop, WorkItem header actions via `useWorkItemActions`, cohesive co-location per `solution-complexity.md`, `ui-audit` / Visual Gate when requested) | Blocker |
 
 ## Risk-Surface Gates (Apply only to touched surfaces)
 - **External HTTP/gRPC/Redis**: enforce explicit timeout, bounded transient retry only (no retry on validation/duplicate), circuit-break/degrade cleanly, offload heavy batch jobs instead of blocking HTTP requests.
@@ -33,5 +33,4 @@ metadata:
 - **Stateless & Scale**: no process-memory/static mutable workflow state (`AsyncLocal`/mutable Dicts on Scoped services); distributed lock/idempotency for multi-replica jobs.
 
 ## Focused Checklists (`references/checklist/`)
-1. [Correctness](./references/checklist/correctness.md) (incl. `Blast Radius B1..B5` for high-risk/governed changes & `Legitimate-State Test`) | 2. [Security](./references/checklist/security.md) | 3. [Performance](./references/checklist/performance.md) | 4. [Code Quality](./references/checklist/code-quality.md) (incl. 3-branch warning comment rule)
-5. [Testing](./references/checklist/testing.md) | 6. [Documentation](./references/checklist/documentation.md) | 7. [Logic & Hallucinations](./references/checklist/logic-hallucinations.md) | 8. [Prompt Engineering](./references/checklist/prompt-engineering-review.md) | 9. [UI-UX](./references/checklist/ui-ux.md)
+1. [Correctness](./references/checklist/correctness.md) (incl. `Blast Radius B1..B5` for high-risk/governed changes & `Legitimate-State Test`) | 2. [Security](./references/checklist/security.md) | 3. [Code Quality](./references/checklist/code-quality.md) (incl. 3-branch warning comment rule) | 4. [UI-UX](./references/checklist/ui-ux.md)

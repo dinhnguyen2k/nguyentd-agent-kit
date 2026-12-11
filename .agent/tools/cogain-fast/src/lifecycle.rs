@@ -43,18 +43,27 @@ pub fn split_apply_patch_into_file_checks(text: &str) -> Vec<Value> {
 
     // V4A style: *** Update File: path / *** Add File: path / *** Delete File: path
     let mut cur_file: Option<String> = None;
+    let mut cur_is_update = false;
     let mut added_lines: Vec<String> = Vec::new();
+    let mut removed_lines: Vec<String> = Vec::new();
     let mut is_v4a = false;
 
-    for line in text.lines() {
-        if let Some(p) = line
-            .strip_prefix("*** Update File:")
-            .or_else(|| line.strip_prefix("*** Add File:"))
-            .or_else(|| line.strip_prefix("*** Delete File:"))
-            .or_else(|| line.strip_prefix("*** Move to:"))
-        {
-            is_v4a = true;
-            if let Some(prev) = cur_file.take() {
+    let flush_v4a = |checks: &mut Vec<Value>,
+                     cur_file: &mut Option<String>,
+                     cur_is_update: &mut bool,
+                     added_lines: &mut Vec<String>,
+                     removed_lines: &mut Vec<String>| {
+        if let Some(prev) = cur_file.take() {
+            if *cur_is_update {
+                checks.push(json!({
+                    "tool_name": "Edit",
+                    "tool_input": {
+                        "file_path": prev,
+                        "old_content": removed_lines.join("\n"),
+                        "new_content": added_lines.join("\n")
+                    }
+                }));
+            } else {
                 checks.push(json!({
                     "tool_name": "Write",
                     "tool_input": {
@@ -62,44 +71,70 @@ pub fn split_apply_patch_into_file_checks(text: &str) -> Vec<Value> {
                         "new_content": added_lines.join("\n")
                     }
                 }));
-                added_lines.clear();
             }
+            added_lines.clear();
+            removed_lines.clear();
+            *cur_is_update = false;
+        }
+    };
+
+    for line in text.lines() {
+        let (matched_path, is_update) = if let Some(p) = line.strip_prefix("*** Update File:") {
+            (Some(p), true)
+        } else if let Some(p) = line
+            .strip_prefix("*** Add File:")
+            .or_else(|| line.strip_prefix("*** Delete File:"))
+            .or_else(|| line.strip_prefix("*** Move to:"))
+        {
+            (Some(p), false)
+        } else {
+            (None, false)
+        };
+        if let Some(p) = matched_path {
+            is_v4a = true;
+            flush_v4a(
+                &mut checks,
+                &mut cur_file,
+                &mut cur_is_update,
+                &mut added_lines,
+                &mut removed_lines,
+            );
             let cleaned = p.trim().to_string();
             if !cleaned.is_empty() {
                 cur_file = Some(cleaned);
+                cur_is_update = is_update;
             }
             continue;
         }
         if is_v4a && cur_file.is_some() {
             if line.starts_with("*** End Patch") {
-                if let Some(prev) = cur_file.take() {
-                    checks.push(json!({
-                        "tool_name": "Write",
-                        "tool_input": {
-                            "file_path": prev,
-                            "new_content": added_lines.join("\n")
-                        }
-                    }));
-                    added_lines.clear();
-                }
+                flush_v4a(
+                    &mut checks,
+                    &mut cur_file,
+                    &mut cur_is_update,
+                    &mut added_lines,
+                    &mut removed_lines,
+                );
                 continue;
             }
             if let Some(rest) = line.strip_prefix('+') {
                 if !rest.starts_with("++") {
                     added_lines.push(rest.to_string());
                 }
+            } else if let Some(rest) = line.strip_prefix('-') {
+                if !rest.starts_with("--") {
+                    removed_lines.push(rest.to_string());
+                }
             }
         }
     }
-    if let Some(prev) = cur_file.take() {
-        checks.push(json!({
-            "tool_name": "Write",
-            "tool_input": {
-                "file_path": prev,
-                "new_content": added_lines.join("\n")
-            }
-        }));
-    }
+    flush_v4a(
+        &mut checks,
+        &mut cur_file,
+        &mut cur_is_update,
+        &mut added_lines,
+        &mut removed_lines,
+    );
     if !checks.is_empty() {
         return checks;
     }
@@ -1129,6 +1164,8 @@ pub fn reset_session_turn_counters(root: &Path, session_id: &str, user_prompt: O
     let mut val = read_single_session(root, session_id);
     let sess = ensure_session_obj(&mut val, session_id);
     sess.insert("continuationArmed".to_string(), json!(false));
+    sess.insert("mainDirectFiles".to_string(), json!([]));
+    sess.insert("mainDirectLines".to_string(), json!(0));
     if let Some(p) = user_prompt {
         sess.insert("userPrompt".to_string(), json!(p));
     }

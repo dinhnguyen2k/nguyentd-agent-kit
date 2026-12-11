@@ -258,7 +258,64 @@ pub(crate) fn parse_tlc_output(stdout: &str, stderr: &str, exit_code: i32, timed
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn dot_to_mermaid_state_diagram(dot: &str, max_states: usize) -> (String, usize, usize, bool) {
+    dot_to_mermaid_state_diagram_with_view(dot, max_states, &[])
+}
+
+fn project_state_label(raw_label: &str, view_vars: &[String]) -> String {
+    let normalized = raw_label
+        .replace("\\\"", "'")
+        .replace('"', "'")
+        .replace("/\\\\", "")
+        .replace("/\\", "");
+    if view_vars.is_empty() {
+        return normalized
+            .replace("\\n", " | ")
+            .replace('\\', "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(120)
+            .collect();
+    }
+    let mut kv: BTreeMap<String, String> = BTreeMap::new();
+    for seg in normalized.split("\\n") {
+        let cleaned = seg.trim().trim_start_matches('\\').trim();
+        if let Some((k, v)) = cleaned.split_once('=') {
+            let key = k.trim().trim_start_matches('\\').trim().to_string();
+            let val = v.trim().to_string();
+            if !key.is_empty() {
+                kv.insert(key, val);
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    for var in view_vars {
+        if let Some(val) = kv.get(var) {
+            parts.push(format!("{var}={val}"));
+        }
+    }
+    if parts.is_empty() {
+        return normalized
+            .replace("\\n", " | ")
+            .replace('\\', "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(120)
+            .collect();
+    }
+    parts.join(" | ").chars().take(120).collect()
+}
+
+pub(crate) fn dot_to_mermaid_state_diagram_with_view(
+    dot: &str,
+    max_states: usize,
+    view_vars: &[String],
+) -> (String, usize, usize, bool) {
     static NODE_RE: OnceLock<Regex> = OnceLock::new();
     static EDGE_RE: OnceLock<Regex> = OnceLock::new();
     let node_re = NODE_RE.get_or_init(|| {
@@ -270,10 +327,10 @@ pub(crate) fn dot_to_mermaid_state_diagram(dot: &str, max_states: usize) -> (Str
     static LABEL_RE: OnceLock<Regex> = OnceLock::new();
     let label_re = LABEL_RE.get_or_init(|| Regex::new(r#"label\s*=\s*"((?:\\"|[^"])*)""#).unwrap());
 
-    let mut labels: BTreeMap<String, String> = BTreeMap::new();
-    let mut initial_nodes: BTreeSet<String> = BTreeSet::new();
-    let mut edges: Vec<(String, String, Option<String>)> = Vec::new();
-    let mut all_nodes: BTreeSet<String> = BTreeSet::new();
+    let mut raw_labels: BTreeMap<String, String> = BTreeMap::new();
+    let mut raw_initials: BTreeSet<String> = BTreeSet::new();
+    let mut raw_edges: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut raw_nodes: BTreeSet<String> = BTreeSet::new();
 
     for line in dot.lines() {
         if let Some(cap) = edge_re.captures(line) {
@@ -284,9 +341,9 @@ pub(crate) fn dot_to_mermaid_state_diagram(dot: &str, max_states: usize) -> (Str
                 .captures(attrs)
                 .map(|c| c[1].replace("\\n", " ").replace('"', "'").trim().to_string())
                 .filter(|s| !s.is_empty());
-            all_nodes.insert(from.clone());
-            all_nodes.insert(to.clone());
-            edges.push((from, to, lbl));
+            raw_nodes.insert(from.clone());
+            raw_nodes.insert(to.clone());
+            raw_edges.push((from, to, lbl));
         } else if let Some(cap) = node_re.captures(line) {
             let nid = cap[1].to_string();
             if matches!(
@@ -297,32 +354,106 @@ pub(crate) fn dot_to_mermaid_state_diagram(dot: &str, max_states: usize) -> (Str
             }
             let attrs = cap.get(2).map(|m| m.as_str()).unwrap_or("");
             if attrs.contains("style = filled") || attrs.contains("style=filled") {
-                initial_nodes.insert(nid.clone());
+                raw_initials.insert(nid.clone());
             }
             if let Some(lcap) = label_re.captures(attrs) {
-                let cleaned = lcap[1]
-                    .replace("\\n", " | ")
-                    .replace("/\\", "")
-                    .replace('"', "'")
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                labels.insert(nid.clone(), cleaned.chars().take(120).collect());
+                raw_labels.insert(nid.clone(), project_state_label(&lcap[1], view_vars));
             }
-            all_nodes.insert(nid);
+            raw_nodes.insert(nid);
         }
     }
 
+    // Khi có --view: gộp các trạng thái có cùng nhãn chiếu vào 1 nút trừu tượng để đồ thị dễ đọc
+    let mut labels: BTreeMap<String, String> = BTreeMap::new();
+    let mut initial_nodes: BTreeSet<String> = BTreeSet::new();
+    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut dedup_edges: BTreeSet<(String, String, Option<String>)> = BTreeSet::new();
+    let mut all_nodes: BTreeSet<String> = BTreeSet::new();
+
+    if view_vars.is_empty() {
+        labels = raw_labels;
+        initial_nodes = raw_initials;
+        all_nodes = raw_nodes;
+        for (from, to, lbl) in raw_edges {
+            adj.entry(from.clone()).or_default().insert(to.clone());
+            dedup_edges.insert((from, to, lbl));
+        }
+    } else {
+        let mut node_to_key: BTreeMap<String, String> = BTreeMap::new();
+        for nid in &raw_nodes {
+            let key = raw_labels
+                .get(nid)
+                .cloned()
+                .unwrap_or_else(|| nid.clone());
+            node_to_key.insert(nid.clone(), key.clone());
+            labels.insert(key.clone(), key.clone());
+            all_nodes.insert(key);
+        }
+        for init_id in &raw_initials {
+            if let Some(k) = node_to_key.get(init_id) {
+                initial_nodes.insert(k.clone());
+            }
+        }
+        for (from, to, lbl) in raw_edges {
+            let fk = node_to_key.get(&from).cloned().unwrap_or(from);
+            let tk = node_to_key.get(&to).cloned().unwrap_or(to);
+            if fk == tk && lbl.is_none() {
+                continue;
+            }
+            adj.entry(fk.clone()).or_default().insert(tk.clone());
+            dedup_edges.insert((fk, tk, lbl));
+        }
+    }
+
+    // Cắt giới hạn max_states bằng BFS từ initial_nodes (tất định, luôn giữ liên thông từ trạng thái khởi đầu)
     let total_nodes = all_nodes.len();
     let truncated = total_nodes > max_states;
-    let kept_nodes: BTreeSet<String> = all_nodes.into_iter().take(max_states).collect();
+    let mut ordered_kept: Vec<String> = Vec::new();
+    let mut kept_set: BTreeSet<String> = BTreeSet::new();
+    let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+
+    for init_id in &initial_nodes {
+        if ordered_kept.len() >= max_states {
+            break;
+        }
+        if kept_set.insert(init_id.clone()) {
+            ordered_kept.push(init_id.clone());
+            queue.push_back(init_id.clone());
+        }
+    }
+    while let Some(cur) = queue.pop_front() {
+        if ordered_kept.len() >= max_states {
+            break;
+        }
+        if let Some(nbrs) = adj.get(&cur) {
+            for nxt in nbrs {
+                if ordered_kept.len() >= max_states {
+                    break;
+                }
+                if kept_set.insert(nxt.clone()) {
+                    ordered_kept.push(nxt.clone());
+                    queue.push_back(nxt.clone());
+                }
+            }
+        }
+    }
+    // Nếu không có initial_nodes hoặc còn chỗ cho thành phần rời
+    for nid in &all_nodes {
+        if ordered_kept.len() >= max_states {
+            break;
+        }
+        if kept_set.insert(nid.clone()) {
+            ordered_kept.push(nid.clone());
+        }
+    }
+
     let mut alias_map: BTreeMap<String, String> = BTreeMap::new();
-    for (idx, nid) in kept_nodes.iter().enumerate() {
+    for (idx, nid) in ordered_kept.iter().enumerate() {
         alias_map.insert(nid.clone(), format!("s{idx}"));
     }
 
     let mut out = vec!["stateDiagram-v2".to_string()];
-    for nid in &kept_nodes {
+    for nid in &ordered_kept {
         let alias = &alias_map[nid];
         let lbl = labels.get(nid).map(|s| s.as_str()).unwrap_or(nid.as_str());
         out.push(format!("  state \"{lbl}\" as {alias}"));
@@ -333,7 +464,7 @@ pub(crate) fn dot_to_mermaid_state_diagram(dot: &str, max_states: usize) -> (Str
         }
     }
     let mut edge_count = 0usize;
-    for (from, to, lbl) in &edges {
+    for (from, to, lbl) in &dedup_edges {
         if let (Some(fa), Some(ta)) = (alias_map.get(from), alias_map.get(to)) {
             if let Some(l) = lbl {
                 out.push(format!("  {fa} --> {ta} : {l}"));
@@ -343,7 +474,93 @@ pub(crate) fn dot_to_mermaid_state_diagram(dot: &str, max_states: usize) -> (Str
             edge_count += 1;
         }
     }
-    (out.join("\n"), kept_nodes.len(), edge_count, truncated)
+    (out.join("\n"), ordered_kept.len(), edge_count, truncated)
+}
+
+fn stage_tlc_workdir(spec_abs: &Path, cfg_abs: &Path, work_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
+    if let Some(parent) = spec_abs.parent() {
+        if let Ok(rd) = fs::read_dir(parent) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.contains("_TTrace_") {
+                    continue;
+                }
+                if name.ends_with(".tla") || name.ends_with(".cfg") {
+                    let _ = fs::copy(&p, work_dir.join(name));
+                }
+            }
+        }
+    }
+    let spec_name = spec_abs
+        .file_name()
+        .ok_or_else(|| "Tên file .tla không hợp lệ".to_string())?;
+    let cfg_name = cfg_abs
+        .file_name()
+        .ok_or_else(|| "Tên file .cfg không hợp lệ".to_string())?;
+    let staged_spec = work_dir.join(spec_name);
+    let staged_cfg = work_dir.join(cfg_name);
+    fs::copy(spec_abs, &staged_spec).map_err(|e| format!("Không thể stage .tla: {e}"))?;
+    fs::copy(cfg_abs, &staged_cfg).map_err(|e| format!("Không thể stage .cfg: {e}"))?;
+    Ok((staged_spec, staged_cfg))
+}
+
+pub(crate) fn render_spec_graph_for_docs(
+    root: &Path,
+    spec_rel: &str,
+    cfg_rel: Option<&str>,
+    max_states: usize,
+    view_vars: &[String],
+) -> Result<(String, usize, usize, bool), String> {
+    if check_java_available().is_none() {
+        return Err("Chưa có `java` trong PATH".to_string());
+    }
+    let Some(jar) = resolve_tlc_jar(None) else {
+        return Err("Chưa tìm thấy tla2tools.jar".to_string());
+    };
+    let (spec_abs, cfg_abs) =
+        resolve_spec_and_cfg(root, spec_rel, cfg_rel).map_err(|(m, _)| m)?;
+    let tmp_dir = temp_workdir("cogain-tlc-docs");
+    let (staged_spec, staged_cfg) = stage_tlc_workdir(&spec_abs, &cfg_abs, &tmp_dir)?;
+    let dot_path = tmp_dir.join("states.dot");
+    let meta_dir = tmp_dir.join("meta");
+    let mut cmd = Command::new("java");
+    cmd.arg("-XX:+UseParallelGC")
+        .arg("-cp")
+        .arg(&jar)
+        .args(["tlc2.TLC", "-workers", "1", "-cleanup", "-noGenerateSpecTE", "-metadir"])
+        .arg(&meta_dir)
+        .arg("-dump")
+        .arg("dot")
+        .arg(&dot_path)
+        .arg("-config")
+        .arg(&staged_cfg)
+        .arg(&staged_spec)
+        .current_dir(&tmp_dir);
+    let res = run_cmd_with_timeout(cmd, DEFAULT_TIMEOUT_SECS);
+    let dot_str = fs::read_to_string(&dot_path).unwrap_or_default();
+    let _ = fs::remove_dir_all(&tmp_dir);
+    let (code, stdout, stderr, timed_out, _) = res?;
+    if timed_out || code != 0 {
+        return Err(format!(
+            "TLC trả mã lỗi trước khi hoàn tất đồ thị (timed_out={timed_out}, exit={code}): {} {}",
+            stderr.trim(),
+            stdout.trim()
+        ));
+    }
+    if dot_str.trim().is_empty() {
+        return Err(format!(
+            "TLC không xuất được DOT (timed_out={timed_out}, exit={code}): {} {}",
+            stderr.trim(),
+            stdout.trim()
+        ));
+    }
+    Ok(dot_to_mermaid_state_diagram_with_view(&dot_str, max_states, view_vars))
 }
 
 fn resolve_spec_and_cfg(
@@ -431,6 +648,10 @@ fn run_status(args: &[String]) -> i32 {
         if let Ok(rd) = fs::read_dir(&specs_dir) {
             for ent in rd.flatten() {
                 let p = ent.path();
+                let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if fname.contains("_TTrace_") {
+                    continue;
+                }
                 if p.extension().and_then(|e| e.to_str()) == Some("tla") {
                     specs.push(json!({
                         "path": to_posix_rel(&root, &p),
@@ -728,22 +949,29 @@ fn run_check(args: &[String]) -> i32 {
         }
     };
 
-    let meta_dir = temp_workdir("cogain-tlc-meta");
+    let work_dir = temp_workdir("cogain-tlc-check");
+    let (staged_spec, staged_cfg) = match stage_tlc_workdir(&spec_abs, &cfg_abs, &work_dir) {
+        Ok(pair) => pair,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&work_dir);
+            eprintln!("✖ {e}");
+            return EXIT_FAIL;
+        }
+    };
+    let meta_dir = work_dir.join("meta");
     let mut cmd = Command::new("java");
     cmd.arg("-XX:+UseParallelGC")
         .arg("-cp")
         .arg(&jar)
-        .args(["tlc2.TLC", "-workers", &workers, "-cleanup", "-metadir"])
+        .args(["tlc2.TLC", "-workers", &workers, "-cleanup", "-noGenerateSpecTE", "-metadir"])
         .arg(&meta_dir)
         .arg("-config")
-        .arg(&cfg_abs)
-        .arg(&spec_abs);
-    if let Some(parent) = spec_abs.parent() {
-        cmd.current_dir(parent);
-    }
+        .arg(&staged_cfg)
+        .arg(&staged_spec)
+        .current_dir(&work_dir);
 
     let run_res = run_cmd_with_timeout(cmd, timeout_secs);
-    let _ = fs::remove_dir_all(&meta_dir);
+    let _ = fs::remove_dir_all(&work_dir);
 
     let (exit_code, stdout, stderr, timed_out, elapsed_ms) = match run_res {
         Ok(v) => v,
@@ -799,6 +1027,7 @@ fn run_graph(args: &[String]) -> i32 {
     let mut timeout_secs = DEFAULT_TIMEOUT_SECS;
     let mut out_arg: Option<String> = None;
     let mut root_arg: Option<String> = None;
+    let mut view_vars: Vec<String> = Vec::new();
     let mut want_json = false;
 
     let mut i = 1usize;
@@ -815,6 +1044,15 @@ fn run_graph(args: &[String]) -> i32 {
             "--max-states" if i + 1 < args.len() => {
                 i += 1;
                 max_states = args[i].parse().unwrap_or(DEFAULT_MAX_STATES).clamp(1, 1000);
+            }
+            "--view" if i + 1 < args.len() => {
+                i += 1;
+                for v in args[i].split(',') {
+                    let t = v.trim();
+                    if !t.is_empty() {
+                        view_vars.push(t.to_string());
+                    }
+                }
             }
             "--timeout" if i + 1 < args.len() => {
                 i += 1;
@@ -858,22 +1096,29 @@ fn run_graph(args: &[String]) -> i32 {
     };
 
     let tmp_dir = temp_workdir("cogain-tlc-dot");
+    let (staged_spec, staged_cfg) = match stage_tlc_workdir(&spec_abs, &cfg_abs, &tmp_dir) {
+        Ok(pair) => pair,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            eprintln!("✖ {e}");
+            return EXIT_FAIL;
+        }
+    };
     let dot_path = tmp_dir.join("states.dot");
+    let meta_dir = tmp_dir.join("meta");
     let mut cmd = Command::new("java");
     cmd.arg("-XX:+UseParallelGC")
         .arg("-cp")
         .arg(&jar)
-        .args(["tlc2.TLC", "-workers", "1", "-cleanup", "-metadir"])
-        .arg(&tmp_dir)
+        .args(["tlc2.TLC", "-workers", "1", "-cleanup", "-noGenerateSpecTE", "-metadir"])
+        .arg(&meta_dir)
         .arg("-dump")
         .arg("dot")
         .arg(&dot_path)
         .arg("-config")
-        .arg(&cfg_abs)
-        .arg(&spec_abs);
-    if let Some(parent) = spec_abs.parent() {
-        cmd.current_dir(parent);
-    }
+        .arg(&staged_cfg)
+        .arg(&staged_spec)
+        .current_dir(&tmp_dir);
 
     let res = run_cmd_with_timeout(cmd, timeout_secs);
     let dot_str = fs::read_to_string(&dot_path).unwrap_or_default();
@@ -891,7 +1136,8 @@ fn run_graph(args: &[String]) -> i32 {
         return EXIT_FAIL;
     }
 
-    let (mermaid, node_count, edge_count, truncated) = dot_to_mermaid_state_diagram(&dot_str, max_states);
+    let (mermaid, node_count, edge_count, truncated) =
+        dot_to_mermaid_state_diagram_with_view(&dot_str, max_states, &view_vars);
     if let Some(out_p) = &out_arg {
         let abs_out = if Path::new(out_p).is_absolute() {
             PathBuf::from(out_p)
@@ -935,7 +1181,7 @@ fn resolve_formal_index_path(root: &Path) -> Option<PathBuf> {
     None
 }
 
-fn path_matches_covered_pattern(file_rel: &str, pattern: &str) -> bool {
+pub(crate) fn path_matches_covered_pattern(file_rel: &str, pattern: &str) -> bool {
     let f = file_rel.trim().replace('\\', "/");
     let f = f.trim_start_matches("./").trim_start_matches('/');
     let p = pattern.trim().replace('\\', "/");
@@ -1274,7 +1520,7 @@ Subcommands:
   status        Kiểm tra java, tla2tools.jar và danh sách .tla trong .planning/formal-specs/
   init <Name>   Tạo bộ khung <Name>.tla và <Name>.cfg chuẩn
   check <tla>   Chạy bộ kiểm TLC tìm vi phạm invariant / liveness / deadlock và phản ví dụ ngắn nhất
-  graph <tla>   Xuất biểu đồ Mermaid stateDiagram-v2 từ không gian trạng thái TLC (-dump dot)
+  graph <tla>   Xuất biểu đồ Mermaid stateDiagram-v2 từ không gian trạng thái TLC (--view v1,v2 --max-states N)
   covered <p..> Đối chiếu tệp sửa đổi với index.json (không cần Java)
   drift         Quét git diff --name-status (thêm --working-tree để quét cả tệp chưa commit) đối chiếu với index.json (không cần Java)
   install-tlc   Tải tla2tools.jar ({DEFAULT_TLA2TOOLS_VERSION}) có xác minh SHA-256 vào thư mục công cụ"
@@ -1357,6 +1603,35 @@ edge [color=black];
         assert!(!m.contains("state \"edge\""));
         assert!(m.contains("[*] --> s0"));
         assert!(m.contains("s0 --> s1 : Close"));
+    }
+
+    #[test]
+    fn dot_to_mermaid_view_projection_and_bfs_truncation_keep_connected_graph() {
+        let dot = r#"digraph DiskGraph {
+"-900" [label="hrStatus = \"Submitted\"\nmdExists = FALSE\nnoise = 1", style = filled];
+"-100" [label="hrStatus = \"Submitted\"\nmdExists = FALSE\nnoise = 2"];
+"500" [label="hrStatus = \"Accepted\"\nmdExists = TRUE\nnoise = 1"];
+"999" [label="hrStatus = \"Closed\"\nmdExists = TRUE\nnoise = 1"];
+"-900" -> "-100" [label="Retry"];
+"-900" -> "500" [label="Accept"];
+"-100" -> "500" [label="Accept"];
+"500" -> "999" [label="Close"];
+}"#;
+        let view = vec!["hrStatus".to_string(), "mdExists".to_string()];
+        let (m, nodes, edges, trunc) = dot_to_mermaid_state_diagram_with_view(dot, 20, &view);
+        assert_eq!(nodes, 3);
+        assert!(!trunc);
+        assert!(edges >= 2);
+        assert!(m.contains("hrStatus='Submitted' | mdExists=FALSE"));
+        assert!(m.contains("hrStatus='Accepted' | mdExists=TRUE"));
+        assert!(m.contains("[*] --> s0"));
+
+        // Kiểm tra BFS truncation từ initial node luôn giữ trạng thái đầu tiên và hàng xóm trực tiếp
+        let (m2, nodes2, edges2, trunc2) = dot_to_mermaid_state_diagram_with_view(dot, 2, &view);
+        assert_eq!(nodes2, 2);
+        assert_eq!(edges2, 2);
+        assert!(trunc2);
+        assert!(m2.contains("[*] --> s0"));
     }
 
     #[test]

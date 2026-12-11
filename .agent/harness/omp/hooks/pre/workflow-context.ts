@@ -688,6 +688,7 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 				sessionId: resolveSessionId(ctx),
 				toolName: event.toolName,
 				input: event.input ?? {},
+				isSub: ctx.agent.kind === "sub",
 				isError: Boolean(event.isError),
 			});
 			const notices = Array.isArray(res?.notices)
@@ -957,7 +958,7 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 			if (event.signal?.aborted) return;
 
 			if (ctx.agent.kind === "sub") {
-				if (ctx.agent.name !== "frontend-specialist" && ctx.agent.name !== "backend-specialist") return;
+				if (ctx.agent.name !== "frontend-specialist" && ctx.agent.name !== "backend-specialist" && ctx.agent.name !== "verifier") return;
 				if (event.stop_hook_active) return;
 				const root = findRepoRoot(ctx.cwd);
 				if (!root) return;

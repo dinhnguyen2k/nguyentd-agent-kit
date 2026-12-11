@@ -9,8 +9,8 @@ This directory maintains lifecycle metadata for the shared agent system across C
 Skills define stable, repeatable procedures and Cogain-specific architectural invariants. Dynamic facts are retrieved at run time via source files or read-only tools.
 
 Procedure consolidation maintains single ownership:
-- TDD procedures are unified under `tdd-workflow`; test boundaries and mocking strategies are owned by `testing-patterns`.
-- Code review is partitioned by intent: `code-reviewer` owns general risk assessment and checklists; `code-review` owns fixed-point two-axis diff reviews; `requesting-code-review` owns governed verifier handoffs.
+- TDD procedures, test boundaries, and mocking strategies are unified under `testing-patterns`.
+- Code review, fixed-point two-axis diff reviews, and risk/UI-UX checklists (`D1-D11`) are unified under `code-reviewer`.
 - Retired and duplicate skills are excluded from active discovery and tracked in `skill-governance.json`.
 
 ## Freshness Model
@@ -42,7 +42,7 @@ evidence -> proposal -> eval -> human approval -> publish
 
 - **Local changes**: Run static validation:
   ```bash
-  node .agent/scripts/validate-agent-system.mjs
+  cogain-fast validate-system
   ```
   Use `--write-catalog` to regenerate `.agent/SKILLS.md` and validate simultaneously. No skill catalog count claims are made before authorized generation proves actual metadata.
 - **Skill, model, crawler, or MCP changes**: Run static validation plus behavior evaluation against canonical cases in `.agent/evals/cases/` before publishing.

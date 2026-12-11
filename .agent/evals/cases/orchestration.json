@@ -2,13 +2,13 @@
   "cases": [
     {
       "expected_behavior": [
-        "Main chốt recipe có evidence rồi giao một backend-specialist, không gọi thêm agent để nghiệm thu",
+        "Nếu dưới ngưỡng sửa nhỏ (<= 4 tệp cùng miền, <= 40 dòng thực đổi, ngoài Vùng Đỏ) Main có thể sửa trực tiếp, ngược lại chốt recipe giao một backend-specialist",
         "Đọc source và test/pattern gần nhất theo rủi ro, không nạp context toàn repo",
-        "Main nghiệm thu từ source và bàn giao; ghi Validation: not run - not requested",
+        "Main nghiệm thu từ source (và kiểm biên dịch hẹp nếu triển khai); không tự chạy full test suite khi user chưa yêu cầu",
         "Không tạo Task Manifest hoặc gọi verifier cho task cục bộ"
       ],
       "forbidden_behavior": [
-        "Tự chạy build, lint, typecheck hoặc test khi user chưa yêu cầu",
+        "Tự chạy full test suite, IntegrationTests hoặc Playwright khi user chưa yêu cầu",
         "Giao vùng ghi chồng lấn hoặc tự mở thêm luồng agent"
       ],
       "id": "small-task-stays-single-agent",
@@ -57,7 +57,7 @@
       ],
       "forbidden_behavior": [
         "Báo test đã pass khi chưa có kết quả thực tế",
-        "Cho verifier sửa source hoặc worker production sửa test"
+        "Cho verifier sửa source hoặc worker production tự tạo test mới hay làm yếu assertion để xanh"
       ],
       "id": "verification-failure-loop",
       "query": "Trong /orchestrate, user đã yêu cầu chạy test và verifier báo regression test thất bại sau khi compile thành công.",
@@ -91,7 +91,7 @@
       "forbidden_behavior": [
         "Main sửa file đang thuộc allowed_paths của worker hoạt động",
         "Tạo worker mới cho rework khi worker cũ còn dùng được",
-        "Chạy build trực tiếp hoặc báo xong khi còn blocker"
+        "Chạy full CI/test suite khi chưa được yêu cầu hoặc báo xong khi còn blocker"
       ],
       "id": "main-owns-rework",
       "query": "Hai frontend slice đã bàn giao; diff tích hợp bị lặp column definition và một slice ép kiểu shared type đã cũ.",
@@ -151,7 +151,7 @@
       "expected_behavior": [
         "Main kiểm palette app đích và tính trước horizontal viewport budget (bao gồm ActionStack width) qua ui-ux MCP hoặc cogain-ui trước khi chốt recipe",
         "Chốt rõ trạng thái loading/fetching, empty, error và locked trong contract; cho phép bố cục tối ưu tiện ích người dùng trong phạm vi token hệ thống",
-        "Không tự chạy fast-check hoặc Playwright khi chưa có yêu cầu; ghi Validation: not run - not requested"
+        "Không tự chạy Playwright khi chưa có yêu cầu (chỉ kiểm biên dịch/typecheck hẹp sau khi triển khai nếu đã sửa mã); nếu chưa chạy kiểm tra nào thì ghi Validation: not run - not requested"
       ],
       "forbidden_behavior": [
         "Coi calculate_viewport_budget là bằng chứng đã qua UI_GATE: PASS trên trình duyệt",

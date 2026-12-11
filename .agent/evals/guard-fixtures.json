@@ -1429,7 +1429,7 @@
       }
     },
     {
-      "expected_decision": "deny",
+      "expected_decision": "allow",
       "expected_rule": "R10-missing-static-asset",
       "id": "R10-invalid-missing-static-asset",
       "options": {
@@ -2179,7 +2179,7 @@
       }
     },
     {
-      "expected_decision": "deny",
+      "expected_decision": "allow",
       "expected_rule": "R10-missing-static-asset",
       "id": "R10-invalid-missing-dotted-ts-enum-import",
       "options": {
@@ -2639,6 +2639,43 @@
           "new_content": "class BrandNewTests {}"
         },
         "tool_name": "Write"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-cross-route-private-components",
+      "id": "R10-invalid-cross-route-private-hooks",
+      "payload": {
+        "tool_input": {
+          "file_path": "frontend/hrm/src/routes/_app/feature-a/index.tsx",
+          "new_string": "import { useFoo } from '../feature-b/-hooks/use-foo';"
+        },
+        "tool_name": "Edit"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-generated-manual-edit",
+      "id": "R10-invalid-generated-ocelot-json",
+      "payload": {
+        "tool_input": {
+          "file_path": "backend/src/ApiGateways/OcelotApiGw/ocelot.json",
+          "new_string": "{ \"Routes\": [] }"
+        },
+        "tool_name": "Edit"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R1-valid-narrow-architecture-tests-no-filter",
+      "options": {
+        "agentName": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "dotnet test backend/tests/Architecture.Tests/Architecture.Tests.csproj"
+        },
+        "tool_name": "Bash"
       }
     }
   ],

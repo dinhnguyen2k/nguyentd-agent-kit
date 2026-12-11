@@ -67,6 +67,8 @@ fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
             || n.starts_with("test-author-")
             || n.starts_with("test-")
             || n.starts_with("tests-")
+            || (n.starts_with("test")
+                && n[4..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
             || (n.starts_with("ta")
                 && n[2..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
         {
@@ -74,14 +76,23 @@ fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
         }
         if n == "researcher"
             || n.starts_with("research-")
-            || n.starts_with("res")
-                && n[3..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-')
-            || n.starts_with("gap")
-                && n[3..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-')
+            || (n.starts_with("res")
+                && n[3..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
+            || (n.starts_with("gap")
+                && n[3..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
+            || (n.starts_with("exp")
+                && n[3..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
         {
             return Some("researcher");
         }
-        if n == "reviewer" || n == "code-reviewer" || n.starts_with("review-") {
+        if n == "reviewer"
+            || n == "code-reviewer"
+            || n.starts_with("review-")
+            || (n.starts_with("rev")
+                && n[3..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
+            || n.starts_with("risk")
+            || n.starts_with("audit")
+        {
             return Some("reviewer");
         }
         if n == "backend-specialist"
@@ -592,7 +603,7 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
             let base_name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let brief = args.get("brief").and_then(|v| v.as_str()).unwrap_or("");
             let inferred_role = infer_role_from_swarm_name(base_name, brief);
-            let needs_coding_scope = inferred_role.map(is_coding_specialist).unwrap_or(true);
+            let needs_coding_scope = inferred_role.map(is_coding_specialist).unwrap_or(false);
             if needs_coding_scope {
                 if let Err(reason) = check_dispatch_gate_text(&root, brief) {
                     record_hook_friction(&root, "dispatch-gate-deny", "main", "dispatch-gate", base_name, &reason);
@@ -677,21 +688,28 @@ fn is_app_source_for_main_limit(rel: &str) -> bool {
 
 fn count_edit_delta_lines(chk: &Value) -> u64 {
     let ti = chk.get("tool_input").unwrap_or(chk);
-    let mut best = 0u64;
-    for key in ["new_content", "content", "Content", "new_string", "CodeContent", "Replacement"] {
-        if let Some(s) = ti.get(key).and_then(|v| v.as_str()) {
-            let n = s.lines().count().max(1) as u64;
-            if n > best {
-                best = n;
-            }
-        }
+    let new_text = ["new_content", "content", "Content", "new_string", "CodeContent", "Replacement"]
+        .iter()
+        .find_map(|k| ti.get(*k).and_then(|v| v.as_str()));
+    let old_text = ["old_content", "old_string", "Target", "TargetContent"]
+        .iter()
+        .find_map(|k| ti.get(*k).and_then(|v| v.as_str()));
+    if let Some(nc) = new_text {
+        let added = match old_text {
+            Some(oc) => crate::guard::extract_added_lines_for_r10(oc, nc),
+            None => nc.to_string(),
+        };
+        return (added.lines().count() as u64).max(1);
     }
-    if best == 0 {
-        if let Some(arr) = ti.get("ReplacementChunks").and_then(|v| v.as_array()) {
-            for ch in arr {
-                if let Some(s) = ch.get("ReplacementContent").and_then(|v| v.as_str()) {
-                    best = best.saturating_add(s.lines().count().max(1) as u64);
-                }
+    let mut best = 0u64;
+    if let Some(arr) = ti.get("ReplacementChunks").and_then(|v| v.as_array()) {
+        for ch in arr {
+            if let Some(rc) = ch.get("ReplacementContent").and_then(|v| v.as_str()) {
+                let added = match ch.get("TargetContent").and_then(|v| v.as_str()) {
+                    Some(tc) => crate::guard::extract_added_lines_for_r10(tc, rc),
+                    None => rc.to_string(),
+                };
+                best = best.saturating_add((added.lines().count() as u64).max(1));
             }
         }
     }

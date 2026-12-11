@@ -1,6 +1,6 @@
 # Cogain Agent Architecture
 
-**Updated:** 2026-11-21  
+**Updated:** 2026-12-11  
 **Scope:** coding agents for the Cogain .NET 8 microservices and React/Vite monorepo
 
 ## Goal
@@ -41,11 +41,7 @@ workflow is not an agent unless it is registered there and has a profile.
 | `researcher` | gate | none (read-only + web tools + `cogain-fast inventory` + ephemeral `/tmp/` or `.agent/scratch/` read redirect) |
 | `reviewer` | gate | none (read-only tools; opt-in on explicit user request) |
 
-Test authorship is strictly separated from production code: workers writing production
-source never modify test files (rule R2). Test suites are restricted to `test-author` and
-`verifier` (rule R1). Per `AI_RULES.md` §6, automatic `test-author` spawning is currently
-paused (`tạm khóa tự động`), and business behavior verification is performed via user manual
-testing unless explicitly requested.
+Production code workers focus on application code and may only make narrow edits to existing unit test files of their own domain when contracts/signatures change (rule R2); creating new test suites remains owned by `test-author`. Pure unit/architecture tests (`*UnitTests* --filter`, `*Architecture.Tests*`, single Vitest file) are permitted for narrow verification, while integration/DB/E2E suites are restricted to `test-author` and `verifier` on explicit user request (rule R1). Per `AI_RULES.md` §6, Main may directly apply small edits (`<= 4` app files in 1 domain, `<= 40` actual delta lines, outside Red Zone); automatic `test-author` spawning remains paused unless explicitly requested.
 
 Security, database, performance, documentation, and release are conditional
 capabilities. They become separate agents only when a distinct permission boundary
@@ -62,10 +58,11 @@ Classify work before loading broad context or adding coordination:
 | `governed` | Task Manifest, explicit ownership; independent `verifier` only on explicit user request |
 
 Fast and standard lanes are preserved for routine, low-risk work without manifest
-overhead. **Test suites and destructive/release checks** (`dotnet test`, `vitest`, `playwright test`,
-`eslint`, `ci-parity.sh`) are **ON-DEMAND ONLY** (`AI_RULES.md` §2):
-they run only when the user explicitly requests the action by name. Narrow build/typecheck
-and `check-i18n-gate.mjs` may run before handoff; full test suites require explicit request.
+overhead. **Integration/DB/E2E test suites and destructive/release checks** (`*IntegrationTests*`,
+`MasterDataImport`, `playwright test`, `eslint`, `ci-parity.sh`) are **ON-DEMAND ONLY** (`AI_RULES.md` §2):
+they run only when the user explicitly requests the action by name. Narrow build/typecheck,
+narrow pure unit tests (`*UnitTests* --filter`, `*Architecture.Tests*`, single Vitest file),
+and `cogain-fast check-i18n` may run before handoff.
 
 Only governed work follows the manifest contract in
 `.agent/contracts/task-manifest.schema.json`:

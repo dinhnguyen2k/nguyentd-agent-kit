@@ -230,7 +230,23 @@ echo "== git hooks cục bộ (làm nóng cache biên dịch) =="
 GIT_EXCLUDE="$(git rev-parse --git-path info/exclude)"
 for hook in post-merge post-rewrite post-checkout; do
   out=".husky/$hook"
-  render "$out" "[ -x .agent/scripts/warm-build-cache.sh ] && .agent/scripts/warm-build-cache.sh $hook \"\$@\" || true"
+  if [[ "$hook" == "post-merge" ]]; then
+    render "$out" "[ -x .agent/scripts/warm-build-cache.sh ] && .agent/scripts/warm-build-cache.sh post-merge \"\$@\" || true
+COGAIN_FAST_CMD=\"\"
+XDG_BIN=\"\${XDG_DATA_HOME:-\$HOME/.local/share}/cogain-agent/bin/cogain-fast\"
+if [ -x \"\$XDG_BIN\" ]; then
+  COGAIN_FAST_CMD=\"\$XDG_BIN\"
+elif [ -x \"\$HOME/.local/bin/cogain-fast\" ]; then
+  COGAIN_FAST_CMD=\"\$HOME/.local/bin/cogain-fast\"
+elif command -v cogain-fast >/dev/null 2>&1; then
+  COGAIN_FAST_CMD=\"cogain-fast\"
+fi
+if [ -n \"\$COGAIN_FAST_CMD\" ]; then
+  \"\$COGAIN_FAST_CMD\" docs-sync --post-merge || true
+fi"
+  else
+    render "$out" "[ -x .agent/scripts/warm-build-cache.sh ] && .agent/scripts/warm-build-cache.sh $hook \"\$@\" || true"
+  fi
   if [[ -f "$out" && ! -x "$out" ]]; then
     if (( CHECK_ONLY )); then
       echo "  NOEXEC  $out"
@@ -262,8 +278,8 @@ link ".agent/GEMINI.md" "../AGENTS.md"
 
 echo
 echo "Cưỡng chế ranh giới theo harness:"
-echo "  claude      : hook thật (.agent/harness/claude/settings.json -> hook-entry.mjs: PreToolUse/PostToolUse/PreCompact/SubagentStop)"
-echo "  codex       : hook thật (.agent/harness/codex/hooks.json -> hook-entry.mjs: PreToolUse) + config.toml"
+echo "  claude      : hook thật (.agent/harness/claude/settings.json -> cogain-fast hook claude: PreToolUse/PostToolUse/PreCompact/SubagentStop)"
+echo "  codex       : hook thật (.agent/harness/codex/hooks.json -> cogain-fast hook codex: PreToolUse) + config.toml"
 echo "  omp         : hook thật (.agent/harness/omp/hooks/pre/boundary-guard.ts -> tool_call)"
 echo "  agy         : hook thật (.agent/harness/agy/hooks.json -> PreToolUse/PostToolUse/PreInvocation/Stop)"
 echo "  git/cli     : cogain-fast lifecycle --check-staged"

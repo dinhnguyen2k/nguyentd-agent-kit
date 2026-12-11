@@ -30,9 +30,10 @@ cogain-fast ui budget --layout list
 
 ## 2. Cổng UX & 5 Bất Biến Cốt Lõi
 - **UI Blueprint**: khóa semantic tokens của app đích (`palette`), kiểm `budget` với số cột + nút `ActionStack` thực tế, khai báo đủ nhánh `loading` vs `fetching`, `empty`, `error`, `isLocked`. Ưu tiên bố cục tối ưu tiện ích người dùng, không sao chép UX debt màn cũ.
-- **CRUD List**: `MasterDetailLayout` + `TableToolbar` + `CustomTable` với `rowActions` (cấm tự dựng cột `id: 'actions'`).
+- **CRUD List**: mặc định dùng `Container` + `TableToolbar` + `CustomTable` với `rowActions` (cấm tự dựng cột `id: 'actions'`); chỉ dùng `MasterDetailLayout` khi nghiệp vụ cần xem chi tiết đồng thời ngay bên dưới bảng.
+- **WorkItem Detail**: dùng `WorkItemDetailLayout` + `useWorkItemActions` (`workItem.currentStep.actions` + `customCallbacks`); cấm tự dựng cứng nút hành động ngoài cấu hình cây phê duyệt (`INV-WORKITEM-HEADER-ACTIONS`).
 - **Document Form & Child Sync**: nạp `[skill:cogain-form-rhf-zod]` & `[skill:cogain-child-sync]`; giữ `createdById`/`createdOrganizationId` khi có `CreatorSelector`/`useRefDocSelector`; bảng con `ResizableWrapTable` dùng `insert`/`remove` (tránh `replace()`); snapshot thu thập ngoài transaction.
 - **Payroll Report**: dùng `PayrollReportQueryHelper.TryResolvePayrollPeriod` & `GetClosedWorkItemIdsAsync` (không suy từ `HrConfirmedDate != null`); FE xử lý `isFilterPending` ẩn số liệu kỳ cũ.
 - **HR Confirm**: dùng `HrConfirmSnapshotPolicy<TEntity>`; chỉ ghi `HrConfirmedDate`/`HrConfirmedById` khi `StatusEnum == (int)EWorkItemStatus.Closed`.
 
-Chi tiết đầy đủ 4 archetype & tối ưu render báo cáo: [Archetype Details](references/archetype-details.md), [Payroll Report Render Proposal](references/payroll-report-render-proposal.md).
+Chi tiết đầy đủ các archetype: [Archetype Details](references/archetype-details.md).

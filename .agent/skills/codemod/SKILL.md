@@ -33,4 +33,4 @@ cogain-fast codemod apply \
 ## 3. Ranh giới an toàn
 - Dùng `TextChange` tối thiểu theo offset để giữ comment, CRLF, BOM và Unicode ngoài vùng sửa.
 - Tự kiểm syntax + idempotence `T(T(s)) === T(s)` + fail-closed qua `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`) cho từng tệp; chặn `test_paths`, `Migrations`, `routeTree.gen.ts`, symlink thoát root.
-- Không tự chạy `tsc`/`vite build` sau `--apply` khi user chưa yêu cầu (`AI_RULES.md` §2).
+- Sau `--apply`, kiểm tra nhanh tệp đã sửa bằng `cogain-lsp check <files>` và `bash frontend/fast-check.sh <app> --quick` (`AI_RULES.md` §2); không tự chạy full test suite khi user chưa yêu cầu.

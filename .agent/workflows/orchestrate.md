@@ -13,7 +13,7 @@ invoke it for ordinary local work.
 
 | Tier | Conditions | Required process |
 | --- | --- | --- |
-| `fast` | One existing domain, local behavior, no risky label (Main may directly edit `<= 2` app files / `<= 40` lines outside Red Zone) | Lean path (Chiều B): inspect source + verified `archetype-exemplars.json`, no TLA+ spec, narrow build/typecheck only |
+| `fast` | One existing domain, local behavior, no risky label (Main may directly edit `<= 4` app files in 1 domain / `<= 40` delta lines outside Red Zone) | Lean path (Chiều B): inspect source + verified `archetype-exemplars.json`, no TLA+ spec, narrow build/typecheck only |
 | `standard` | One owner, multiple local files, no risky label | Lean path: short task summary, selective context, narrow build/typecheck (plus narrow filtered unit tests if touching existing unit-tested helpers) |
 | `governed` | Cross-domain, public contract, Saga/compensation, state-machine, migration, permission, money, inventory, shared hook/service, parallel write, or long handoff | Tight path (Chiều A): Task Manifest, disjoint ownership, `cogain-fast spec covered|check` + pure policy + narrow unit tests + optional blind `cogain-fast panel` (`--no-tools`), independent verifier when requested |
 
@@ -31,7 +31,7 @@ Do not add a governed manifest, independent verifier, or multi-slice plan merely
 5. `Ngoài phạm vi & skill cần nạp`: phần cấm chạm, giới hạn lệnh kiểm tra và skill miền cần đọc.
 6. `Mẫu bàn giao`: tệp đã sửa, chẩn đoán LSP lượt cuối, trạng thái Validation và rủi ro còn lại.
 
-Main chỉ mở `.agent/workflows/plan.md` khi tạo mới/mở rộng màn hình, luồng duyệt, báo cáo (để khóa 5 bất biến nghiệp vụ theo `[skill:cogain-screen-archetypes]` và qua cổng UX Blueprint trong `ux-design-brief.md` + `validate_ux_blueprint`), hoặc khi bước sang bậc `governed` / nhiều slice; worker nhận quyết định đã chốt, không nhận lịch sử suy luận hay discovery còn mở.
+Main chỉ mở `.agent/workflows/plan.md` khi bước sang bậc `governed` / nhiều slice / cross-service, hoặc khi thiết kế mới/tái thiết kế lớn màn hình bố cục phức tạp (màn CRUD/dialog theo mẫu sẵn ở `archetype-exemplars.json` đi thẳng lane `standard` gọn, chỉ kiểm đúng bất biến thuộc archetype bị chạm); worker nhận quyết định đã chốt, không nhận lịch sử suy luận hay discovery còn mở.
 
 Read-only returns answer and source citations only, no files absent explicit write permission.
 Single-slice persistence is a compact canonical contract/checkpoint only when handoff/resume or writer dispatch needs it; multi-slice uses overview + TASK.
@@ -49,13 +49,13 @@ Do not repeat scope/acceptance/checks between canonical metadata and prose; gene
 - Parallel workers may run only with disjoint `allowed_paths` and without coupling to an unsettled Red-Zone business invariant.
 - **2-Phase Slice Sharding (Fan-Out Disjoint Shards -> Single-Owner Wiring)**:
   - Cap each implementation worker shard at **2-3 simple aggregates (or 1 complex aggregate >= 10 files) / ~8-12 target files**, dispatching at most **2-4 parallel shards per wave** on strictly disjoint `allowed_paths`.
-  - **When NOT to shard**: Never assign shared registration files (list in `.agent/workflows/plan.md` section **Chia việc theo mốc mở khóa**), unsettled shared DTOs/base classes (`BaseService*.cs`, `@shared/*`), or single-transaction sagas across parallel workers. Lock shared contracts first (Phase 0), fan out disjoint feature shards in parallel (Phase A), and route shared registration to a single sequential integration owner (Phase B). Same-file edits are never a dependency edge between implementation tasks.
+  - **When NOT to shard**: Never assign shared registration files (`enums`, `ServiceExtensions`, i18n, router/index - see `.agent/workflows/plan.md` §3), unsettled shared DTOs/base classes (`BaseService*.cs`, `@shared/*`), or single-transaction sagas across parallel workers. Lock shared contracts first (Phase 0), fan out disjoint feature shards in parallel (Phase A), and route shared registration to a single sequential integration owner (Phase B). Same-file edits are never a dependency edge between implementation tasks.
 - **Stage-Gated Sequencing, Write-Freeze & 2-Tier Sharded Verification**:
   1. Complete all production code slices **and** any API deprecation/cleanup slices **before** opening full-suite test execution/repair, avoiding double test-repair cycles.
   2. **Write-Freeze during Build/Test**: NEVER run `backend-specialist` or `frontend-specialist` mutating source files concurrently while `verifier` or `test-author` is compiling or running tests on the same worktree (prevents `bin/obj` lock contention, dirty test reads, and `ci-parity.sh` `source-changed` aborts).
   3. When the user authorized test execution for the run, propagate narrow `permitted_checks` (`fast-build.sh` on test `.csproj` (omit `--no-restore` so SHA-256 restore stamp manages restore automatically) + `dotnet test --no-build --filter` or `vitest run <file>`) to `test-author` so test fixes are self-verified green before `verifier` runs the full suite once.
   4. **Compile-Once -> Bounded `--no-build` Verifier Shards**: Never spawn multiple `verifier` agents calling `.agent/scripts/ci-parity.sh` (`ci-parity.lock` exit `75`) or `dotnet test` without `--no-build`. When full build + suite verification is authorized, run **1 sequential Compile Gate** (`ci-parity.sh` + `fast-build.sh` on affected test `.csproj`s), then fan out bounded read-only shards: (a) Static/Anti-gaming/Boundary diff shard (`reviewer` or read-only `verifier`), (b) `<= 2` Pure In-Process Unit shards (`--no-build --no-restore -nodeReuse:false -- xUnit.MaxParallelThreads=4`), and (c) `1` isolated Testcontainers PostgreSQL serial shard (`ServiceDesk.IntegrationTests` + `Excel.UnitTests` `MasterDataImport` with `--no-build --no-restore -nodeReuse:false -- xUnit.MaxParallelThreads=2`, never overlapping `tsgo`).
-- Backend and frontend run in parallel once Main has frozen the FE-facing shape inside the FE TASK (`plan.md` section **Chia việc theo mốc mở khóa**); sequence them only when that shape is still open.
+- Backend and frontend run in parallel once Main has frozen the FE-facing shape inside the FE TASK (`plan.md` §3); sequence them only when that shape is still open.
 - No worker may merge, deploy, or execute destructive production actions.
 - Require human approval for breaking, destructive, or Red-Zone product-decision changes (`AI_RULES.md` §3): package any Red-Zone question with evidence-backed recommendation into `Hộp thư Quyết định`, suspend only that blocked branch (and direct dependents), and continue executing ready independent branches without halting the whole run.
 

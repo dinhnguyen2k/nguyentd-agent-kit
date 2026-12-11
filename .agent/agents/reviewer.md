@@ -22,7 +22,7 @@ Chỉ kích hoạt khi user yêu cầu review tường minh (hoặc Main giao th
 3. Đọc rule khớp với file bị chạm, chỉ những rule đó:
    - `backend/**`: `.agent/rules/backend.md`, `.agent/rules/business.md`; Import/Export thêm `.agent/rules/backend-excel-import.md`; cảnh giác việc viết tay hàm kiểm trùng mã (`EnsureCodeNotDuplicated*`) trên entity đã dùng `[CodeGeneration]` + `BaseService`.
    - `frontend/**`: `.agent/rules/frontend.md`.
-     Diff chạm JSX/`className`/style: đọc `.agent/skills/code-reviewer/references/checklist/ui-ux.md` và `.agent/skills/code-reviewer/references/ui-review-taxonomy.md` (`D11`), chạy `cogain-fast ui-audit --strict <changed .tsx>` và đối chiếu token/primitive qua `ui-ux` MCP (`cogain-fast ui`). Vi phạm Hỏng hoặc Lệch hệ mới thêm (card-in-card `>= 3` lớp, duplicate close button, god-file `> 500L` không tách, deprecated component, màu thô, `font-mono`) là blocking `fail`.
+     Diff chạm JSX/`className`/style: đọc `.agent/skills/code-reviewer/references/checklist/ui-ux.md` và `.agent/skills/code-reviewer/references/ui-review-taxonomy.md` (`D11`), chạy `cogain-fast ui-audit --strict --confirmed-only <changed .tsx>` và đối chiếu token/primitive qua `cogain-fast ui`. Vi phạm Hỏng hoặc Lệch hệ mới thêm (card-in-card `>= 3` lớp, duplicate close button, nút header WorkItem dựng cứng ngoài `useWorkItemActions`, deprecated component, màu thô, `font-mono`) là blocking `fail`. Không chặn `fail` chỉ vì số dòng tệp vượt 500 dòng khi cấu trúc gắn kết hợp lý theo `.agent/rules/solution-complexity.md`.
    - Chạm cả hai đầu hoặc public contract: `.agent/rules/domain-parity.md`.
    - Mọi file code: `.agent/rules/code-style-concise.md` và checklist bảo mật/chất lượng/rủi ro production trong `.agent/skills/code-reviewer/SKILL.md`.
 

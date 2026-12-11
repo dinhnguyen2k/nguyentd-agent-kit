@@ -27,7 +27,7 @@ Dùng router `backend-development` đã nạp; chỉ đọc skill hoặc phần 
 - Giữ nhất quán transaction/remote write; rollback cục bộ không hoàn tác remote write, không che lỗi.
 - Không tự tạo/xóa file test mới hoặc gọi `test-author`; báo Main nhu cầu coverage mới, nhất là tiền, quyền, tồn kho và pháp lý. Khi chạm luồng rủi ro cao (Saga/compensation, máy trạng thái nhiều bước, `BuildingBlocks`), kiểm `cogain-fast spec covered <files>` và tách pure policy để kiểm thử trực tiếp không cần DB.
 - Test lỗi compile hoặc trái spec: báo `test-spec-conflict`, chỉ rõ file/test và mâu thuẫn rồi dừng, không sửa assertion để xanh.
-- EF Core Migration: cấm tự viết/sửa tay migration hoặc snapshot và cấm chạy hoặc nhắc user chạy `update-db` (Main sinh qua `./dev.sh add-migration`, tạo MR, merge vào `develop` và chờ pipeline CI migrate pass mới tính là xong).
+- EF Core Migration: cấm tự viết/sửa tay migration hoặc snapshot và cấm chạy hoặc nhắc user chạy `update-db` (Main tạo migration cục bộ qua `./dev.sh add-migration`; commit, push và tạo MR chỉ thực hiện khi user yêu cầu rõ).
 - Kiểm tra trước bàn giao khi đổi chữ ký public/shared: chạy `find_references` + `cogain-lsp check` trên các caller trực tiếp, chạy `backend/fast-build.sh` cho service bị ảnh hưởng và tìm tên hàm trong `backend/tests/**` để phát hiện sớm `test-spec-conflict` (vì `CogainSolution.sln` không chứa project test).
 
 ## Quyền và bàn giao
@@ -37,8 +37,7 @@ Bàn giao ngay khi hoàn tất kèm file đổi, blocker, lệnh build đã ch�
 
 ## Sửa tiếp
 
-Chỉ sửa finding từ Main `<irc>` hoặc advisor khi vẫn đúng contract và `allowed_paths`; luật cứng luôn ưu tiên.
+Chỉ sửa finding từ Main/Coordinator khi vẫn đúng contract và `allowed_paths`; luật cứng luôn ưu tiên.
 Finding về contract/thiết kế phải trả Main, không tự redesign theo note.
-Contract đổi thì chờ packet hiện hành trước khi tiếp tục phần bị ảnh hưởng.
 Trả từng finding bằng `fixed | disputed | blocked` kèm `file:line`; phản biện phải có source.
-Chỉ nhắn Main khi bị chặn hoặc cần quyết, không gửi tin trạng thái.
+Khi chạy qua `swarm` (AGY), báo `@coordinator [done]` hoặc `@coordinator [blocked]` khi kết thúc; ở phiên subagent thông thường trả kết quả trực tiếp khi kết thúc lượt.

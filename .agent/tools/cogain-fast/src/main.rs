@@ -7,6 +7,7 @@ mod common;
 mod contracts;
 mod csharp_docs;
 mod dispatch_check;
+mod docs_sync;
 mod error_log;
 mod formal_specs;
 mod freshness;
@@ -49,6 +50,7 @@ Cách dùng:
 Subcommands:
   query-key-graph     Quét song song producer/consumer TanStack Query bằng oxc_parser
   arch-graph          Phân tích đồ thị phụ thuộc FE/BE, sở hữu Shared, vòng lặp & xếp hạng dọn nợ
+  docs-sync           Tự sinh sơ đồ Mermaid chuẩn hoá (ER cụm, gRPC/Kafka, Runtime, TLA+), kiểm cú pháp & drift
   codemod             AST Codemod (list | preview | apply | verify-fixtures) cho 5 transform chuẩn Cogain
   check-parity        Kiểm tra parity BE enum <-> FE enum hoặc tương thích .proto
   inspect-hooks       Quét hook virtual của BaseService và nơi đang override
@@ -146,6 +148,7 @@ fn main() {
     let code = match args[0].as_str() {
         "query-key-graph" => query_key_graph::run(&args[1..]),
         "arch-graph" => arch_graph::run(&args[1..]),
+        "docs-sync" => docs_sync::run(&args[1..]),
         "codemod" => codemod::run(&args[1..]),
         "check-parity" => parity::run(&args[1..]),
         "inspect-hooks" => hooks::run(&args[1..]),

@@ -115,33 +115,73 @@ fn load_git_churn(root: &Path, days: usize) -> HashMap<String, usize> {
 // Frontend Dependency Graph
 // ============================================================================
 
+struct ImportSpec {
+    specifier: String,
+    is_type_only: bool,
+    is_dynamic: bool,
+}
+
 struct ImportVisitor {
-    specifiers: Vec<String>,
+    specifiers: Vec<ImportSpec>,
 }
 
 impl<'a> Visit<'a> for ImportVisitor {
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
         if let Some(s) = it.source.value.as_str() {
-            self.specifiers.push(s.to_string());
+            let is_type_only = it.import_kind.is_type()
+                || it
+                    .specifiers
+                    .as_ref()
+                    .map(|specs| {
+                        !specs.is_empty()
+                            && specs.iter().all(|sp| {
+                                matches!(
+                                    sp,
+                                    oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(spec)
+                                        if spec.import_kind.is_type()
+                                )
+                            })
+                    })
+                    .unwrap_or(false);
+            self.specifiers.push(ImportSpec {
+                specifier: s.to_string(),
+                is_type_only,
+                is_dynamic: false,
+            });
         }
     }
 
     fn visit_export_from_declaration(&mut self, it: &ExportFromDeclaration<'a>) {
         if let Some(s) = it.source.value.as_str() {
-            self.specifiers.push(s.to_string());
+            let is_type_only = it.export_kind.is_type()
+                || (!it.specifiers.is_empty()
+                    && it.specifiers.iter().all(|sp| sp.export_kind.is_type()));
+            self.specifiers.push(ImportSpec {
+                specifier: s.to_string(),
+                is_type_only,
+                is_dynamic: false,
+            });
         }
     }
 
     fn visit_export_all_declaration(&mut self, it: &ExportAllDeclaration<'a>) {
         if let Some(s) = it.source.value.as_str() {
-            self.specifiers.push(s.to_string());
+            self.specifiers.push(ImportSpec {
+                specifier: s.to_string(),
+                is_type_only: it.export_kind.is_type(),
+                is_dynamic: false,
+            });
         }
     }
 
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         if let Expression::StringLiteral(lit) = &it.source {
             if let Some(s) = lit.value.as_str() {
-                self.specifiers.push(s.to_string());
+                self.specifiers.push(ImportSpec {
+                    specifier: s.to_string(),
+                    is_type_only: false,
+                    is_dynamic: true,
+                });
             }
         }
         walk::walk_import_expression(self, it);
@@ -247,7 +287,7 @@ fn is_cross_route_private_edge(importer: &str, target: &str) -> bool {
 struct ParsedFeFile {
     rel: String,
     lines: usize,
-    specifiers: Vec<String>,
+    specifiers: Vec<ImportSpec>,
     as_unknown_as: usize,
     zod_uuid: usize,
     is_fetching_loading: usize,
@@ -273,16 +313,16 @@ struct CrossRouteTarget {
 }
 
 #[derive(Serialize)]
-struct CircularScc {
-    size: usize,
-    files: Vec<String>,
+pub(crate) struct CircularScc {
+    pub(crate) size: usize,
+    pub(crate) files: Vec<String>,
 }
 
 #[derive(Serialize)]
-struct BoundaryEdge {
-    from: String,
-    to: String,
-    rule: String,
+pub(crate) struct BoundaryEdge {
+    pub(crate) from: String,
+    pub(crate) to: String,
+    pub(crate) rule: String,
 }
 
 #[derive(Serialize)]
@@ -300,6 +340,9 @@ struct DebtHotspot {
 struct FrontendGraphReport {
     total_files: usize,
     total_edges: usize,
+    runtime_edges: usize,
+    type_only_edges: usize,
+    dynamic_edges: usize,
     shared_total_files: usize,
     shared_orphan_count: usize,
     shared_single_app_count: usize,
@@ -313,6 +356,9 @@ struct FrontendGraphReport {
     circular_scc_count: usize,
     circular_files_count: usize,
     top_circular_sccs: Vec<CircularScc>,
+    runtime_circular_scc_count: usize,
+    runtime_circular_files_count: usize,
+    top_runtime_circular_sccs: Vec<CircularScc>,
     boundary_violations: Vec<BoundaryEdge>,
     top_hotspots: Vec<DebtHotspot>,
 }
@@ -474,8 +520,12 @@ fn analyze_frontend(
         .collect();
 
     let mut edges: HashMap<String, Vec<String>> = HashMap::new();
+    let mut runtime_edges_map: HashMap<String, Vec<String>> = HashMap::new();
     let mut reverse_edges: HashMap<String, Vec<String>> = HashMap::new();
     let mut total_edges = 0usize;
+    let mut runtime_edges_count = 0usize;
+    let mut type_only_edges_count = 0usize;
+    let mut dynamic_edges_count = 0usize;
 
     let mut cross_route_edges = 0usize;
     let mut cross_route_importers: HashSet<String> = HashSet::new();
@@ -484,16 +534,34 @@ fn analyze_frontend(
     let mut boundary_violations: Vec<BoundaryEdge> = Vec::new();
 
     for pf in &parsed {
-        let mut targets: Vec<String> = Vec::new();
+        let mut target_kind: BTreeMap<String, (bool, bool)> = BTreeMap::new();
         for spec in &pf.specifiers {
-            if let Some(tgt) = resolve_fe_specifier(&pf.rel, spec, &known_files) {
+            if let Some(tgt) = resolve_fe_specifier(&pf.rel, &spec.specifier, &known_files) {
                 if tgt != pf.rel {
-                    targets.push(tgt);
+                    let entry = target_kind.entry(tgt).or_insert((false, false));
+                    if !spec.is_type_only {
+                        entry.0 = true;
+                    }
+                    if spec.is_dynamic {
+                        entry.1 = true;
+                    }
                 }
             }
         }
-        targets.sort();
-        targets.dedup();
+        let mut targets: Vec<String> = Vec::with_capacity(target_kind.len());
+        let mut rt_targets: Vec<String> = Vec::new();
+        for (tgt, (has_runtime, has_dynamic)) in target_kind {
+            if has_runtime {
+                runtime_edges_count += 1;
+                rt_targets.push(tgt.clone());
+            } else {
+                type_only_edges_count += 1;
+            }
+            if has_dynamic {
+                dynamic_edges_count += 1;
+            }
+            targets.push(tgt);
+        }
         total_edges += targets.len();
 
         for tgt in &targets {
@@ -523,6 +591,7 @@ fn analyze_frontend(
             }
         }
         edges.insert(pf.rel.clone(), targets);
+        runtime_edges_map.insert(pf.rel.clone(), rt_targets);
     }
 
     let file_map: HashMap<&str, &ParsedFeFile> =
@@ -626,13 +695,22 @@ fn analyze_frontend(
     });
     top_cross_targets.truncate(top_n);
 
-    // Circular imports (Tarjan SCC)
+    // Circular imports (Tarjan SCC: toàn bộ vs chỉ cạnh runtime bỏ import type)
     let mut node_list: Vec<String> = known_files.iter().cloned().collect();
     node_list.sort();
     let sccs = tarjan_sccs(&node_list, &edges);
     let circular_scc_count = sccs.len();
     let circular_files_count: usize = sccs.iter().map(|c| c.len()).sum();
     let top_circular_sccs: Vec<CircularScc> = sccs
+        .into_iter()
+        .take(top_n)
+        .map(|files| CircularScc { size: files.len(), files })
+        .collect();
+
+    let rt_sccs = tarjan_sccs(&node_list, &runtime_edges_map);
+    let runtime_circular_scc_count = rt_sccs.len();
+    let runtime_circular_files_count: usize = rt_sccs.iter().map(|c| c.len()).sum();
+    let top_runtime_circular_sccs: Vec<CircularScc> = rt_sccs
         .into_iter()
         .take(top_n)
         .map(|files| CircularScc { size: files.len(), files })
@@ -694,6 +772,9 @@ fn analyze_frontend(
     FrontendGraphReport {
         total_files: parsed.len(),
         total_edges,
+        runtime_edges: runtime_edges_count,
+        type_only_edges: type_only_edges_count,
+        dynamic_edges: dynamic_edges_count,
         shared_total_files,
         shared_orphan_count,
         shared_single_app_count,
@@ -707,6 +788,9 @@ fn analyze_frontend(
         circular_scc_count,
         circular_files_count,
         top_circular_sccs,
+        runtime_circular_scc_count,
+        runtime_circular_files_count,
+        top_runtime_circular_sccs,
         boundary_violations,
         top_hotspots: hotspots,
     }
@@ -815,19 +899,42 @@ fn extract_ascii_identifiers(text: &str) -> HashSet<String> {
 }
 
 fn detect_grpc_deps(text: &str, own_service: &str) -> Vec<String> {
+    // Quét đủ cả domain *_info.proto lẫn 4 platform proto (SystemSettings, EnumLabels, ScheduledTask, SettingReferenceCatalog).
+    // Không ánh xạ UserIdentity vì user_identity.proto đang ở trạng thái GrpcServices="None" (gọi HTTP).
     let mappings: &[(&str, &str)] = &[
+        ("HrInfoGrpc", "HR"),
         ("HrInfo", "HR"),
+        ("WorkFlowInfoGrpc", "WorkFlow"),
+        ("WorkflowInfoGrpc", "WorkFlow"),
         ("WorkFlowInfo", "WorkFlow"),
+        ("MasterDataInfoGrpc", "MasterData"),
         ("MasterDataInfo", "MasterData"),
-        ("UserIdentity", "MasterData"),
+        ("SystemSettingsGrpc", "MasterData"),
+        ("AddSystemSettingsClient", "MasterData"),
+        ("EnumLabelsGrpc", "MasterData"),
+        ("AddEnumLabels", "MasterData"),
+        ("ScheduledTaskGrpc", "MasterData"),
+        ("AddScheduledTasks", "MasterData"),
+        ("AddGrpcPermissionFallbackLoader", "MasterData"),
+        ("ServiceDeskInfoGrpc", "ServiceDesk"),
         ("ServiceDeskInfo", "ServiceDesk"),
+        ("ErpInfoGrpc", "ERP"),
         ("ErpInfo", "ERP"),
+        ("CrmInfoGrpc", "CRM"),
         ("CrmInfo", "CRM"),
     ];
     let mut deps = BTreeSet::new();
     for (needle, target) in mappings {
         if *target != own_service && text.contains(needle) {
             deps.insert((*target).to_string());
+        }
+    }
+    // SettingReferenceCatalogGrpc: MasterData gọi tới 5 dịch vụ còn lại thông qua cấu hình SettingRef:<Svc>
+    if own_service == "MasterData" && text.contains("SettingReferenceCatalogGrpc") {
+        for svc in ["CRM", "ERP", "HR", "ServiceDesk", "WorkFlow"] {
+            if text.contains(&format!("SettingRef:{svc}")) || text.contains(&format!("\"{svc}\"")) {
+                deps.insert(svc.to_string());
+            }
         }
     }
     deps.into_iter().collect()
@@ -1264,8 +1371,8 @@ fn render_markdown(
     if let Some(f) = fe {
         s.push_str("## 1. Đồ Thị Phụ Thuộc Frontend\n\n");
         s.push_str(&format!(
-            "- Tổng file quét: `{}` | Tổng cạnh import AST: `{}`\n",
-            f.total_files, f.total_edges
+            "- Tổng file quét: `{}` | Tổng cạnh import AST: `{}` (runtime: `{}`, type-only: `{}`, dynamic: `{}`)\n",
+            f.total_files, f.total_edges, f.runtime_edges, f.type_only_edges, f.dynamic_edges
         ));
         s.push_str(&format!(
             "- `frontend/shared/` ({} file ứng viên): **{} file mồ côi** (0 app dùng) | **{} file chỉ 1 app dùng** ({} dòng)\n",
@@ -1287,8 +1394,11 @@ fn render_markdown(
             f.cross_route_edges, f.cross_route_importer_files
         ));
         s.push_str(&format!(
-            "- Vòng lặp phụ thuộc (Circular SCC >= 2 file): **{} vòng** ({} file liên quan)\n",
-            f.circular_scc_count, f.circular_files_count
+            "- Vòng lặp phụ thuộc (Circular SCC >= 2 file): **{} vòng tổng** ({} file) | **{} vòng runtime** ({} file, đã tách `import type`)\n",
+            f.circular_scc_count,
+            f.circular_files_count,
+            f.runtime_circular_scc_count,
+            f.runtime_circular_files_count
         ));
         s.push_str(&format!(
             "- Vi phạm ranh giới `@shared`: **{} cạnh**\n\n",
@@ -1610,4 +1720,133 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     EXIT_OK
+}
+
+pub(crate) struct FeDocsSnapshot {
+    pub(crate) total_files: usize,
+    pub(crate) total_edges: usize,
+    pub(crate) runtime_edges: usize,
+    pub(crate) type_only_edges: usize,
+    pub(crate) shared_total_files: usize,
+    pub(crate) shared_orphan_count: usize,
+    pub(crate) shared_single_app_count: usize,
+    pub(crate) shared_single_app_lines: usize,
+    pub(crate) shared_single_app_by_app: BTreeMap<String, usize>,
+    pub(crate) cross_route_edges: usize,
+    pub(crate) cross_route_importer_files: usize,
+    pub(crate) circular_scc_count: usize,
+    pub(crate) circular_files_count: usize,
+    pub(crate) runtime_circular_scc_count: usize,
+    pub(crate) runtime_circular_files_count: usize,
+    pub(crate) top_runtime_circular_sccs: Vec<CircularScc>,
+    pub(crate) boundary_violations: Vec<BoundaryEdge>,
+}
+
+pub(crate) struct BeDocsSnapshot {
+    pub(crate) service_files: BTreeMap<String, (usize, usize)>,
+    pub(crate) shared_dto_enum_total_files: usize,
+    pub(crate) shared_unused_count: usize,
+    pub(crate) shared_single_service_count: usize,
+    pub(crate) shared_single_service_lines: usize,
+    pub(crate) shared_single_service_by_owner: BTreeMap<String, usize>,
+}
+
+pub(crate) fn analyze_frontend_for_docs(root: &Path) -> FeDocsSnapshot {
+    let empty_churn: HashMap<String, usize> = HashMap::new();
+    let rep = analyze_frontend(root, &empty_churn, 15);
+    FeDocsSnapshot {
+        total_files: rep.total_files,
+        total_edges: rep.total_edges,
+        runtime_edges: rep.runtime_edges,
+        type_only_edges: rep.type_only_edges,
+        shared_total_files: rep.shared_total_files,
+        shared_orphan_count: rep.shared_orphan_count,
+        shared_single_app_count: rep.shared_single_app_count,
+        shared_single_app_lines: rep.shared_single_app_lines,
+        shared_single_app_by_app: rep.shared_single_app_by_app,
+        cross_route_edges: rep.cross_route_edges,
+        cross_route_importer_files: rep.cross_route_importer_files,
+        circular_scc_count: rep.circular_scc_count,
+        circular_files_count: rep.circular_files_count,
+        runtime_circular_scc_count: rep.runtime_circular_scc_count,
+        runtime_circular_files_count: rep.runtime_circular_files_count,
+        top_runtime_circular_sccs: rep.top_runtime_circular_sccs,
+        boundary_violations: rep.boundary_violations,
+    }
+}
+
+pub(crate) fn analyze_backend_for_docs(root: &Path) -> BeDocsSnapshot {
+    let empty_churn: HashMap<String, usize> = HashMap::new();
+    let rep = analyze_backend(root, &empty_churn, 15);
+    let mut service_files = BTreeMap::new();
+    for s in rep.services {
+        service_files.insert(s.service, (s.files, s.lines));
+    }
+    BeDocsSnapshot {
+        service_files,
+        shared_dto_enum_total_files: rep.shared_dto_enum_total_files,
+        shared_unused_count: rep.shared_unused_count,
+        shared_single_service_count: rep.shared_single_service_count,
+        shared_single_service_lines: rep.shared_single_service_lines,
+        shared_single_service_by_owner: rep.shared_single_service_by_owner,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_grpc_deps_includes_platform_protos_and_excludes_disabled_user_identity() {
+        let code = r#"
+            services.AddEnumLabels();
+            services.AddSystemSettingsClient();
+            services.AddScheduledTasks();
+            services.AddHttpClient<UserIdentityClient>();
+        "#;
+        let deps = detect_grpc_deps(code, "HR");
+        assert!(deps.contains(&"MasterData".to_string()));
+
+        // Chỉ gọi HTTP UserIdentityClient không được tính là gRPC dep
+        let http_only = "services.AddHttpClient<UserIdentityClient>();";
+        assert!(detect_grpc_deps(http_only, "WorkFlow").is_empty());
+
+        // MasterData gọi SettingReferenceCatalogGrpc sang 5 dịch vụ
+        let md_code = r#"
+            services.AddGrpcClient<SettingReferenceCatalogGrpc.SettingReferenceCatalogGrpcClient>("SettingRef:CRM");
+            services.AddGrpcClient<SettingReferenceCatalogGrpc.SettingReferenceCatalogGrpcClient>("SettingRef:WorkFlow");
+        "#;
+        let md_deps = detect_grpc_deps(md_code, "MasterData");
+        assert!(md_deps.contains(&"CRM".to_string()));
+        assert!(md_deps.contains(&"WorkFlow".to_string()));
+    }
+
+    #[test]
+    fn import_visitor_distinguishes_type_only_and_runtime_imports() {
+        let src = r#"
+            import type { Foo } from './foo';
+            import { type Bar } from './bar';
+            import { baz, type Qux } from './baz';
+            export type * from './types';
+            export * from './runtime-reexport';
+            const lazy = () => import('./lazy');
+        "#;
+        let alloc = Allocator::default();
+        let parsed = Parser::new(&alloc, src, SourceType::ts()).parse();
+        let mut visitor = ImportVisitor {
+            specifiers: Vec::new(),
+        };
+        visitor.visit_program(&parsed.program);
+        let by_spec: BTreeMap<&str, (bool, bool)> = visitor
+            .specifiers
+            .iter()
+            .map(|s| (s.specifier.as_str(), (s.is_type_only, s.is_dynamic)))
+            .collect();
+        assert_eq!(by_spec.get("./foo"), Some(&(true, false)));
+        assert_eq!(by_spec.get("./bar"), Some(&(true, false)));
+        assert_eq!(by_spec.get("./baz"), Some(&(false, false)));
+        assert_eq!(by_spec.get("./types"), Some(&(true, false)));
+        assert_eq!(by_spec.get("./runtime-reexport"), Some(&(false, false)));
+        assert_eq!(by_spec.get("./lazy"), Some(&(false, true)));
+    }
 }

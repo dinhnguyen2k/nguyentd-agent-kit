@@ -17,7 +17,7 @@ Chỉ kiểm tra: `bash .agent/scripts/install-harness-wiring.sh --check`
 | Rule miền | `.agent/rules/` | Symlink sang `.claude/rules`; tách rõ `glob`, `model_decision` và regex guard OMP |
 | Rule gốc, entry file | `AI_RULES.md`, `AGENTS.md` (`OPINION.md` chỉ đọc khi cần) | `CLAUDE.md`, `GEMINI.md`, `ANTIGRAVITY.md`, `.agent/GEMINI.md` -> `AGENTS.md`; `.omp/RULES.md` -> `../AI_RULES.md` |
 | Ranh giới agent | `.agent/contracts/agent-registry.json` | Cấu hình cho guard, không phải tài liệu suông |
-| Bộ luật thực thi | `.agent/tools/cogain-fast/src/guard.rs` (`cogain-fast guard`) | Một engine Rust, hai chế độ chạy (R1-R10) |
+| Bộ luật thực thi | `.agent/tools/cogain-fast/src/guard.rs` (`cogain-fast guard`) | Một engine Rust, hai chế độ chạy (R1-R7, R9-R11) |
 | Wiring riêng từng harness | `.agent/harness/<harness>/` | Chỉ chứa header mỏng, hook adapter và cấu hình không thể dùng chung |
 
 ## Treehouse: một nguồn policy cho các worktree
@@ -51,9 +51,9 @@ Các harness còn lại dùng chung bộ luật qua CLI.
 
 | Harness | Wiring | Mức cưỡng chế |
 | --- | --- | --- |
-| Claude Code | `.claude/settings.json -> ../.agent/harness/claude/settings.json`, `.claude/skills -> ../.agent/skills`, `.claude/rules -> ../.agent/rules`, `.claude/commands -> ../.agent/workflows`, `.claude/agents/{backend-specialist,frontend-specialist,test-author,verifier,researcher,reviewer}.md -> ../../.agent/agents/*.md` | **Cứng** (R1-R10): hook `PreToolUse` chặn trước khi tool chạy |
-| OMP | `.omp/RULES.md -> ../AI_RULES.md`, `.omp/{WATCHDOG.md,WATCHDOG.yml,config.yml,lsp.json,rules,hooks}` symlink về `.agent/harness/omp/`, `.omp/agents/*.md` là file sinh | **Cứng** (R1-R10): hook `tool_call` qua `omp/hooks/pre/boundary-guard.ts` gọi `cogain-fast hook omp-guard` (bắt cả nội dung `+` của `apply_patch`) |
-| Antigravity (AGY) | `.agents/hooks.json -> ../.agent/harness/agy/hooks.json`, `.agents/{skills,workflows}` symlink về `.agent/{skills,workflows}`, `.agents/agents/*.md` là file sinh | **Cứng** (R1-R10 + vòng đời): `PreToolUse` lọc matcher và gọi `cogain-fast hook agy-pre` (kèm kiểm dispatch contract, tách cầu chì LSP và `R4` theo session); `PostToolUse`/`Stop` chạy `cogain-fast hook agy-lifecycle` |
+| Claude Code | `.claude/settings.json -> ../.agent/harness/claude/settings.json`, `.claude/skills -> ../.agent/skills`, `.claude/rules/*.md -> ../../.agent/rules/*.md` (5 rule có `paths`), `.claude/commands -> ../.agent/workflows`, `.claude/agents/{backend-specialist,frontend-specialist,test-author,verifier,researcher,reviewer}.md -> ../../.agent/agents/*.md` | **Cứng** (R1-R7, R9-R11): hook `PreToolUse` chặn trước khi tool chạy |
+| OMP | `.omp/RULES.md -> ../AI_RULES.md`, `.omp/{WATCHDOG.md,WATCHDOG.yml,config.yml,lsp.json,rules,hooks}` symlink về `.agent/harness/omp/`, `.omp/agents/*.md` là file sinh | **Cứng** (R1-R7, R9-R11): hook `tool_call` qua `omp/hooks/pre/boundary-guard.ts` gọi `cogain-fast hook omp-guard` (bắt cả nội dung `+` của `apply_patch`) |
+| Antigravity (AGY) | `.agents/hooks.json -> ../.agent/harness/agy/hooks.json`, `.agents/{skills,workflows}` symlink về `.agent/{skills,workflows}`, `.agents/agents/*.md` là file sinh | **Cứng** (R1-R7, R9-R11 + vòng đời): `PreToolUse` lọc matcher và gọi `cogain-fast hook agy-pre` (kèm kiểm dispatch contract, tách cầu chì LSP và `R4` theo session); `PostToolUse`/`Stop` chạy `cogain-fast hook agy-lifecycle` |
 | Codex | `.codex/{config.toml,hooks.json,agents,skills,workflows}` symlink về `.agent/` | **Cứng (`PreToolUse`)**: `.codex/hooks.json` gọi `cogain-fast hook codex` + CLI check (`lifecycle --check-staged`) |
 | CI, git hook, script | không cần wiring | CLI mode, exit code 2 |
 
@@ -70,7 +70,7 @@ cogain-fast guard --sandbox --check-write frontend/erp/src/a.tsx --content "z.st
 
 exit 0 là cho phép, exit 2 là bị chặn kèm lý do ở stderr.
 Chế độ `--sandbox` bỏ qua `roleFile` trên đĩa và không ghi `boundary-guard.log` hay `last-hook-payload.json`, dùng để kiểm thử mẫu đúng/sai trong `.agent/evals/guard-fixtures.json`.
-Luật thực thi gồm: R1 chạy test, R2 ghi cây test, R3 sửa file enforcement, R4 ranh giới ghi theo role, R5 credential trên dòng lệnh, đọc nguồn bí mật và gọi `psql` ngoài wrapper, R6 lệnh DB phá huỷ, R7 ghi file migration EF Core, R9 chạy lệnh migration EF Core, R10 chặn mẫu code vi phạm quy ước (và hỗ trợ miễn trừ có thời hạn `expires_at` tại `enforcement.allowlist` trong `agent-registry.json`).
+Luật thực thi gồm: R1 chạy full test suite, R2 ghi cây test, R3 sửa file enforcement, R4 ranh giới ghi theo role (và ngưỡng sửa nhỏ ở Main), R5 credential trên dòng lệnh, đọc nguồn bí mật và gọi `psql` ngoài wrapper, R6 lệnh DB phá huỷ, R7 ghi file migration EF Core, R9 chạy lệnh migration EF Core, R10 chặn mẫu code vi phạm quy ước (hỗ trợ miễn trừ có thời hạn `expires_at`), và R11 chặn ghi DB ngoài dev.
 R5/R6/R9 khai báo bằng pattern và chạy trước các luật khác; R5 không in lệnh vào log.
 R5 không cho phép tự đọc password từ tệp cấu hình rồi đưa vào biến môi trường hoặc lệnh.
 Truy vấn PostgreSQL chỉ được dùng wrapper `cogain-fast pg-readonly`, wrapper nạp credential trực tiếp vào môi trường tiến trình `psql` và chỉ chạy truy vấn chỉ đọc.
@@ -92,9 +92,9 @@ Các vai trò cổng kiểm định và điều tra (`verifier`, `reviewer`, `re
 
 OMP: cả 6 vai trò (`backend-specialist`, `frontend-specialist`, `test-author`, `verifier`, `researcher`, `reviewer`) được sinh vào `.omp/agents/*.md` bằng cách ghép header mỏng tại `.agent/harness/omp/agents/<name>.md` với thân chung `.agent/agents/<name>.md` qua `install-harness-wiring.sh`.
 - Nạp quy trình theo mode (mode-specific loading):
-  - `reviewer`: chỉ kích hoạt khi user yêu cầu review tường minh; nạp `code-reviewer` (chủ sở hữu risk/checklist) và `clean-code`; chỉ nạp quy trình `code-review` khi review diff ở fixed point.
-  - `verifier`: nạp `lint-and-validate`, `testing-patterns`, `requesting-code-review` gắn với task manifest.
-  - `test-author`: nạp `testing-patterns`, `tdd-workflow` cho việc viết và sửa test.
+  - `reviewer`: chỉ kích hoạt khi user yêu cầu review tường minh; nạp `code-reviewer` (chủ sở hữu rubric D1-D11, risk/checklist và review diff ở fixed point).
+  - `verifier`: nạp `testing-patterns` và `code-reviewer` gắn với task manifest.
+  - `test-author`: nạp `testing-patterns` cho việc viết và sửa test.
   - `researcher`: nạp `research` cho điều tra mã nguồn và tài liệu chỉ đọc.
 - Đăng ký và profile OMP mới chỉ có hiệu lực ở phiên mới; profile sinh ra không thay đổi phiên đang chạy.
 - Lane `fast` và `standard` được bảo tồn cho công việc đơn giản/cục bộ mà không áp đặt quy trình manifest; build/typecheck hẹp được phép trước khi báo xong, còn lệnh chạy test suite chỉ chạy khi user yêu cầu đích danh.
@@ -139,9 +139,7 @@ Chẩn đoán LSP trước bàn giao thuộc trách nhiệm worker theo `omp/rul
 Gating bằng chứng LSP trước bàn giao và gating chặn kết quả khi có advisor blocker (blocker-success gating) hiện vẫn là policy ràng buộc trách nhiệm, chưa có hook cưỡng chế ở runtime.
 Main không lặp diagnostics của revision worker vừa bàn giao; thiếu bằng chứng thì trả đúng owner.
 Đổi routing rule không cần generate profile; dùng phiên OMP mới để nạp.
-Quyền Main code tuân theo `AI_RULES.md` §6: mặc định giao specialist, kể cả task nhỏ, một slice hoặc thay đổi thuần cơ học.
-Chỉ user giao rõ làm trực tiếp tại Main cho task hiện tại mới cấp quyền; `gấp`, ít dòng, giải pháp đã rõ hoặc yêu cầu sửa chung không cấp quyền và quyền task trước không tự áp cho task sau.
-Không dispatch được specialist thì báo blocker, không tự chuyển sang Main code.
+Quyền Main code tuân theo `AI_RULES.md` §6: Main được phép tự sửa nhỏ dưới ngưỡng (`<= 4` tệp ứng dụng cùng 1 miền, `<= 40` dòng thực đổi, ngoài Vùng Đỏ); vượt ngưỡng, đụng Vùng Đỏ hoặc tác vụ đa miền/phức tạp bắt buộc giao specialist (không dispatch được thì báo blocker, không tự vượt ngưỡng).
 Đây là policy routing, không phải hook khóa quyền ghi Main theo sự cho phép của user.
 Main và worker tái dùng source còn trong context, gom vùng đọc độc lập và chỉ mở lại khi có lý do, nhưng không bỏ xác nhận declaration hoặc caller rủi ro.
 Handoff gửi đủ LSP revision cuối và trạng thái advisor ngay lần đầu; Main không gửi ACK/closure rỗng tới agent idle và không lặp báo cáo cho user chỉ vì nhận lời xác nhận.

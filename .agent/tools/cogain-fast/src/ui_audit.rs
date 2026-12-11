@@ -188,7 +188,6 @@ struct UiAstVisitor<'a> {
     component_use_state_counts: Vec<usize>,
     in_import: bool,
     in_jsx_attr: bool,
-    reported_god_file: bool,
     findings: Vec<UiFinding>,
 }
 
@@ -402,19 +401,6 @@ impl<'a> Visit<'a> for UiAstVisitor<'a> {
                             &fn_name,
                         );
                     }
-                    let (start_ln, _) = byte_offset_to_line_col(self.src, it.span.start as usize);
-                    let (end_ln, _) = byte_offset_to_line_col(self.src, it.span.end as usize);
-                    if !self.is_shared && end_ln.saturating_sub(start_ln) > 450 && !self.reported_god_file {
-                        self.reported_god_file = true;
-                        self.add(
-                            "god-component-size",
-                            "warning",
-                            "heuristic",
-                            it.span.start as usize,
-                            format!("Component '{fn_name}' dài {} dòng (> 450 dòng); hãy tách sub-component hoặc pure mapper.", end_ln.saturating_sub(start_ln)),
-                            &fn_name,
-                        );
-                    }
                     self.parent_component_depth += 1;
                     self.component_use_state_counts.push(0);
                     entered_component = true;
@@ -453,19 +439,6 @@ impl<'a> Visit<'a> for UiAstVisitor<'a> {
                         "confirmed",
                         it.span.start as usize,
                         format!("Component '{fn_name}' được khai báo bên trong thân component cha và mount như <{fn_name} />; sẽ bị unmount/mất focus mỗi lần re-render."),
-                        &fn_name,
-                    );
-                }
-                let (start_ln, _) = byte_offset_to_line_col(self.src, it.span.start as usize);
-                let (end_ln, _) = byte_offset_to_line_col(self.src, it.span.end as usize);
-                if !self.is_shared && end_ln.saturating_sub(start_ln) > 450 && !self.reported_god_file {
-                    self.reported_god_file = true;
-                    self.add(
-                        "god-component-size",
-                        "warning",
-                        "heuristic",
-                        it.span.start as usize,
-                        format!("Component '{fn_name}' dài {} dòng (> 450 dòng); hãy tách sub-component hoặc pure mapper.", end_ln.saturating_sub(start_ln)),
                         &fn_name,
                     );
                 }
@@ -977,24 +950,9 @@ fn audit_single_tsx(rel: &str, code: &str) -> (&'static str, Vec<UiFinding>) {
         component_use_state_counts: Vec::new(),
         in_import: false,
         in_jsx_attr: false,
-        reported_god_file: false,
         findings: import_findings,
     };
     v.visit_program(program);
-    let total_lines = code.lines().count();
-    if !v.is_shared && total_lines > 500 && !v.reported_god_file {
-        v.findings.push(UiFinding {
-            rule_id: "god-component-size",
-            severity: "warning",
-            confidence: "heuristic",
-            file: rel.to_string(),
-            line: 1,
-            message: format!(
-                "File dài {total_lines} dòng (> 500 dòng); hãy tách dialog/sub-section hoặc pure mapper/columns."
-            ),
-            evidence: format!("{rel} ({total_lines} lines)"),
-        });
-    }
     ("ok", v.findings)
 }
 
@@ -1960,13 +1918,13 @@ fn validate_ux_blueprint(bp_opt: Option<&Value>, root: &Path) -> Value {
         );
     }
     if !surface_str.is_empty() && !matches!(surface_str.as_str(), "page" | "dialog" | "sheet" | "drawer" | "panel" | "inline") {
-        push_diag(true, format!("'surface' không hợp lệ: '{surface_str}' (chấp nhận page|dialog|sheet|panel|inline)."));
+        push_diag(true, format!("'surface' không hợp lệ: '{surface_str}' (chấp nhận page|dialog|sheet|drawer|panel|inline)."));
     }
     if let Some(lines) = max_lines_est {
         if lines > 500 && bp.get("component_split").and_then(|v| v.as_array()).map(|a| a.is_empty()).unwrap_or(true) {
             push_diag(
-                true,
-                format!("File ước lượng {lines} dòng (>500) nhưng chưa khai báo `component_split` để tách dialog/sub-section/columns."),
+                false,
+                format!("File ước lượng {lines} dòng (>500); kiểm tra tính cố kết theo solution-complexity.md (chỉ tách khi có nhiều mối lo độc lập hoặc cần tái sử dụng, tránh chia file vụn)."),
             );
         }
     }

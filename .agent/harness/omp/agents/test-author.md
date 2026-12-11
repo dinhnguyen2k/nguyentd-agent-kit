@@ -2,9 +2,9 @@
 name: test-author
 description: Cogain test authorship specialist. Writes and repairs tests from specification and public contract only, across backend xUnit and frontend Vitest. Never edits production source.
 model: "@task"
-advisor: true
+advisor: false
 spawns: ""
-autoloadSkills: [testing-patterns, tdd-workflow]
+autoloadSkills: [testing-patterns]
 output:
   type: object
   required: [status, changed_files]

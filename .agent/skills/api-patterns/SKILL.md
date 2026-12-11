@@ -29,4 +29,4 @@ cogain-fast api-probe get --url http://localhost:5000/api/... --check-autofilter
 - Related: `[skill:backend-development]`, `[skill:postgresql]`, `[skill:code-reviewer]`.
 
 ## 3. Modules (Load On Demand)
-[api-style](api-style.md) | [rest](rest.md) | [response](response.md) | [versioning](versioning.md) | [auth](auth.md) | [rate-limiting](rate-limiting.md) | [documentation](documentation.md) | [security-testing](security-testing.md)
+- [API Style & Envelope](api-style.md) (Cogain defaults to REST `Result<T>`/`PagedResult<T>`, HTTP `400 BadRequest` for business errors, and gRPC `.proto` via `OcelotApiGw`).

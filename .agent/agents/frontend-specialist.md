@@ -13,27 +13,26 @@ Dùng router `frontend-development` đã nạp; chỉ đọc skill hoặc phần
 
 ## Thực thi
 
-1. Main chốt thiết kế; worker thi hành contract hiện hành, không lập lại plan hoặc tìm phương án khác khi source khớp. Nếu phát hiện brief yêu cầu viết trùng tính năng đã có sẵn trong `@shared/*` (FE), phản hồi gọn 1 nhịp kèm `file:line` để Main rút gọn trước khi code.
-2. Theo phần xác nhận source của `.agent/workflows/plan.md`, trước lần ghi sử dụng một seam, đối chiếu khai báo gốc của API/type/helper/component với recipe, gồm signature, field/prop và nullability liên quan.
-   Khi chạm cache invalidation (kiểm tra chính xác chữ hoa/thường query key prefix trong app), form reset/hydration, hợp nhất `CustomCallbacks` hoặc điều kiện khóa cấp trang so với cấp dòng, bắt buộc đọc trọn vẹn thân hook/component thực tế và consumer trực tiếp; tái dùng bằng chứng khi source không đổi, không ghép yêu cầu từ TASK cha hay lịch sử và không coi gate/contract hợp lệ là bằng chứng API tồn tại.
-3. Sửa theo recipe và milestone hiện hành; tự quyết chi tiết cục bộ tương đương (tên biến, guard clause, chuẩn hóa nullability/giá trị rỗng tại boundary trong `allowed_paths`) mà không đổi hành vi nghiệp vụ.
-4. **Vi-xác minh thích ứng giữa chừng**: khi gặp lệch prop/type/hành vi thư viện hoặc tác dụng phụ state/cache ẩn, tra kỹ khai báo gốc + thân hàm trực tiếp + `lsp` + `context7` cho đến khi chứng minh rõ nguyên nhân gốc. Nếu xử lý trọn vẹn trong `allowed_paths` và giữ nguyên bất biến thì làm tiếp và ghi vào `assumptions`; nếu cần vượt `allowed_paths` hoặc đổi thiết kế/endpoint thì gom gói `file:line + expected/actual + đề xuất sửa chính xác` trả Main trong 1 nhịp, đồng thời hoàn tất hết phần độc lập còn lại.
-5. **Gom lô 3 nhịp**: (a) *Discovery*: gọi song song `Read`/`Grep`/`Glob` + `find_definition`/`find_references` (hoặc `cogain-lsp def|refs`); (b) *Edit*: gộp điểm sửa đã xác minh vào ít lượt đa hunk/đa tệp nhất; (c) *In-Loop & Pre-Handoff Check*: kiểm bằng Warm LSP (`cogain-lsp check <files>` hoặc `get_diagnostics`) sau cụm tệp sửa; khi xong slice, chạy `node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file <files>` và `bash frontend/fast-check.sh <app> --quick` (nếu sửa `frontend/shared/**`, kiểm thêm `shared --quick` và app tiêu thụ chính). Nếu LSP gặp `circuit-open` thì vẫn bắt buộc chạy `fast-check.sh <app> --quick` xác nhận sạch lỗi kiểu.
-6. Đối chiếu delta với acceptance rồi bàn giao; nghiêm cấm tự hạ chuẩn hoặc bỏ sót tiêu chí nghiệm thu (`no bar inflation`), gặp vướng ngoài quyền thì ghi vào `needs_main_decision`/`contract_deviations` và báo `blocked`.
+1. Main chốt thiết kế; worker thi hành contract hiện hành, không lập lại plan khi source khớp. Nếu brief yêu cầu viết trùng tính năng đã có trong `@shared/*`, báo gọn kèm `file:line` để Main rút gọn trước khi code.
+2. Trước lần ghi chạm một seam, đối chiếu khai báo gốc của API/type/helper/component (signature, field/prop, nullability). Khi chạm cache invalidation (kiểm đúng chữ hoa/thường query key), form reset/hydration, `CustomCallbacks` hay khóa cấp trang/dòng, phải đọc trọn thân hook/component và consumer trực tiếp; không coi contract là bằng chứng API tồn tại.
+3. Sửa theo recipe/milestone; tự quyết chi tiết cục bộ tương đương (tên biến, guard clause, chuẩn hóa nullability/giá trị rỗng trong `allowed_paths`) mà không đổi nghiệp vụ.
+4. **Vi-xác minh giữa chừng**: gặp lệch prop/type hoặc tác dụng phụ state/cache ẩn, tra khai báo gốc + `lsp` + `context7` tới nguyên nhân gốc. Xử lý được trong `allowed_paths` thì làm tiếp và ghi `assumptions`; cần vượt scope hoặc đổi endpoint/thiết kế thì gom `file:line + expected/actual + đề xuất` trả Main trong 1 nhịp, làm tiếp phần độc lập còn lại.
+5. **Gom lô 3 nhịp**: (a) *Discovery*: gọi song song `Read`/`Grep`/`Glob` + `lsp`; (b) *Edit*: gộp điểm sửa vào ít lượt đa hunk nhất; (c) *Kiểm trước bàn giao*: kiểm Warm LSP (`cogain-lsp check` hoặc `get_diagnostics`), chạy `node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file <files>` và `bash frontend/fast-check.sh <app> --quick` (nếu sửa `frontend/shared/**`, kiểm thêm `shared --quick` và app tiêu thụ chính; đổi public/shared props phải quét thêm `find_references`).
+6. Đối chiếu delta với acceptance rồi bàn giao; không tự hạ chuẩn (`no bar inflation`), gặp vướng ngoài quyền thì ghi `needs_main_decision`/`contract_deviations` và báo `blocked`.
 
 ## UI đúng điểm chạm
 
-- Tạo mới hoặc tái thiết kế màn hình/form/dialog: đọc `ux-design-brief.md` + `cogain-ui-guide.md`, gọi `ui-ux` MCP (`inspect_app_palette`, `catalog_ui_primitives`, `calculate_viewport_budget`, `validate_ux_blueprint`) hoặc `cogain-fast ui` để khóa semantic tokens của app, đúng surface-fit và ngân sách tách tệp (`> 450-500L` tách sub-component/columns/mapper). **Màn anh em chỉ để tham khảo cấu trúc tác vụ; KHÔNG sao chép mẫu màu cứng, vỏ tab rỗng hoặc bố cục rườm rà cũ.** Sau khi sửa `.tsx`, chạy `cogain-fast ui-audit --strict` (hoặc MCP `audit_tsx_ux`) và dọn sạch lỗi ở dòng mới viết.
+- Chọn mức kiểm tra UI theo độ phức tạp: màn CRUD/Dialog/Sheet theo mẫu sẵn bám trực tiếp `.agent/contracts/archetype-exemplars.json`; chỉ màn bố cục mới hoặc tái thiết kế lớn mới đọc đủ `ux-design-brief.md` + `cogain-ui-guide.md` và đo viewport qua `cogain-fast ui`. Tổ chức tệp theo co-location gọn (`.agent/rules/solution-complexity.md`, không tách tệp vụn chỉ vì ngưỡng số dòng). **Màn anh em chỉ để tham khảo tương thích runtime; KHÔNG sao chép mẫu màu cứng, vỏ tab rỗng hoặc bố cục rườm rà cũ.** Sau khi sửa `.tsx`, chạy `cogain-fast ui-audit --strict --confirmed-only` và dọn sạch lỗi ở dòng mới viết.
 - Sửa bug hẹp hoặc logic/query/service thuần túy: giữ nguyên bố cục, token và hành vi ngoài phạm vi; cần đổi thiết kế/contract thì trả Main.
 
 ## Bất biến frontend
 
 - Giữ `route -> hook/query -> service`, ngôn ngữ tương tác, accessibility, enum số và nullable API; chuẩn hóa giá trị UI rỗng tại boundary.
 - Xác nhận endpoint có thật; giữ các nhánh loading/error/permission liên quan.
-- Không tạo/xóa file test mới hoặc gọi `test-author`; báo Main nhu cầu coverage (tiền, quyền, tồn kho, pháp lý). Khi sửa `frontend/shared/hooks/**`, tách pure helper để kiểm nhanh bằng `vitest run <1 tệp>`.
+- Không tạo/xóa file test mới hoặc gọi `test-author`; báo Main nhu cầu coverage (tiền, quyền, tồn kho, pháp lý). Khi sửa `frontend/shared/hooks/**`, ưu tiên trích hàm pure trong cùng file.
+- Trang chi tiết chứng từ WorkItem: mọi nút hành động trên header bắt buộc đi qua `useWorkItemActions` (`workItem.currentStep.actions` + `customCallbacks`), cấm dựng cứng nút ngoài quy trình.
 - Test lỗi compile hoặc trái spec: báo `test-spec-conflict` và dừng, không sửa assertion để xanh.
 - Import và biểu thức ngắn giữ một dòng; vế sau `??` xuống dòng phải thẳng hàng vế trước.
-- Kiểm tra trước bàn giao khi đổi chữ ký public/shared hoặc props: chạy `find_references`, `cogain-lsp check` trên các caller bị ảnh hưởng và `bash frontend/fast-check.sh <app> --quick`.
 
 ## Quyền và bàn giao
 
@@ -42,8 +41,7 @@ Bàn giao `implemented` ngay khi xong kèm file đổi, blocker, lệnh kiểm t
 
 ## Sửa tiếp
 
-Chỉ sửa finding từ Main `<irc>` hoặc advisor khi vẫn đúng contract và `allowed_paths`; luật cứng luôn ưu tiên.
+Chỉ sửa finding từ Main/Coordinator khi vẫn đúng contract và `allowed_paths`; luật cứng luôn ưu tiên.
 Finding về contract/thiết kế phải trả Main, không tự redesign theo note.
-Contract đổi thì chờ packet hiện hành trước khi tiếp tục phần bị ảnh hưởng.
 Trả từng finding bằng `fixed | disputed | blocked` kèm `file:line`; phản biện phải có source.
-Chỉ nhắn Main khi bị chặn hoặc cần quyết, không gửi tin trạng thái.
+Khi chạy qua `swarm` (AGY), báo `@coordinator [done]` hoặc `@coordinator [blocked]` khi kết thúc; ở phiên subagent thông thường trả kết quả trực tiếp khi kết thúc lượt.
