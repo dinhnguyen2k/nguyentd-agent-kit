@@ -1550,6 +1550,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-baseservice-legacy-reconcile",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/BuildingBlocks/Infrastructure/Services/BaseService.cs",
@@ -2676,6 +2679,144 @@
           "command": "dotnet test backend/tests/Architecture.Tests/Architecture.Tests.csproj"
         },
         "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R7-valid-researcher-rg-snapshot-devnull",
+      "options": {
+        "agentName": "researcher"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "rg 'modelBuilder.Entity' backend/src/Services/HR/HR.Migrations/Persistence/Migrations/AppDbContextModelSnapshot.cs 2>/dev/null | head -n 5"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R7-migration-write-shell",
+      "id": "R7-invalid-redirect-devnull-then-migration",
+      "options": {
+        "agentName": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "echo x 2>/dev/null > backend/src/Services/HR/HR.Migrations/Persistence/Migrations/AppDbContextModelSnapshot.cs"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R7-migration-write-shell",
+      "id": "R7-invalid-amp-redirect-migration",
+      "options": {
+        "agentName": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "echo x &> backend/src/Services/HR/HR.Migrations/Persistence/Migrations/20261210_Init.cs"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R2-valid-researcher-rg-test-devnull",
+      "options": {
+        "agentName": "researcher"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "rg -l 'createFileRoute' frontend/hrm/src -g '!*.test.tsx' 2>/dev/null | awk 'NR >= 1 { print }'"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write-shell",
+      "id": "R2-invalid-clobber-redirect-test",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "echo 'x' >| frontend/bizdoc/src/test/foo.test.ts"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R1-test-runner",
+      "id": "R1-invalid-researcher-narrow-unit-test",
+      "options": {
+        "agentName": "researcher"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "dotnet test backend/tests/HR.UnitTests/HR.UnitTests.csproj --filter \"FullyQualifiedName~Insurance\""
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R1-test-runner",
+      "id": "R1-invalid-vitest-extra-dir-arg",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "pnpm --filter bizdoc exec vitest run src/foo.test.ts src/"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R4-valid-test-author-frontend-src-test",
+      "options": {
+        "agentName": "test-author"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "frontend/interactive/src/test/permission-policy.test.ts",
+          "new_content": "import { describe, it } from 'vitest'; describe('ok', () => { it('works', () => {}); });"
+        },
+        "tool_name": "Write"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R4-outside-write-path",
+      "id": "R4-invalid-test-author-frontend-src-prod",
+      "options": {
+        "agentName": "test-author"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "frontend/interactive/src/routes/index.tsx",
+          "new_content": "export const x = 1;"
+        },
+        "tool_name": "Write"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R4-main-small-edit-limit",
+      "id": "R4-invalid-main-red-zone-no-conv-id",
+      "payload": {
+        "tool_input": {
+          "file_path": "backend/src/BuildingBlocks/Infrastructure/Services/BaseService.cs",
+          "new_content": "b",
+          "old_content": "a"
+        },
+        "tool_name": "Edit"
       }
     }
   ],

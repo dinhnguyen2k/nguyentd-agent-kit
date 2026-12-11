@@ -94,6 +94,7 @@ function collectSourceFiles(root, absDir, relFiles) {
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
     if (entry.isDirectory() && SOURCE_EXCLUDED_DIRS.has(entry.name)) continue;
+    if (!entry.isDirectory() && entry.name.endsWith('.d.ts')) continue;
     const abs = path.join(absDir, entry.name);
     if (entry.isDirectory() && !entry.isSymbolicLink()) {
       collectSourceFiles(root, abs, relFiles);
@@ -382,7 +383,8 @@ async function capture(root, captureOpts) {
     const driver = getDriver();
     monitors = driver.attachMonitors(page);
     try {
-      await driver.loginCogain(page, baseUrl.href, plan.routes[0].path);
+      const firstReadySelector = plan.routes[0].readySelector || plan.readySelector || 'main, [role="main"], table, form, h1, h2';
+      await driver.loginCogain(page, baseUrl.href, plan.routes[0].path, { readySelector: firstReadySelector });
     } catch (error) {
       throw fail(
         'BLOCKED',

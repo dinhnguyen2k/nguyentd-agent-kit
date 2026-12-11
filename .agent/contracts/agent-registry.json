@@ -189,7 +189,7 @@
       "secret_source": {
         "id": "R5",
         "echo_command": false,
-        "deny_message": "Permission Denied (R5): cấm đọc trực tiếp nguồn credential bằng tool, shell hoặc eval. Dùng `cogain-fast pg-readonly` cho PostgreSQL; khai báo route Ocelot (mục CacheKeys) dùng `cogain-fast ocelot-keys list|add --service <Svc> [--key <Key> --value <Value> --merge]` (report không sinh mã để --value trống); nhu cầu khác thì dừng, không đọc appsettings hoặc tệp bí mật để vòng qua.",
+        "deny_message": "Permission Denied (R5): cấm đọc trực tiếp nguồn credential bằng tool, shell hoặc eval. Dùng `cogain-fast pg-readonly` cho PostgreSQL; khai báo route Ocelot (CacheKeys) dùng `cogain-fast ocelot-keys list|add --service <Svc> [--key <Key> --value <Value> --merge]`; cần xem tên khóa cấu hình hãy đọc lớp `IOptions<T>` / `GetSection(...)` trong mã C# và thêm `-g '!appsettings*.json'` khi `rg`.",
         "patterns": [
           "(?:^|[/\\\\\\s\"'`=:(])(?:appsettings[^/\\\\\\r\\n\"'`]*\\.json(?:[^\\w.]|$)|\\.env[.\\w*-]*(?:[^\\w.-]|$)|\\.pgpass(?:[^\\w.]|$)|\\.cogain-e2e\\.env(?:[^\\w.]|$))"
         ]
@@ -702,9 +702,7 @@
         "frontend/**/*.spec.tsx"
       ],
       "deny_write_paths": [
-        "backend/src/**",
-        "frontend/*/src/**",
-        "frontend/shared/**"
+        "backend/src/**"
       ],
       "tools": [
         "Read",

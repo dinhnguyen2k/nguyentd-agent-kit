@@ -1167,7 +1167,14 @@ fn shell_mutating_token_hits(lower_quote: &str, token: &str) -> bool {
     let t = token.to_lowercase();
     let trimmed = t.trim_end();
     if trimmed == ">" {
-        return lower_quote.contains('>');
+        static HARMLESS_REDIR_RE: OnceLock<Regex> = OnceLock::new();
+        static REAL_REDIR_RE: OnceLock<Regex> = OnceLock::new();
+        let harmless = HARMLESS_REDIR_RE.get_or_init(|| {
+            Regex::new(r"(?:\d*>>?\s*/dev/null(?:\s|[;&|)]|$)|&>>?\s*/dev/null(?:\s|[;&|)]|$)|\d*>&\d-?)").unwrap()
+        });
+        let real = REAL_REDIR_RE.get_or_init(|| Regex::new(r"(?:^|[^-=<>])>{1,2}").unwrap());
+        let cleaned = harmless.replace_all(lower_quote, " ");
+        return real.is_match(&cleaned);
     }
     let pat = if t.ends_with(' ') {
         format!(r"(?:^|[\s;&|(]){}(?:\s|$)", regex::escape(trimmed))
@@ -1526,12 +1533,13 @@ fn split_shell_clauses_inner(cmd: &str, split_single_pipe: bool) -> Result<Vec<S
         }
 
         if !in_backtick && paren_depth == 0 {
+            let prev_ch = if i > 0 { Some(chars[i - 1].1) } else { None };
             let next_ch = chars.get(i + 1).map(|x| x.1);
             let sep_step = if (ch == '&' && next_ch == Some('&')) || (ch == '|' && next_ch == Some('|')) {
                 Some((2usize, chars.get(i + 2).map(|x| x.0).unwrap_or(cmd.len())))
             } else if matches!(ch, ';' | '\n')
-                || (split_single_pipe && ch == '|')
-                || (ch == '&' && next_ch != Some('>'))
+                || (split_single_pipe && ch == '|' && prev_ch != Some('>'))
+                || (ch == '&' && next_ch != Some('>') && prev_ch != Some('>'))
             {
                 Some((1usize, chars.get(i + 1).map(|x| x.0).unwrap_or(cmd.len())))
             } else {
@@ -1785,14 +1793,47 @@ fn is_narrow_pure_unit_test_clause(clause: &str) -> bool {
         let has_filter = lcq.contains("--filter");
         return is_arch || (has_filter && lcq.contains("unittests"));
     }
-    // Frontend: vitest run|--run <single file.test|spec.ts|tsx|js|jsx>
+    // Frontend: vitest run|--run <single file.test|spec.ts|tsx|js|jsx> (no extra directory/positional targets)
     if lcq.contains("vitest") && (lcq.contains(" run ") || lcq.contains(" --run ")) {
-        static TEST_FILE_RE: OnceLock<Regex> = OnceLock::new();
-        let re = TEST_FILE_RE.get_or_init(|| {
-            Regex::new(r"(?i)\S+\.(?:test|spec)\.(?:ts|tsx|js|jsx)\b").unwrap()
+        static TEST_FILE_END_RE: OnceLock<Regex> = OnceLock::new();
+        let re = TEST_FILE_END_RE.get_or_init(|| {
+            Regex::new(r"(?i)\.(?:test|spec)\.(?:ts|tsx|js|jsx)$").unwrap()
         });
-        let file_count = re.find_iter(clause).count();
-        return file_count == 1;
+        let tokens: Vec<&str> = clause.split_whitespace().collect();
+        let Some(v_idx) = tokens.iter().position(|t| {
+            let clean = t.trim_matches(|c| c == '"' || c == '\'').to_ascii_lowercase();
+            clean == "vitest" || clean.ends_with("/vitest")
+        }) else {
+            return false;
+        };
+        let mut saw_run = false;
+        let mut skip_next = false;
+        let mut positional: Vec<&str> = Vec::new();
+        for tok in &tokens[v_idx + 1..] {
+            let clean = tok.trim_matches(|c| c == '"' || c == '\'');
+            let low = clean.to_ascii_lowercase();
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            if low == "run" || low == "--run" {
+                saw_run = true;
+                continue;
+            }
+            if matches!(
+                low.as_str(),
+                "-c" | "--config" | "-r" | "--root" | "--dir" | "-t" | "--testnamepattern"
+                    | "--reporter" | "--pool" | "--environment" | "--outputfile" | "--project"
+            ) {
+                skip_next = true;
+                continue;
+            }
+            if clean.starts_with('-') {
+                continue;
+            }
+            positional.push(clean);
+        }
+        return saw_run && positional.len() == 1 && re.is_match(positional[0]);
     }
     false
 }
@@ -2020,6 +2061,28 @@ pub(crate) fn extract_added_lines_for_r10(old_text: &str, new_text: &str) -> Str
     added.join("\n")
 }
 
+pub(crate) fn count_changed_lines(old_text: Option<&str>, new_text: &str) -> u64 {
+    let Some(old) = old_text else {
+        return (new_text.lines().count() as u64).max(1);
+    };
+    let mut old_counts: HashMap<&str, usize> = HashMap::new();
+    for line in old.lines() {
+        *old_counts.entry(line).or_insert(0) += 1;
+    }
+    let mut added = 0u64;
+    for line in new_text.lines() {
+        if let Some(c) = old_counts.get_mut(line) {
+            if *c > 0 {
+                *c -= 1;
+                continue;
+            }
+        }
+        added += 1;
+    }
+    let removed: u64 = old_counts.values().map(|&v| v as u64).sum();
+    added.max(removed).max(1)
+}
+
 pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> GuardDecision {
     let root = match &options.root {
         Some(r) => r.clone(),
@@ -2121,6 +2184,10 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         tool_name,
         "Write" | "write_file" | "write_to_file" | "create_file"
     ) && old_content_owned.is_none();
+    let edit_delta_lines = new_content_owned
+        .as_deref()
+        .map(|nc| count_changed_lines(old_content_owned.as_deref(), nc))
+        .unwrap_or(1);
     let r10_content: Option<String> = new_content_owned.map(|nc| {
         if let Some(ref oc) = old_content_owned {
             extract_added_lines_for_r10(oc, &nc)
@@ -2255,21 +2322,21 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             }
         }
 
-        // Main small-edit limit (Main implementer without specialist agent_entry in live session: <= 4 app files in 1 domain, <= 40 delta lines, no Red Zone)
+        // Main small-edit limit (Main implementer without specialist agent_entry: Red Zone always blocked; <= 4 app files in 1 domain, <= 40 delta lines in live session)
         if resolved.role == "implementer"
             && resolved.agent_entry.is_none()
             && is_app_source_path(&rel)
         {
+            if is_main_red_zone_path(&rel) {
+                return GuardDecision::deny(
+                    "R4-main-small-edit-limit",
+                    format!(
+                        "R4-main-small-edit-limit: Main không được sửa trực tiếp Vùng Đỏ `{rel}`; hãy giao specialist qua `swarm add`."
+                    ),
+                );
+            }
             if let Some(ref conv_id) = options.conversation_id {
                 if !conv_id.trim().is_empty() {
-                    if is_main_red_zone_path(&rel) {
-                        return GuardDecision::deny(
-                            "R4-main-small-edit-limit",
-                            format!(
-                                "R4-main-small-edit-limit: Main không được sửa trực tiếp Vùng Đỏ `{rel}`; hãy giao specialist qua `swarm add`."
-                            ),
-                        );
-                    }
                     let (files, prev_lines) = crate::lifecycle::get_main_direct_stats(&root, conv_id);
                     let cur_domain = if rel.starts_with("backend/") {
                         "backend"
@@ -2296,10 +2363,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                     } else {
                         files.len() + 1
                     };
-                    let delta_lines = new_content
-                        .map(|t| t.lines().count().max(1) as u64)
-                        .unwrap_or(1);
-                    let next_lines = prev_lines.saturating_add(delta_lines);
+                    let next_lines = prev_lines.saturating_add(edit_delta_lines);
                     if next_files > 4 || next_lines > 40 {
                         return GuardDecision::deny(
                             "R4-main-small-edit-limit",
@@ -2393,13 +2457,15 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         .map(|s| strip_quotes_for_command_match(&s))
         .collect();
 
-    // R1 test-runner BEFORE R2 test-write-shell (narrow pure unit/arch tests allowed for coding specialists/implementer)
+    // R1 test-runner BEFORE R2 test-write-shell (narrow pure unit/arch tests allowed for coding specialists/implementer, NEVER readonly gate roles)
     if !matches!(resolved.role.as_str(), "verifier" | "test-author" | "maintainer") {
         let hit = group_matches(&reg_cache, "test_runner", &eph_stripped_quote)
             || shell_c_inner
                 .iter()
                 .any(|s| group_matches(&reg_cache, "test_runner", s));
-        if hit && !is_narrow_pure_unit_test_command(&eph_stripped_quote, &shell_c_inner) {
+        let allow_narrow = !matches!(resolved.role.as_str(), "researcher" | "reviewer")
+            && is_narrow_pure_unit_test_command(&eph_stripped_quote, &shell_c_inner);
+        if hit && !allow_narrow {
             let deny_msg = reg_cache
                 .groups
                 .get("test_runner")

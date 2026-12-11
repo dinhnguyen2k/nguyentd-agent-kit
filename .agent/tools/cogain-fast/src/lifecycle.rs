@@ -81,10 +81,12 @@ pub fn split_apply_patch_into_file_checks(text: &str) -> Vec<Value> {
     for line in text.lines() {
         let (matched_path, is_update) = if let Some(p) = line.strip_prefix("*** Update File:") {
             (Some(p), true)
+        } else if let Some(p) = line.strip_prefix("*** Move to:") {
+            // Rename target immediately following *** Update File: keeps Edit semantics
+            (Some(p), cur_is_update)
         } else if let Some(p) = line
             .strip_prefix("*** Add File:")
             .or_else(|| line.strip_prefix("*** Delete File:"))
-            .or_else(|| line.strip_prefix("*** Move to:"))
         {
             (Some(p), false)
         } else {
@@ -117,14 +119,11 @@ pub fn split_apply_patch_into_file_checks(text: &str) -> Vec<Value> {
                 );
                 continue;
             }
+            // V4A patches never emit unified diff `+++`/`---` headers inside hunks, so keep lines like `+++i;` / `---i;`.
             if let Some(rest) = line.strip_prefix('+') {
-                if !rest.starts_with("++") {
-                    added_lines.push(rest.to_string());
-                }
+                added_lines.push(rest.to_string());
             } else if let Some(rest) = line.strip_prefix('-') {
-                if !rest.starts_with("--") {
-                    removed_lines.push(rest.to_string());
-                }
+                removed_lines.push(rest.to_string());
             }
         }
     }

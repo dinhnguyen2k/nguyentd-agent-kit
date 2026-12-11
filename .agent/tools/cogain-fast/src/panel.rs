@@ -269,41 +269,62 @@ fn run_single_panel_member(
         }
     };
 
+    // Drain stdout/stderr concurrently to avoid 64 KB pipe buffer deadlocks on large NDJSON streams.
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+            buf
+        })
+    });
+
     let deadline = start + Duration::from_secs(timeout_secs.max(10));
     let mut timed_out = false;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(st)) => break Ok(st),
             Ok(None) => {
                 if Instant::now() >= deadline {
                     timed_out = true;
                     let _ = child.kill();
-                    let _ = child.wait();
-                    break;
+                    break child.wait();
                 }
                 thread::sleep(Duration::from_millis(100));
             }
-            Err(_) => {
+            Err(e) => {
                 let _ = child.kill();
-                break;
+                let _ = child.wait();
+                break Err(e);
             }
         }
-    }
-    let out = child.wait_with_output();
+    };
+    let stdout_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
     let _ = fs::remove_file(&overlay_path);
     let elapsed_ms = start.elapsed().as_millis();
 
-    let Ok(output) = out else {
+    let Ok(exit_status) = status else {
         return json!({
             "requested_model": model,
             "ok": false,
             "elapsed_ms": elapsed_ms,
-            "error": "Không đọc được output từ omp.",
+            "error": "Không đọc được trạng thái kết thúc từ omp.",
         });
     };
 
-    let stdout_s = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr_s = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stdout_s = String::from_utf8_lossy(&stdout_bytes).into_owned();
+    let stderr_s = String::from_utf8_lossy(&stderr_bytes).into_owned();
     let parsed = parse_omp_ndjson_events(&stdout_s);
     let (vendor_verified, fallback_detected) = verify_vendor_match(
         model,
@@ -312,12 +333,12 @@ fn run_single_panel_member(
     );
     let model_verified = verify_model_match(model, parsed.actual_model.as_deref());
 
-    let ok = !timed_out && output.status.success() && !parsed.text.trim().is_empty();
+    let ok = !timed_out && exit_status.success() && !parsed.text.trim().is_empty();
     json!({
         "requested_model": model,
         "ok": ok,
         "timed_out": timed_out,
-        "exit_code": output.status.code(),
+        "exit_code": exit_status.code(),
         "elapsed_ms": elapsed_ms,
         "actual_provider": parsed.actual_provider,
         "actual_model": parsed.actual_model,

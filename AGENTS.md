@@ -9,15 +9,12 @@ Rule miền trong `.agent/rules/` nạp theo trigger; không đọc lại nội 
 
 ## Route
 
-- Mặc định `backend/**`, API, EF, gRPC, database, broker -> `backend-specialist`
-- Mặc định `frontend/**`, React, route, query, form, Tailwind -> `frontend-specialist`
-- Main được sửa trực tiếp dưới ngưỡng (<= 4 tệp cùng 1 miền, <= 40 dòng thực đổi, ngoài Vùng Đỏ theo `AI_RULES.md` §6); vượt ngưỡng hoặc đụng Vùng Đỏ phải giao specialist.
-- Không dispatch được specialist thì báo blocker, không tự chuyển sang Main code.
-- Cross-domain hoặc rủi ro cao -> `/orchestrate`
-- Tra cứu một chữ ký, tùy chọn API hoặc trạng thái tệp đơn lẻ Main tự kiểm tra trực tiếp (`lsp`, `context7`, `read_file`). Mọi yêu cầu nghiên cứu chuyên môn chạy theo **một mô hình Nghiên cứu Sâu Vét Cạn 2 Pha (`DEEP`) duy nhất** tại `.agent/skills/research/SKILL.md` (co giãn `1-6` nhánh theo độ rộng bài toán, giữ nguyên Bước 0 `cogain-fast inventory` -> Pha 1 đào sâu xuyên thân hàm không cắt bớt danh mục -> Pha 2 nhánh `Gap-Auditor` độc lập kiểm tra phần bỏ sót). Researcher chỉ đọc, không tạo agent con; Main giữ quyền quyết định.
-- Công cụ CLI & điều tra: ưu tiên gọi thẳng `cogain-fast <subcmd>` (đã cài sẵn trong `$PATH`; chỉ fallback `bash .agent/scripts/cogain-fast.sh` nếu máy chưa cài) cùng `read_file`, `rg`, `jq`; tránh viết `python3 -c` hoặc `node -e` ad-hoc để đọc/lọc mã nguồn hoặc JSON.
-- Review code theo yêu cầu rõ ràng -> skill `code-reviewer` (hoặc `/merge-gate`, `/health` khi user gọi đích danh)
-- Trước khi tạo mới hoặc tái thiết kế lớn màn hình/form/luồng duyệt/báo cáo: đối chiếu `.agent/contracts/archetype-exemplars.json` và kiểm đúng bất biến thuộc archetype bị chạm (màn CRUD/dialog theo mẫu sẵn đi thẳng không cần chạy đủ UX Blueprint 7 điểm; chỉ màn bố cục mới hoặc tái thiết kế lớn mới mở `ux-design-brief.md`); điểm thực sự thuộc Vùng Đỏ chưa có tiền lệ mới đưa vào `Hộp thư Quyết định` (treo riêng nhánh đó, tiếp tục các nhánh độc lập khác).
+- Mặc định `backend/**` -> `backend-specialist`; `frontend/**` -> `frontend-specialist`; cross-domain hoặc rủi ro cao -> `/orchestrate`.
+- Main chỉ tự sửa nhỏ theo đúng ngưỡng `AI_RULES.md` §6; không dispatch được specialist thì treo nhánh đó kèm blocker, không tự vượt ngưỡng.
+- Tra cứu đơn lẻ Main tự đọc (`lsp`, `context7`, `read_file`). Nghiên cứu chuyên môn chạy theo mô hình `DEEP` tại `.agent/skills/research/SKILL.md` (1-6 nhánh + `Gap-Auditor` độc lập); Researcher chỉ đọc, không tạo agent con.
+- Ưu tiên gọi thẳng `cogain-fast <subcmd>` cùng `read_file`, `rg`, `jq`; tránh viết `python3 -c`/`node -e` ad-hoc để đọc/lọc mã nguồn hoặc JSON.
+- Review code khi user yêu cầu rõ -> `code-reviewer` (hoặc `/merge-gate`, `/health`).
+- Trước khi tạo mới/tái thiết kế màn hình, đối chiếu `.agent/contracts/archetype-exemplars.json` (màn CRUD/dialog theo mẫu sẵn đi thẳng; chỉ bố cục mới hoặc tái thiết kế lớn mới mở `ux-design-brief.md`).
 
 Ranh giới ghi: `.agent/contracts/agent-registry.json`, hook `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`).
 Chỉ đọc `.agent/harness/README.md` khi sửa wiring; catalog `.agent/SKILLS.md` và `.agent/workflows/README.md` khi cần tra cứu.
@@ -43,13 +40,10 @@ Không có file thì báo rõ và tra `.agent/workflows/README.md`.
 
 ## Session Policy
 
-Vận hành xuyên suốt (`Human-on-the-Loop`) theo phân tầng Vùng Xanh - Vàng - Đỏ tại `AI_RULES.md` §3: tự nghiên cứu và tự hội tụ mọi quyết định kỹ thuật/khả nghịch, chỉ treo nhánh dính Vùng Đỏ hoặc lỗi công cụ/worktree cục bộ mà không dừng các nhánh độc lập, và nối tiếp ngay sang hạng mục sẵn sàng kế tiếp trong cùng lượt thay vì báo cáo tiến độ rồi dừng.
-Mentor mode chỉ bật bằng `@mentor`; quyền validation, commit và test theo `AI_RULES.md`.
-Phiên làm tính năng (Luồng 1) không tự sửa `.agent/**`; ma sát rule/skill/harness ghi vào `.agent/reports/agent-friction.jsonl`, còn quyết định kiến trúc tổng quát hoặc câu bác bỏ hỏi thừa mà user vừa chốt thì ghi nhẹ 1 dòng qua `cogain-fast feedback add --source user-decision` (bỏ qua quyết định riêng của 1 màn hình/MR) để lọc và kết tinh tập trung trong phiên `/upgrade-agent`.
+Vận hành xuyên suốt (`Human-on-the-Loop`) theo phân tầng Xanh - Vàng - Đỏ tại `AI_RULES.md` §3; nối tiếp hạng mục sẵn sàng kế tiếp trong cùng lượt khi không phải chờ worker nền.
+Mentor mode chỉ bật bằng `@mentor`; quyền validation, commit và test theo `AI_RULES.md` (§2, §4, §8).
+Phiên làm tính năng không tự sửa `.agent/**`; ma sát ghi vào `.agent/reports/agent-friction.jsonl`, còn quyết định kiến trúc tổng quát ghi qua `cogain-fast feedback add --source user-decision` để kết tinh trong `/upgrade-agent`.
 
 ## Commit Messages
 
-- Khi đã được phép commit, commit từng phần hoàn chỉnh đã nghiệm thu, không gộp các phần không liên quan.
-- Commit message ngắn gọn, đủ ý: nêu rõ thay đổi gì và vì sao cần thay đổi.
-- Không đưa LSP, cấu hình riêng, đường dẫn local hoặc vấn đề môi trường cá nhân vào commit message.
-- Các thông tin kiểm tra và giới hạn môi trường chỉ ghi trong báo cáo bàn giao, không ghi trong commit message.
+Khi được phép commit (`AI_RULES.md` §4, §8): commit từng phần hoàn chỉnh, ngắn gọn rõ thay đổi gì và vì sao; không đưa đường dẫn cục bộ hay chi tiết môi trường cá nhân vào commit message.

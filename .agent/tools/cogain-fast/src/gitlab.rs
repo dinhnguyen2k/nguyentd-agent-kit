@@ -150,7 +150,7 @@ fn tag_checklist_heading_re() -> &'static Regex {
 
 fn tag_checklist_item_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\s*-\s+\[([ xX])\]\s+([a-z0-9-]+)\s*$").unwrap())
+    RE.get_or_init(|| Regex::new(r"^\s*-\s+\[([ xX])\]\s+([a-z0-9-]+)(?:\s+\([^)]*\))?\s*$").unwrap())
 }
 
 fn fail_json(message: &str, details: Option<Value>) -> ! {
@@ -1716,6 +1716,12 @@ fn parse_selected_services(description: &str) -> Vec<String> {
     let mut listed = HashSet::new();
     for line in section.lines() {
         let Some(c) = tag_checklist_item_re().captures(line) else {
+            if line.trim_start().starts_with("- [") {
+                tag_fail(&format!(
+                    "Checklist MR có dòng sai định dạng (chỉ chấp nhận `- [x] <service>` hoặc `- [x] <service> (ghi chú)`): `{}`",
+                    line.trim()
+                ));
+            }
             continue;
         };
         let svc = c[2].to_string();
