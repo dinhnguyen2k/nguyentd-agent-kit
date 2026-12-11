@@ -410,7 +410,7 @@ fn has_internal_content(text: &str) -> bool {
     let bytes = text.as_bytes();
     for m in domain_leak_re().find_iter(text) {
         if let Some(&next) = bytes.get(m.end()) {
-            if next.is_ascii_alphanumeric() || next == b'-' {
+            if next.is_ascii_alphanumeric() || next == b'-' || next == b'_' {
                 continue;
             }
         }
@@ -1406,6 +1406,9 @@ mod tests {
 
         let ok2 = concat!("host", ".", "local", "host");
         assert!(!has_internal_content(ok2));
+
+        let ok3 = concat!("listener.", "local", "_addr()");
+        assert!(!has_internal_content(ok3));
     }
 
     #[test]

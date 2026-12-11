@@ -464,8 +464,11 @@ pub fn run_post_edit_tsx_ux_check(
     for chk in checks {
         if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
             let lower = fp.to_ascii_lowercase();
-            if lower.ends_with(".tsx") || lower.ends_with(".jsx") {
+            if lower.ends_with(".tsx") || lower.ends_with(".jsx") || lower.ends_with(".ts") {
                 tsx_paths.push(fp.to_string());
+                if lower.ends_with(".ts") {
+                    continue;
+                }
                 if chk.get("is_full_write").and_then(|v| v.as_bool()) == Some(true) {
                     has_full_write = true;
                 }
@@ -1632,15 +1635,108 @@ pub fn record_lsp_outcome(root: &Path, ok: bool, reason: Option<&str>) {
     record_circuit_outcome_at(root, LSP_CIRCUIT_REL, ok, reason);
 }
 
-pub fn query_warm_lsp_check(root: &Path, files: &[String]) -> Result<Value, String> {
-    let circuit = check_circuit_at(root, WARM_LSP_CIRCUIT_REL);
-    if circuit.get("state").and_then(|v| v.as_str()) == Some("OPEN") {
-        return Err("Warm LSP circuit OPEN".to_string());
+fn detect_warm_lsp_lang(path: &str) -> Option<&'static str> {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".cs") {
+        Some("csharp")
+    } else if lower.ends_with(".ts")
+        || lower.ends_with(".tsx")
+        || lower.ends_with(".js")
+        || lower.ends_with(".jsx")
+        || lower.ends_with(".mts")
+        || lower.ends_with(".cts")
+    {
+        Some("ts")
+    } else {
+        None
     }
-    let port: u16 = std::env::var("COGAIN_LSP_PORT")
+}
+
+fn evaluate_circuit_entry(val: &Value) -> Value {
+    let state = val.get("state").and_then(|v| v.as_str()).unwrap_or("CLOSED");
+    let opened_at = val.get("openedAt").and_then(|v| v.as_u64()).unwrap_or(0) as u128;
+    if state == "OPEN" && opened_at > 0 && now_ms().saturating_sub(opened_at) > LSP_CIRCUIT_TTL_MS {
+        return json!({ "state": "HALF_OPEN", "failures": val["failures"] });
+    }
+    val.clone()
+}
+
+pub(crate) fn check_warm_circuit_lang(root: &Path, lang: &str) -> Value {
+    let p = root.join(WARM_LSP_CIRCUIT_REL);
+    let Ok(raw) = fs::read_to_string(&p) else {
+        return json!({ "state": "CLOSED", "failures": 0 });
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return json!({ "state": "CLOSED", "failures": 0 });
+    };
+    if let Some(entry) = val.get("langs").and_then(|m| m.get(lang)) {
+        evaluate_circuit_entry(entry)
+    } else {
+        json!({ "state": "CLOSED", "failures": 0 })
+    }
+}
+
+pub(crate) fn record_warm_circuit_lang(root: &Path, lang: &str, ok: bool, reason: Option<&str>) {
+    let p = root.join(WARM_LSP_CIRCUIT_REL);
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut doc = fs::read_to_string(&p)
         .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(48991);
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(|v| v.get("langs").and_then(|l| l.as_object()).is_some())
+        .unwrap_or_else(|| json!({ "version": 2, "langs": {} }));
+
+    let mut cur = check_warm_circuit_lang(root, lang);
+    let now = now_ms() as u64;
+    let next = if ok {
+        json!({ "state": "CLOSED", "failures": 0, "updatedAt": now })
+    } else {
+        let fails = cur.get("failures").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+        let state = if fails >= 2 { "OPEN" } else { "HALF_OPEN" };
+        cur["state"] = json!(state);
+        cur["failures"] = json!(fails);
+        cur["lastError"] = json!(reason.unwrap_or("lsp-error"));
+        cur["openedAt"] = json!(now);
+        cur["updatedAt"] = json!(now);
+        cur
+    };
+    if let Some(langs_obj) = doc.get_mut("langs").and_then(|v| v.as_object_mut()) {
+        langs_obj.insert(lang.to_string(), next);
+    }
+    doc["version"] = json!(2);
+    doc["updatedAt"] = json!(now);
+    let _ = fs::write(&p, format!("{}\n", serde_json::to_string_pretty(&doc).unwrap()));
+}
+
+fn record_warm_lsp_friction(root: &Path, lang: &str, target: &str, summary: &str) {
+    let fric_path = root.join(".agent/reports/agent-friction.jsonl");
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let entry = json!({
+        "v": 2,
+        "ts": format!("{ts}"),
+        "kind": "lsp-error",
+        "role": "warm-lsp",
+        "rule_id": format!("warm-lsp-check:{lang}"),
+        "target": target,
+        "summary": summary,
+    });
+    let _ = append_with_rotation(&fric_path, &entry.to_string(), 2 * 1024 * 1024);
+}
+
+fn query_warm_lsp_lang_bucket(
+    root: &Path,
+    port: u16,
+    lang: &str,
+    files: &[String],
+) -> Result<Value, String> {
+    let circuit = check_warm_circuit_lang(root, lang);
+    if circuit.get("state").and_then(|v| v.as_str()) == Some("OPEN") {
+        return Err(format!("Warm LSP circuit OPEN ({lang})"));
+    }
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(400)) {
         Ok(s) => s,
@@ -1650,7 +1746,7 @@ pub fn query_warm_lsp_check(root: &Path, files: &[String]) -> Result<Value, Stri
         }
         Err(e) => {
             let msg = format!("warm lsp unreachable: {e}");
-            record_circuit_outcome_at(root, WARM_LSP_CIRCUIT_REL, false, Some(&msg));
+            record_warm_circuit_lang(root, lang, false, Some(&msg));
             return Err(msg);
         }
     };
@@ -1660,7 +1756,8 @@ pub fn query_warm_lsp_check(root: &Path, files: &[String]) -> Result<Value, Stri
 
         let body = serde_json::to_string(&json!({
             "root": root.to_string_lossy(),
-            "files": files
+            "files": files,
+            "mode": "hook"
         }))
         .unwrap();
         let req = format!(
@@ -1682,6 +1779,7 @@ pub fn query_warm_lsp_check(root: &Path, files: &[String]) -> Result<Value, Stri
         Ok(val) => {
             let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
             let checked = val.get("checked").and_then(|v| v.as_u64()).unwrap_or(0);
+            let warming = val.get("warming").and_then(|v| v.as_bool()).unwrap_or(false);
             let errs = val
                 .get("errors")
                 .and_then(|v| v.as_array())
@@ -1693,6 +1791,7 @@ pub fn query_warm_lsp_check(root: &Path, files: &[String]) -> Result<Value, Stri
                 if line == 0
                     && (msg.contains("LSP server exited")
                         || msg.contains("LSP timeout")
+                        || msg.contains("LSP warmup timeout")
                         || msg.contains("Spawn ")
                         || msg.contains("connect failed"))
                 {
@@ -1701,7 +1800,11 @@ pub fn query_warm_lsp_check(root: &Path, files: &[String]) -> Result<Value, Stri
                     None
                 }
             });
-            let is_infra_failure = (!ok && checked == 0) || infra_err.is_some();
+            // Đang nạp workspace (trong hạn grace) không phải lỗi hỏng server: không cộng lỗi breaker.
+            if warming && checked == 0 && errs.is_empty() {
+                return Ok(val);
+            }
+            let is_infra_failure = (!ok && checked == 0 && !warming) || infra_err.is_some();
             if is_infra_failure {
                 let reason = infra_err
                     .or_else(|| {
@@ -1710,48 +1813,103 @@ pub fn query_warm_lsp_check(root: &Path, files: &[String]) -> Result<Value, Stri
                             .map(|s| s.to_string())
                     })
                     .unwrap_or_else(|| "warm lsp checked=0".to_string());
-                record_circuit_outcome_at(root, WARM_LSP_CIRCUIT_REL, false, Some(&reason));
-                let fric_path = root.join(".agent/reports/agent-friction.jsonl");
-                let ts = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let entry = json!({
-                    "v": 2,
-                    "ts": format!("{ts}"),
-                    "kind": "lsp-error",
-                    "role": "warm-lsp",
-                    "rule_id": "warm-lsp-check",
-                    "target": files.first().cloned().unwrap_or_default(),
-                    "summary": reason,
-                });
-                let _ = append_with_rotation(&fric_path, &entry.to_string(), 2 * 1024 * 1024);
+                record_warm_circuit_lang(root, lang, false, Some(&reason));
+                record_warm_lsp_friction(
+                    root,
+                    lang,
+                    files.first().map(|s| s.as_str()).unwrap_or(""),
+                    &reason,
+                );
                 Err(reason)
             } else {
-                record_circuit_outcome_at(root, WARM_LSP_CIRCUIT_REL, true, None);
+                record_warm_circuit_lang(root, lang, true, None);
                 Ok(val)
             }
         }
         Err(err) => {
-            record_circuit_outcome_at(root, WARM_LSP_CIRCUIT_REL, false, Some(&err));
-            let fric_path = root.join(".agent/reports/agent-friction.jsonl");
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let entry = json!({
-                "v": 2,
-                "ts": format!("{ts}"),
-                "kind": "lsp-error",
-                "role": "warm-lsp",
-                "rule_id": "warm-lsp-check",
-                "target": files.first().cloned().unwrap_or_default(),
-                "summary": err,
-            });
-            let _ = append_with_rotation(&fric_path, &entry.to_string(), 2 * 1024 * 1024);
+            record_warm_circuit_lang(root, lang, false, Some(&err));
+            record_warm_lsp_friction(
+                root,
+                lang,
+                files.first().map(|s| s.as_str()).unwrap_or(""),
+                &err,
+            );
             Err(err)
         }
     }
+}
+
+pub fn query_warm_lsp_check(root: &Path, files: &[String]) -> Result<Value, String> {
+    let port: u16 = std::env::var("COGAIN_LSP_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(48991);
+    query_warm_lsp_check_on_port(root, port, files)
+}
+
+pub(crate) fn query_warm_lsp_check_on_port(
+    root: &Path,
+    port: u16,
+    files: &[String],
+) -> Result<Value, String> {
+    let mut ts_files: Vec<String> = Vec::new();
+    let mut cs_files: Vec<String> = Vec::new();
+    for f in files {
+        match detect_warm_lsp_lang(f) {
+            Some("csharp") => cs_files.push(f.clone()),
+            Some("ts") => ts_files.push(f.clone()),
+            _ => {}
+        }
+    }
+    let mut total_checked: u64 = 0;
+    let mut merged_errors: Vec<Value> = Vec::new();
+    let mut merged_warming: Vec<String> = Vec::new();
+    let mut merged_clean: Vec<String> = Vec::new();
+    let mut any_ok_call = false;
+    let mut last_err: Option<String> = None;
+
+    for (lang, bucket) in [("ts", ts_files), ("csharp", cs_files)] {
+        if bucket.is_empty() {
+            continue;
+        }
+        match query_warm_lsp_lang_bucket(root, port, lang, &bucket) {
+            Ok(val) => {
+                any_ok_call = true;
+                total_checked += val.get("checked").and_then(|v| v.as_u64()).unwrap_or(0);
+                if let Some(arr) = val.get("errors").and_then(|v| v.as_array()) {
+                    merged_errors.extend(arr.iter().cloned());
+                }
+                if let Some(arr) = val.get("warmingFiles").and_then(|v| v.as_array()) {
+                    for s in arr.iter().filter_map(|x| x.as_str()) {
+                        merged_warming.push(s.to_string());
+                    }
+                }
+                if let Some(arr) = val.get("cleanFiles").and_then(|v| v.as_array()) {
+                    for s in arr.iter().filter_map(|x| x.as_str()) {
+                        merged_clean.push(s.to_string());
+                    }
+                }
+            }
+            Err(e) => {
+                if e == "warm lsp not running" {
+                    return Err(e);
+                }
+                last_err = Some(e);
+            }
+        }
+    }
+
+    if !any_ok_call {
+        return Err(last_err.unwrap_or_else(|| "warm lsp no matching files".to_string()));
+    }
+    Ok(json!({
+        "ok": merged_errors.is_empty() && total_checked > 0 && merged_warming.is_empty(),
+        "checked": total_checked,
+        "warming": !merged_warming.is_empty(),
+        "warmingFiles": merged_warming,
+        "cleanFiles": merged_clean,
+        "errors": merged_errors
+    }))
 }
 
 pub fn format_warm_lsp_errors(lsp_resp: &Value, limit: usize) -> String {
@@ -1849,7 +2007,7 @@ pub fn evaluate_staged_diff(root: &Path) -> Result<Vec<String>, String> {
             violations.push(format!("{rel}: {reason}"));
         }
         let lower = rel.to_ascii_lowercase();
-        if (lower.ends_with(".tsx") || lower.ends_with(".jsx")) && !changed_set.is_empty() {
+        if (lower.ends_with(".tsx") || lower.ends_with(".jsx") || lower.ends_with(".ts")) && !changed_set.is_empty() {
             tsx_changed_map.insert(rel.clone(), changed_set);
             tsx_files.push(rel.clone());
         }
@@ -2037,6 +2195,156 @@ mod tests {
         // Chạy xanh thì reset bộ đếm
         assert!(record_session_check_outcome(&root, "p1", cmd, false).is_none());
         assert!(record_session_check_outcome(&root, "p1", cmd, true).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn warm_lsp_circuit_is_isolated_per_language() {
+        let root = temp_lifecycle_root("warm-circuit-lang");
+
+        // Fail csharp twice -> csharp OPEN, ts stays CLOSED
+        record_warm_circuit_lang(&root, "csharp", false, Some("LSP timeout (textDocument/diagnostic)"));
+        assert_eq!(check_warm_circuit_lang(&root, "csharp")["state"], "HALF_OPEN");
+        assert_eq!(check_warm_circuit_lang(&root, "ts")["state"], "CLOSED");
+
+        record_warm_circuit_lang(&root, "csharp", false, Some("LSP timeout (textDocument/diagnostic)"));
+        assert_eq!(check_warm_circuit_lang(&root, "csharp")["state"], "OPEN");
+        assert_eq!(check_warm_circuit_lang(&root, "ts")["state"], "CLOSED");
+        assert_eq!(check_warm_circuit_lang(&root, "ts")["failures"], 0);
+
+        // Success on ts must NOT clear csharp OPEN
+        record_warm_circuit_lang(&root, "ts", true, None);
+        assert_eq!(check_warm_circuit_lang(&root, "csharp")["state"], "OPEN");
+        assert_eq!(check_warm_circuit_lang(&root, "ts")["state"], "CLOSED");
+
+        // Success on csharp closes csharp cleanly
+        record_warm_circuit_lang(&root, "csharp", true, None);
+        assert_eq!(check_warm_circuit_lang(&root, "csharp")["state"], "CLOSED");
+        assert_eq!(check_warm_circuit_lang(&root, "csharp")["failures"], 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn warm_lsp_warming_does_not_trip_breaker_and_ts_survives_csharp_open() {
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let root = temp_lifecycle_root("warm-lsp-mock");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cs_calls = Arc::new(AtomicUsize::new(0));
+        let cs_calls_srv = Arc::clone(&cs_calls);
+
+        let server = std::thread::spawn(move || {
+            // Serve 6 requests:
+            // 1-2: csharp warming (does not trip breaker)
+            // 3-4: mixed batch -> ts ok + csharp warming
+            // 5-6: csharp persistent timeout x2 (opens csharp circuit)
+            // 7: ts ok while csharp is OPEN (csharp request must NOT even reach server!)
+            for _ in 0..7 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let body = req_str.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("{}");
+                let parsed: Value = serde_json::from_str(body).unwrap_or_else(|_| json!({}));
+                assert_eq!(parsed["mode"], "hook", "hook client must send mode=hook");
+                let first = parsed["files"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let resp = if first.ends_with(".cs") {
+                    let c = cs_calls_srv.fetch_add(1, Ordering::SeqCst);
+                    if c < 3 {
+                        json!({
+                            "ok": false,
+                            "checked": 0,
+                            "warming": true,
+                            "warmingFiles": [first],
+                            "cleanFiles": [],
+                            "errors": []
+                        })
+                    } else {
+                        json!({
+                            "ok": false,
+                            "checked": 0,
+                            "warming": false,
+                            "warmingFiles": [],
+                            "cleanFiles": [],
+                            "errors": [{
+                                "file": first,
+                                "line": 0,
+                                "severity": "error",
+                                "message": "LSP warmup timeout (csharp)"
+                            }]
+                        })
+                    }
+                } else {
+                    json!({
+                        "ok": true,
+                        "checked": 1,
+                        "warming": false,
+                        "warmingFiles": [],
+                        "cleanFiles": [first],
+                        "errors": []
+                    })
+                };
+                let payload = serde_json::to_string(&resp).unwrap();
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(http.as_bytes());
+            }
+        });
+
+        // 1-2. Two consecutive cold .cs edits return warming=true and keep csharp circuit CLOSED
+        for _ in 0..2 {
+            let res = query_warm_lsp_check_on_port(&root, port, &["backend/A.cs".to_string()])
+                .expect("warming response must not be treated as error");
+            assert_eq!(res["warming"], true);
+            assert_eq!(res["checked"], 0);
+            assert_eq!(check_warm_circuit_lang(&root, "csharp")["state"], "CLOSED");
+            assert_eq!(check_warm_circuit_lang(&root, "csharp")["failures"], 0);
+        }
+
+        // 3-4. Mixed edit (.ts + .cs): ts checked cleanly while csharp still warming
+        let mixed = query_warm_lsp_check_on_port(
+            &root,
+            port,
+            &["frontend/a.ts".to_string(), "backend/A.cs".to_string()],
+        )
+        .expect("mixed batch must return ts clean result");
+        assert_eq!(mixed["checked"], 1);
+        assert_eq!(mixed["cleanFiles"], json!(["frontend/a.ts"]));
+        assert_eq!(mixed["warmingFiles"], json!(["backend/A.cs"]));
+        assert_eq!(check_warm_circuit_lang(&root, "csharp")["state"], "CLOSED");
+
+        // 5-6. Persistent csharp warmup failure x2 opens ONLY csharp breaker
+        assert!(query_warm_lsp_check_on_port(&root, port, &["backend/A.cs".to_string()]).is_err());
+        assert_eq!(check_warm_circuit_lang(&root, "csharp")["state"], "HALF_OPEN");
+        assert!(query_warm_lsp_check_on_port(&root, port, &["backend/A.cs".to_string()]).is_err());
+        assert_eq!(check_warm_circuit_lang(&root, "csharp")["state"], "OPEN");
+        assert_eq!(check_warm_circuit_lang(&root, "ts")["state"], "CLOSED");
+
+        // 7. Mixed batch while csharp OPEN: csharp skipped by breaker, ts STILL checked cleanly!
+        let ts_only = query_warm_lsp_check_on_port(
+            &root,
+            port,
+            &["frontend/b.ts".to_string(), "backend/B.cs".to_string()],
+        )
+        .expect("ts must still succeed when csharp breaker is OPEN");
+        assert_eq!(ts_only["checked"], 1);
+        assert_eq!(ts_only["cleanFiles"], json!(["frontend/b.ts"]));
+
+        server.join().unwrap();
+        assert_eq!(cs_calls.load(Ordering::SeqCst), 5, "OPEN csharp breaker must skip 6th csharp call");
         let _ = fs::remove_dir_all(&root);
     }
 }

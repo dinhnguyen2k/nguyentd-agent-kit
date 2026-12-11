@@ -19,12 +19,15 @@ write_status() {
 }
 
 should_skip() {
+  local dry_run="${1:-0}" hook="${2:-}"
   # Shell của agent cũng đặt CI=true, nên chỉ nhận diện runner thật qua GITLAB_CI.
   [[ "${COGAIN_WARM_CACHE:-1}" == "0" || -n "${GITLAB_CI:-}" ]] && return 0
+  # post-checkout dùng HEAD cũ làm base (khác merge-base của cổng MR) nên mặc định opt-in qua COGAIN_WARM_CACHE_CHECKOUT=1.
+  [[ "$hook" == "post-checkout" && "${COGAIN_WARM_CACHE_CHECKOUT:-0}" != "1" ]] && return 0
   [[ -e "$(git rev-parse --git-path rebase-merge)" || -e "$(git rev-parse --git-path rebase-apply)" || -e "$(git rev-parse --git-path MERGE_HEAD)" ]] && return 0
   [[ ! -f ".agent/scripts/ci-parity.sh" ]] && return 0
   # Khi chạy nền, bỏ làm nóng nếu cổng submit chưa chờ đủ lâu để dùng cache.
-  [[ "${1:-0}" == "1" ]] || grep -q -- '"--wait-lock"' .agent/tools/cogain-fast/src/gitlab.rs || return 0
+  [[ "$dry_run" == "1" ]] || grep -q -- '"--wait-lock"' .agent/tools/cogain-fast/src/gitlab.rs || return 0
   return 1
 }
 
@@ -122,7 +125,7 @@ for arg in "$@"; do
     hook_args+=("$arg")
   fi
 done
-should_skip "$dry_run" && exit 0
+should_skip "$dry_run" "$hook" && exit 0
 base="$(resolve_base "$hook" "${hook_args[@]}")" || exit 0
 head="$(git rev-parse --verify --quiet HEAD)" || exit 0
 [[ "$base" != "$head" ]] || exit 0

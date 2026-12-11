@@ -4,9 +4,9 @@ use crate::common::{
 };
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Expression, ImportDeclarationSpecifier, JSXAttributeItem, JSXAttributeName, JSXAttributeValue,
-    JSXElement, JSXElementName, JSXExpression, JSXOpeningElement, Program, Statement,
-    VariableDeclarator,
+    BinaryOperator, Expression, ImportDeclarationSpecifier, JSXAttributeItem, JSXAttributeName,
+    JSXAttributeValue, JSXElement, JSXElementName, JSXExpression, JSXOpeningElement, ObjectProperty,
+    Program, PropertyKey, Statement, VariableDeclarator,
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
@@ -80,6 +80,59 @@ impl<'a> Visit<'a> for TagCollector {
             self.tags.insert(n);
         }
         walk::walk_jsx_opening_element(self, it);
+    }
+}
+
+/// Ghi nhận biểu thức có truy cập `.code`/`.name` (vd `item.code`, `x.employee?.name`).
+struct CodeNameMemberCollector {
+    has_code: bool,
+    has_name: bool,
+}
+
+impl<'a> Visit<'a> for CodeNameMemberCollector {
+    fn visit_static_member_expression(&mut self, it: &oxc_ast::ast::StaticMemberExpression<'a>) {
+        match it.property.name.as_str() {
+            "code" | "Code" => self.has_code = true,
+            "name" | "Name" => self.has_name = true,
+            _ => {}
+        }
+        walk::walk_static_member_expression(self, it);
+    }
+}
+
+/// Luật `combobox-code-name-label`: option tự ghép mã và tên vào `label` trong khi Combobox đã tự hiển thị mã.
+struct CodeNameLabelVisitor<'a> {
+    rel: &'a str,
+    code: &'a str,
+    findings: Vec<UiFinding>,
+}
+
+impl<'a> Visit<'a> for CodeNameLabelVisitor<'a> {
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        let is_label = matches!(&property.key, PropertyKey::StaticIdentifier(id) if id.name == "label");
+        let is_concat = match &property.value {
+            Expression::TemplateLiteral(_) => true,
+            Expression::BinaryExpression(b) => b.operator == BinaryOperator::Addition,
+            _ => false,
+        };
+        if is_label && is_concat {
+            let mut members = CodeNameMemberCollector { has_code: false, has_name: false };
+            members.visit_expression(&property.value);
+            if members.has_code && members.has_name {
+                let start = property.span.start as usize;
+                let (line, _) = byte_offset_to_line_col(self.code, start);
+                self.findings.push(UiFinding {
+                    rule_id: "combobox-code-name-label",
+                    severity: "warning",
+                    confidence: "confirmed",
+                    file: self.rel.to_string(),
+                    line,
+                    message: "Combobox/LazyCombobox đã tự hiển thị mã (showCode); label chỉ để tên, truyền mã qua `code` hoặc dùng `toCodeNameOption` (@shared/lib/code-name-option). Giữ ghép chỉ khi dùng CustomSelect/TreeSelect hoặc showCode={false}.".to_string(),
+                    evidence: self.code[start..property.span.end as usize].chars().take(180).collect(),
+                });
+            }
+        }
+        walk::walk_object_property(self, property);
     }
 }
 
@@ -864,7 +917,15 @@ impl<'a> Visit<'a> for UiAstVisitor<'a> {
 
 fn audit_single_tsx(rel: &str, code: &str) -> (&'static str, Vec<UiFinding>) {
     let alloc = Allocator::default();
-    let stype = if rel.to_lowercase().ends_with(".jsx") {
+    let lower = rel.to_ascii_lowercase();
+    // Tệp .ts (hook dựng option dropdown) chỉ chạy luật code-name-label, không chạy luật JSX.
+    let is_ts = lower.ends_with(".ts");
+    if is_ts && !(lower.starts_with("frontend/") || lower.contains("/frontend/")) {
+        return ("ok", Vec::new());
+    }
+    let stype = if is_ts {
+        SourceType::ts()
+    } else if lower.ends_with(".jsx") {
         SourceType::jsx()
     } else {
         SourceType::tsx()
@@ -874,6 +935,11 @@ fn audit_single_tsx(rel: &str, code: &str) -> (&'static str, Vec<UiFinding>) {
         return ("incomplete", Vec::new());
     }
     let program: &Program<'_> = &parsed.program;
+    let mut code_name = CodeNameLabelVisitor { rel, code, findings: Vec::new() };
+    code_name.visit_program(program);
+    if is_ts {
+        return ("ok", code_name.findings);
+    }
     let is_shared = rel.starts_with("frontend/shared/");
     let mut is_react_pdf = false;
     let mut resizable_tables = HashSet::from(["ResizableWrapTable".to_string()]);
@@ -953,6 +1019,7 @@ fn audit_single_tsx(rel: &str, code: &str) -> (&'static str, Vec<UiFinding>) {
         findings: import_findings,
     };
     v.visit_program(program);
+    v.findings.extend(code_name.findings);
     ("ok", v.findings)
 }
 
@@ -1034,12 +1101,12 @@ pub fn run(args: &[String]) -> i32 {
             continue;
         }
         if abs.is_dir() {
-            for f in collect_files(&abs, &[".tsx", ".jsx"], true) {
+            for f in collect_files(&abs, &[".tsx", ".jsx", ".ts"], true) {
                 targets.insert(f);
             }
         } else {
             let lower = abs.to_string_lossy().to_lowercase();
-            if lower.ends_with(".tsx") || lower.ends_with(".jsx") {
+            if lower.ends_with(".tsx") || lower.ends_with(".jsx") || lower.ends_with(".ts") {
                 targets.insert(abs);
             } else {
                 non_tsx_statuses.push(json!({ "file": to_posix_rel(&root, &abs), "status": "not_applicable" }));
@@ -2188,12 +2255,12 @@ pub fn audit_tsx_ux_with_options(
             continue;
         }
         if abs.is_dir() {
-            for f in collect_files(&abs, &[".tsx", ".jsx"], true) {
+            for f in collect_files(&abs, &[".tsx", ".jsx", ".ts"], true) {
                 targets.insert(f);
             }
         } else {
             let lower = abs.to_string_lossy().to_lowercase();
-            if lower.ends_with(".tsx") || lower.ends_with(".jsx") {
+            if lower.ends_with(".tsx") || lower.ends_with(".jsx") || lower.ends_with(".ts") {
                 targets.insert(abs);
             } else {
                 non_tsx_statuses
@@ -2307,4 +2374,31 @@ pub fn format_findings_compact(audit_result: &Value, limit: usize) -> String {
         out = format!("{}...", out.chars().take(897).collect::<String>());
     }
     out
+}
+
+#[cfg(test)]
+mod combobox_code_name_label_tests {
+    use super::audit_single_tsx;
+
+    fn count_findings(path: &str, source: &str) -> usize {
+        let (status, findings) = audit_single_tsx(path, source);
+        assert_eq!(status, "ok");
+        findings.iter().filter(|f| f.rule_id == "combobox-code-name-label").count()
+    }
+
+    #[test]
+    fn flags_code_name_label_in_tsx_and_ts() {
+        assert_eq!(count_findings("frontend/app/form.tsx", "const option = { label: `${item.code} - ${item.name}` };"), 1);
+        assert_eq!(count_findings("frontend/app/use-options.ts", "const option = { label: item.code + ' - ' + item.name };"), 1);
+        assert_eq!(count_findings("frontend/app/table.tsx", "const option = { label: `${item.employee?.code} - ${item.employee?.name}` };"), 1);
+    }
+
+    #[test]
+    fn ignores_name_only_helper_and_incomplete_templates() {
+        assert_eq!(count_findings("frontend/app/form.tsx", "const option = { label: item.name };"), 0);
+        assert_eq!(count_findings("frontend/app/form.tsx", "const option = toCodeNameOption(item, item.id);"), 0);
+        assert_eq!(count_findings("frontend/app/form.tsx", "const option = { label: `${item.code} - unavailable` };"), 0);
+        assert_eq!(count_findings("frontend/app/form.tsx", "const text = [item.code, item.name].join(' - ');"), 0);
+        assert_eq!(count_findings("backend/tools/script.ts", "const option = { label: `${item.code} - ${item.name}` };"), 0);
+    }
 }

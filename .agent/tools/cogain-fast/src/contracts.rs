@@ -1585,6 +1585,10 @@ pub fn run_ci_evidence(args: &[String]) -> i32 {
                             let tname = t["name"].as_str().unwrap_or("");
                             let tfp = t["fingerprint"].as_str().unwrap_or("");
                             let tstat = t["status"].as_str().unwrap_or("fail");
+                            // Chỉ ghi cache marker cho target thực sự chạy (pass/fail); không ghi negative-cache cho target bị blocked/setup.
+                            if tstat != "pass" && tstat != "fail" {
+                                continue;
+                            }
                             let key = format!(
                                 ".agent/reports/ci-parity/cache/{prefix}{}-{tfp}",
                                 tname.replace([':', '/'], "_")
@@ -2130,6 +2134,107 @@ mod tests {
         let node_fp_3 = node_fp(&root);
         assert_ne!(rust_fp_3, rust_fp_1, "Rust fingerprint must change when .tsx changes");
         assert_eq!(rust_fp_3, node_fp_3, "mutated Node vs Rust source_fingerprint mismatch");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ci_evidence_publish_skips_cache_markers_for_blocked_targets() {
+        let root = std::env::temp_dir().join(format!(
+            "cogain-ci-blocked-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let log_dir = root.join(".agent/reports/ci-parity/logs/run-1");
+        fs::create_dir_all(&log_dir).unwrap();
+        let _ = Command::new("git").args(["init", "-q"]).current_dir(&root).status();
+        let _ = Command::new("git")
+            .args(["config", "user.email", "test@local"])
+            .current_dir(&root)
+            .status();
+        let _ = Command::new("git")
+            .args(["config", "user.name", "test"])
+            .current_dir(&root)
+            .status();
+        fs::write(root.join("README.md"), "init\n").unwrap();
+        let _ = Command::new("git").args(["add", "README.md"]).current_dir(&root).status();
+        let _ = Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(&root)
+            .status();
+        fs::write(log_dir.join("scopes.bin"), b"").unwrap();
+        fs::write(log_dir.join("outside.bin"), b"").unwrap();
+        fs::write(log_dir.join("fe_lockfile.log"), b"lockfile error\n").unwrap();
+        fs::write(log_dir.join("fe_hrm.log"), b"blocked by fe:lockfile\n").unwrap();
+
+        let snap_code = run_ci_evidence(&[
+            root.to_string_lossy().to_string(),
+            "snapshot".to_string(),
+            ".agent/reports/ci-parity/logs/run-1".to_string(),
+            "--contracts".to_string(),
+        ]);
+        assert_eq!(snap_code, EXIT_OK);
+
+        assert_eq!(
+            run_ci_evidence(&[
+                root.to_string_lossy().to_string(),
+                "target".to_string(),
+                ".agent/reports/ci-parity/logs/run-1/fe_lockfile.target.json".to_string(),
+                "fe:lockfile".to_string(),
+                "fp_lock".to_string(),
+                "fail".to_string(),
+                ".agent/reports/ci-parity/logs/run-1/fe_lockfile.log".to_string(),
+                "1".to_string(),
+                "1000".to_string(),
+                "".to_string(),
+                "--contracts".to_string(),
+            ]),
+            EXIT_OK
+        );
+        assert_eq!(
+            run_ci_evidence(&[
+                root.to_string_lossy().to_string(),
+                "target".to_string(),
+                ".agent/reports/ci-parity/logs/run-1/fe_hrm.target.json".to_string(),
+                "fe:hrm".to_string(),
+                "fp_hrm".to_string(),
+                "blocked".to_string(),
+                ".agent/reports/ci-parity/logs/run-1/fe_hrm.log".to_string(),
+                "0".to_string(),
+                "0".to_string(),
+                "".to_string(),
+                "--contracts".to_string(),
+            ]),
+            EXIT_OK
+        );
+
+        let pub_code = run_ci_evidence(&[
+            root.to_string_lossy().to_string(),
+            "publish".to_string(),
+            ".agent/reports/ci-parity/logs/run-1".to_string(),
+            ".agent/reports/ci-parity/logs/run-1/source-before.json".to_string(),
+            "deadbeef".to_string(),
+            "HEAD".to_string(),
+            "full".to_string(),
+            "fail".to_string(),
+            ".agent/reports/ci-parity/logs/run-1/scopes.bin".to_string(),
+            ".agent/reports/ci-parity/logs/run-1/outside.bin".to_string(),
+            "--contracts".to_string(),
+        ]);
+        assert_eq!(pub_code, EXIT_OK);
+
+        let cache = root.join(".agent/reports/ci-parity/cache");
+        assert!(
+            cache.join("fe_lockfile-fp_lock.fail").is_file(),
+            "real fail target must still write negative cache marker"
+        );
+        assert!(
+            !cache.join("fe_hrm-fp_hrm.fail").exists() && !cache.join("fe_hrm-fp_hrm.ok").exists(),
+            "blocked target must NOT write fake compile .fail/.ok cache marker"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

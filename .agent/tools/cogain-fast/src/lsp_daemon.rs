@@ -18,6 +18,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_LSP_PORT: u16 = 48991;
+const CSHARP_WARMUP_GRACE_SECS: u64 = 60;
+const TS_WARMUP_GRACE_SECS: u64 = 25;
+const CSHARP_WARMUP_PULL_TIMEOUT_SECS: u64 = 45;
+const TS_WARMUP_PULL_TIMEOUT_SECS: u64 = 20;
+const HOOK_WARMUP_WAIT_CSHARP_MS: u64 = 1500;
+const HOOK_WARMUP_WAIT_TS_MS: u64 = 2500;
+const PUSH_DIAG_TIMEOUT_MS: u64 = 6000;
 
 fn lsp_port() -> u16 {
     std::env::var("COGAIN_LSP_PORT")
@@ -132,6 +139,7 @@ struct LspServerState {
     open_docs: Mutex<HashMap<String, (u64, String)>>, // uri -> (version, sha1)
     supports_pull_diag: AtomicBool,
     initialized: AtomicBool,
+    ready: AtomicBool,
     alive: AtomicBool,
     lang: String,
     root: PathBuf,
@@ -329,6 +337,25 @@ impl LspServerState {
     }
 
     fn get_diagnostics_for(&self, abs_path: &Path) -> Result<Vec<Value>, String> {
+        let is_ready = self.ready.load(Ordering::SeqCst);
+        let pull_timeout = if self.lang == "csharp" {
+            Duration::from_secs(if is_ready { 15 } else { CSHARP_WARMUP_PULL_TIMEOUT_SECS })
+        } else {
+            Duration::from_secs(if is_ready { 12 } else { TS_WARMUP_PULL_TIMEOUT_SECS })
+        };
+        self.get_diagnostics_for_with_timeout(
+            abs_path,
+            pull_timeout,
+            Duration::from_millis(PUSH_DIAG_TIMEOUT_MS),
+        )
+    }
+
+    fn get_diagnostics_for_with_timeout(
+        &self,
+        abs_path: &Path,
+        pull_timeout: Duration,
+        push_timeout: Duration,
+    ) -> Result<Vec<Value>, String> {
         if !self.alive.load(Ordering::SeqCst) {
             return Err("LSP server exited".to_string());
         }
@@ -349,17 +376,13 @@ impl LspServerState {
         let (uri, changed) = self.sync_file(abs_path)?;
 
         if self.supports_pull_diag.load(Ordering::SeqCst) {
-            let pull_timeout = if self.lang == "csharp" {
-                Duration::from_secs(15)
-            } else {
-                Duration::from_secs(12)
-            };
             let res = self.request(
                 "textDocument/diagnostic",
                 json!({ "textDocument": { "uri": uri } }),
                 pull_timeout,
             )?;
             if res.get("kind").and_then(|v| v.as_str()) == Some("unchanged") {
+                self.ready.store(true, Ordering::SeqCst);
                 let guard = self.diagnostics.lock().map_err(|e| e.to_string())?;
                 return Ok(guard.get(&uri).cloned().unwrap_or_default());
             }
@@ -368,35 +391,67 @@ impl LspServerState {
                 if let Ok(mut guard) = self.diagnostics.lock() {
                     guard.insert(uri, items_vec.clone());
                 }
+                self.ready.store(true, Ordering::SeqCst);
                 return Ok(items_vec);
             }
             return Err("Phản hồi textDocument/diagnostic không hợp lệ".to_string());
         }
 
-        if changed || !had_cached {
-            let guard = self.diag_uri_gen.lock().map_err(|e| e.to_string())?;
-            let deadline = Instant::now() + Duration::from_millis(6000);
-            let mut g = guard;
-            while self.alive.load(Ordering::SeqCst)
-                && g.get(&uri).copied().unwrap_or(0) == prev_gen
-            {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                if rem.is_zero() {
-                    break;
-                }
-                let (ng, _) = self
-                    .diag_cvar
-                    .wait_timeout(g, rem)
-                    .map_err(|e| e.to_string())?;
-                g = ng;
+        let diags = wait_push_diagnostics(
+            &self.alive,
+            &self.diag_uri_gen,
+            &self.diag_cvar,
+            &self.diagnostics,
+            &uri,
+            prev_gen,
+            changed,
+            had_cached,
+            push_timeout,
+        )?;
+        self.ready.store(true, Ordering::SeqCst);
+        Ok(diags)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wait_push_diagnostics(
+    alive: &AtomicBool,
+    diag_uri_gen: &Mutex<HashMap<String, u64>>,
+    diag_cvar: &Condvar,
+    diagnostics: &Mutex<HashMap<String, Vec<Value>>>,
+    uri: &str,
+    prev_gen: u64,
+    changed: bool,
+    had_cached: bool,
+    push_timeout: Duration,
+) -> Result<Vec<Value>, String> {
+    if changed || !had_cached {
+        let mut g = diag_uri_gen.lock().map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + push_timeout;
+        while alive.load(Ordering::SeqCst) && g.get(uri).copied().unwrap_or(0) == prev_gen {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break;
             }
+            let (ng, _) = diag_cvar
+                .wait_timeout(g, rem)
+                .map_err(|e| e.to_string())?;
+            g = ng;
         }
-        if !self.alive.load(Ordering::SeqCst) {
+        if !alive.load(Ordering::SeqCst) {
             return Err("LSP server exited while waiting".to_string());
         }
-        let guard = self.diagnostics.lock().map_err(|e| e.to_string())?;
-        Ok(guard.get(&uri).cloned().unwrap_or_default())
+        // Không trả cache cũ hoặc [] khi nội dung vừa đổi/chưa có cache mà server chưa publish generation mới.
+        let cur_gen = g.get(uri).copied().unwrap_or(0);
+        if cur_gen == prev_gen {
+            return Err("LSP timeout (publishDiagnostics: no fresh diagnostics)".to_string());
+        }
     }
+    if !alive.load(Ordering::SeqCst) {
+        return Err("LSP server exited while waiting".to_string());
+    }
+    let guard = diagnostics.lock().map_err(|e| e.to_string())?;
+    Ok(guard.get(uri).cloned().unwrap_or_default())
 }
 
 fn spawn_lsp_server(lang: &str, root: &Path) -> Result<Arc<LspServerState>, String> {
@@ -462,6 +517,7 @@ fn spawn_lsp_server(lang: &str, root: &Path) -> Result<Arc<LspServerState>, Stri
         open_docs: Mutex::new(HashMap::new()),
         supports_pull_diag: AtomicBool::new(false),
         initialized: AtomicBool::new(false),
+        ready: AtomicBool::new(false),
         alive: AtomicBool::new(true),
         lang: lang.to_string(),
         root: root.to_path_buf(),
@@ -548,6 +604,7 @@ fn spawn_lsp_server(lang: &str, root: &Path) -> Result<Arc<LspServerState>, Stri
                             let next = g.get(uri).copied().unwrap_or(0) + 1;
                             g.insert(uri.to_string(), next);
                         }
+                        st_reader.ready.store(true, Ordering::SeqCst);
                         st_reader.diag_cvar.notify_all();
                     }
                 }
@@ -612,8 +669,28 @@ fn current_exe_fingerprint() -> String {
     String::new()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum WarmupStatus {
+    Running,
+    Ready,
+    Failed(String),
+}
+
+struct WarmupSlot {
+    started_at: Instant,
+    state: Mutex<WarmupStatus>,
+    cvar: Condvar,
+}
+
+enum HookServerOutcome {
+    Ready(Arc<LspServerState>),
+    Warming,
+    Error(String),
+}
+
 struct DaemonCtx {
     servers: Mutex<HashMap<String, Arc<LspServerState>>>, // key: "{lang}:{root}"
+    warmups: Mutex<HashMap<String, Arc<WarmupSlot>>>,     // key: "{lang}:{root}"
     spawn_lock: Mutex<()>,
     requests: AtomicU64,
     shutdown: AtomicBool,
@@ -648,7 +725,169 @@ impl DaemonCtx {
         Ok(st)
     }
 
+    fn get_alive_ready(&self, key: &str) -> Option<Arc<LspServerState>> {
+        let guard = self.servers.lock().ok()?;
+        let st = guard.get(key)?;
+        if st.alive.load(Ordering::SeqCst) && st.ready.load(Ordering::SeqCst) {
+            Some(Arc::clone(st))
+        } else {
+            None
+        }
+    }
+
+    /// Đảm bảo mỗi `(root, lang)` chỉ chạy tối đa 1 probe nạp workspace nền với hạn hữu hạn.
+    /// Hook post-edit chờ ngắn (1.5s C# / 2.5s TS) rồi trả `Warming` sớm thay vì treo 18s hay làm bẩn breaker.
+    fn acquire_for_hook(
+        self: &Arc<Self>,
+        lang: &str,
+        root: &Path,
+        sample_abs: &Path,
+    ) -> HookServerOutcome {
+        let canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let key = format!("{lang}:{}", canon.display());
+        if let Some(st) = self.get_alive_ready(&key) {
+            return HookServerOutcome::Ready(st);
+        }
+
+        let grace = Duration::from_secs(if lang == "csharp" {
+            CSHARP_WARMUP_GRACE_SECS
+        } else {
+            TS_WARMUP_GRACE_SECS
+        });
+        let hook_wait = Duration::from_millis(if lang == "csharp" {
+            HOOK_WARMUP_WAIT_CSHARP_MS
+        } else {
+            HOOK_WARMUP_WAIT_TS_MS
+        });
+
+        let (slot, spawned_here) = {
+            let Ok(mut wmap) = self.warmups.lock() else {
+                return HookServerOutcome::Error("warmup lock poisoned".to_string());
+            };
+            if let Some(existing) = wmap.get(&key).cloned() {
+                let st_snapshot = existing
+                    .state
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or(WarmupStatus::Failed("warmup state poisoned".to_string()));
+                match st_snapshot {
+                    WarmupStatus::Running => {
+                        if existing.started_at.elapsed() > grace {
+                            wmap.remove(&key);
+                            return HookServerOutcome::Error(format!(
+                                "LSP warmup timeout ({lang})"
+                            ));
+                        }
+                        (existing, false)
+                    }
+                    WarmupStatus::Failed(err) => {
+                        wmap.remove(&key);
+                        return HookServerOutcome::Error(err);
+                    }
+                    WarmupStatus::Ready => {
+                        // Server cũ từng ready nhưng vừa chết -> dọn slot và tạo probe mới
+                        wmap.remove(&key);
+                        let fresh = Arc::new(WarmupSlot {
+                            started_at: Instant::now(),
+                            state: Mutex::new(WarmupStatus::Running),
+                            cvar: Condvar::new(),
+                        });
+                        wmap.insert(key.clone(), Arc::clone(&fresh));
+                        (fresh, true)
+                    }
+                }
+            } else {
+                let fresh = Arc::new(WarmupSlot {
+                    started_at: Instant::now(),
+                    state: Mutex::new(WarmupStatus::Running),
+                    cvar: Condvar::new(),
+                });
+                wmap.insert(key.clone(), Arc::clone(&fresh));
+                (fresh, true)
+            }
+        };
+
+        if spawned_here {
+            let ctx_bg = Arc::clone(self);
+            let slot_bg = Arc::clone(&slot);
+            let lang_bg = lang.to_string();
+            let root_bg = canon.clone();
+            let sample_bg = sample_abs.to_path_buf();
+            thread::spawn(move || {
+                let pull_to = Duration::from_secs(if lang_bg == "csharp" {
+                    CSHARP_WARMUP_PULL_TIMEOUT_SECS
+                } else {
+                    TS_WARMUP_PULL_TIMEOUT_SECS
+                });
+                let push_to = Duration::from_secs(if lang_bg == "csharp" { 30 } else { 15 });
+                let outcome = match ctx_bg.get_or_spawn(&lang_bg, &root_bg) {
+                    Ok(srv) => match srv.get_diagnostics_for_with_timeout(&sample_bg, pull_to, push_to) {
+                        Ok(_) => {
+                            srv.ready.store(true, Ordering::SeqCst);
+                            WarmupStatus::Ready
+                        }
+                        Err(e) => WarmupStatus::Failed(e),
+                    },
+                    Err(e) => WarmupStatus::Failed(e),
+                };
+                if let Ok(mut st) = slot_bg.state.lock() {
+                    *st = outcome;
+                    slot_bg.cvar.notify_all();
+                }
+            });
+        }
+
+        let deadline = Instant::now() + hook_wait;
+        let Ok(mut st) = slot.state.lock() else {
+            return HookServerOutcome::Error("warmup state poisoned".to_string());
+        };
+        while *st == WarmupStatus::Running {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            let Ok((ng, _)) = slot.cvar.wait_timeout(st, rem) else {
+                return HookServerOutcome::Error("warmup wait error".to_string());
+            };
+            st = ng;
+        }
+        match st.clone() {
+            WarmupStatus::Ready => {
+                drop(st);
+                if let Ok(mut wmap) = self.warmups.lock() {
+                    wmap.remove(&key);
+                }
+                if let Some(srv) = self.get_alive_ready(&key) {
+                    HookServerOutcome::Ready(srv)
+                } else {
+                    HookServerOutcome::Error("LSP server exited after warmup".to_string())
+                }
+            }
+            WarmupStatus::Failed(err) => {
+                drop(st);
+                if let Ok(mut wmap) = self.warmups.lock() {
+                    wmap.remove(&key);
+                }
+                HookServerOutcome::Error(err)
+            }
+            WarmupStatus::Running => {
+                if slot.started_at.elapsed() > grace {
+                    drop(st);
+                    if let Ok(mut wmap) = self.warmups.lock() {
+                        wmap.remove(&key);
+                    }
+                    HookServerOutcome::Error(format!("LSP warmup timeout ({lang})"))
+                } else {
+                    HookServerOutcome::Warming
+                }
+            }
+        }
+    }
+
     fn restart_all(&self) {
+        if let Ok(mut wmap) = self.warmups.lock() {
+            wmap.clear();
+        }
         let drained: Vec<Arc<LspServerState>> = if let Ok(mut guard) = self.servers.lock() {
             guard.drain().map(|(_, st)| st).collect()
         } else {
@@ -670,6 +909,7 @@ impl DaemonCtx {
                     "root": st.root.to_string_lossy(),
                     "alive": st.alive.load(Ordering::SeqCst),
                     "initialized": st.initialized.load(Ordering::SeqCst),
+                    "ready": st.ready.load(Ordering::SeqCst),
                     "pullDiagnostics": st.supports_pull_diag.load(Ordering::SeqCst)
                 }));
             }
@@ -684,11 +924,14 @@ impl DaemonCtx {
         })
     }
 
-    fn handle_check(&self, root: &Path, files: &[String]) -> Value {
+    fn handle_check(self: &Arc<Self>, root: &Path, files: &[String], hook_mode: bool) -> Value {
         if files.is_empty() {
             return json!({
                 "ok": false,
                 "checked": 0,
+                "warming": false,
+                "warmingFiles": [],
+                "cleanFiles": [],
                 "error": "Thiếu danh sách tệp cần kiểm tra. Dùng: cogain-lsp check <file1> [file2...]",
                 "errors": [{
                     "file": "",
@@ -700,6 +943,8 @@ impl DaemonCtx {
         }
         let mut errors = Vec::new();
         let mut checked: usize = 0;
+        let mut warming_files: Vec<String> = Vec::new();
+        let mut clean_files: Vec<String> = Vec::new();
         for f in files {
             if f.starts_with('-') {
                 errors.push(json!({
@@ -728,14 +973,28 @@ impl DaemonCtx {
             let Some(lang) = detect_lang(&rel) else {
                 continue;
             };
-            match self.get_or_spawn(lang, root) {
+            let srv_res = if hook_mode {
+                match self.acquire_for_hook(lang, root, &abs) {
+                    HookServerOutcome::Ready(s) => Ok(s),
+                    HookServerOutcome::Warming => {
+                        warming_files.push(rel);
+                        continue;
+                    }
+                    HookServerOutcome::Error(e) => Err(e),
+                }
+            } else {
+                self.get_or_spawn(lang, root)
+            };
+            match srv_res {
                 Ok(srv) => match srv.get_diagnostics_for(&abs) {
                     Ok(diags) => {
                         checked += 1;
                         let unused_is_error = lang == "ts" && ts_unused_enforced(root, &abs);
+                        let mut file_err_cnt = 0usize;
                         for d in diags {
                             let sev = d.get("severity").and_then(|v| v.as_u64()).unwrap_or(1);
                             if sev == 1 || (unused_is_error && is_ts_unused_diag(&d)) {
+                                file_err_cnt += 1;
                                 let line = d
                                     .pointer("/range/start/line")
                                     .and_then(|v| v.as_u64())
@@ -753,6 +1012,9 @@ impl DaemonCtx {
                                     "message": msg
                                 }));
                             }
+                        }
+                        if file_err_cnt == 0 {
+                            clean_files.push(rel);
                         }
                     }
                     Err(e) => {
@@ -774,7 +1036,7 @@ impl DaemonCtx {
                 }
             }
         }
-        if checked == 0 && errors.is_empty() {
+        if checked == 0 && errors.is_empty() && warming_files.is_empty() {
             errors.push(json!({
                 "file": "",
                 "line": 0,
@@ -783,8 +1045,11 @@ impl DaemonCtx {
             }));
         }
         json!({
-            "ok": errors.is_empty() && checked > 0,
+            "ok": errors.is_empty() && checked > 0 && warming_files.is_empty(),
             "checked": checked,
+            "warming": !warming_files.is_empty(),
+            "warmingFiles": warming_files,
+            "cleanFiles": clean_files,
             "errors": errors
         })
     }
@@ -986,6 +1251,7 @@ fn run_daemon_process(port: u16) -> i32 {
 
     let ctx = Arc::new(DaemonCtx {
         servers: Mutex::new(HashMap::new()),
+        warmups: Mutex::new(HashMap::new()),
         spawn_lock: Mutex::new(()),
         requests: AtomicU64::new(0),
         shutdown: AtomicBool::new(false),
@@ -1063,12 +1329,13 @@ fn run_daemon_process(port: u16) -> i32 {
                         ("POST", "/check") => {
                             let val: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
                             let root_s = val.get("root").and_then(|v| v.as_str()).unwrap_or(".");
+                            let hook_mode = val.get("mode").and_then(|v| v.as_str()) == Some("hook");
                             let files: Vec<String> = val
                                 .get("files")
                                 .and_then(|v| v.as_array())
                                 .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
                                 .unwrap_or_default();
-                            send_http(stream, "200 OK", &c.handle_check(Path::new(root_s), &files));
+                            send_http(stream, "200 OK", &c.handle_check(Path::new(root_s), &files, hook_mode));
                         }
                         ("POST", "/lsp") => {
                             let val: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
@@ -1420,4 +1687,108 @@ pub fn run_mcp(args: &[String]) -> i32 {
         let _ = out.flush();
     }
     EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_diag_timeout_without_publish_never_returns_false_green() {
+        let alive = AtomicBool::new(true);
+        let gen_map = Mutex::new(HashMap::<String, u64>::new());
+        let cvar = Condvar::new();
+        let diags = Mutex::new(HashMap::<String, Vec<Value>>::new());
+
+        let res = wait_push_diagnostics(
+            &alive,
+            &gen_map,
+            &cvar,
+            &diags,
+            "file:///repo/a.ts",
+            0,
+            true,
+            false,
+            Duration::from_millis(30),
+        );
+        assert!(res.is_err(), "no publish must fail instead of returning false-green []");
+        assert!(res.unwrap_err().contains("publishDiagnostics"));
+    }
+
+    #[test]
+    fn push_diag_stale_green_cache_after_edit_never_returns_false_green() {
+        let alive = AtomicBool::new(true);
+        let uri = "file:///repo/a.ts";
+        let gen_map = Mutex::new(HashMap::from([(uri.to_string(), 1u64)]));
+        let cvar = Condvar::new();
+        let diags = Mutex::new(HashMap::from([(uri.to_string(), vec![])]));
+
+        // File previously had cached green [], now changed=true, server fails to publish gen 2
+        let res = wait_push_diagnostics(
+            &alive,
+            &gen_map,
+            &cvar,
+            &diags,
+            uri,
+            1,
+            true,
+            true,
+            Duration::from_millis(30),
+        );
+        assert!(res.is_err(), "edited file without generation advance must not return stale green cache");
+    }
+
+    #[test]
+    fn push_diag_fresh_empty_publish_and_unchanged_fast_path_succeed() {
+        let alive = Arc::new(AtomicBool::new(true));
+        let uri = "file:///repo/a.ts";
+        let gen_map = Arc::new(Mutex::new(HashMap::from([(uri.to_string(), 1u64)])));
+        let cvar = Arc::new(Condvar::new());
+        let diags = Arc::new(Mutex::new(HashMap::from([(
+            uri.to_string(),
+            vec![json!({ "severity": 1, "message": "old error" })],
+        )])));
+
+        // Fast path: unchanged + had_cached returns cached immediately
+        let cached = wait_push_diagnostics(
+            &alive,
+            &gen_map,
+            &cvar,
+            &diags,
+            uri,
+            1,
+            false,
+            true,
+            Duration::from_millis(10),
+        )
+        .expect("unchanged cached file should use fast path");
+        assert_eq!(cached.len(), 1);
+
+        // Fresh publish with [] advancing generation 1 -> 2 must return Ok([])
+        let gen_bg = Arc::clone(&gen_map);
+        let diags_bg = Arc::clone(&diags);
+        let cvar_bg = Arc::clone(&cvar);
+        let uri_bg = uri.to_string();
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            diags_bg.lock().unwrap().insert(uri_bg.clone(), vec![]);
+            gen_bg.lock().unwrap().insert(uri_bg, 2);
+            cvar_bg.notify_all();
+        });
+
+        let fresh = wait_push_diagnostics(
+            &alive,
+            &gen_map,
+            &cvar,
+            &diags,
+            uri,
+            1,
+            true,
+            true,
+            Duration::from_millis(300),
+        )
+        .expect("fresh publish with empty diagnostics must succeed");
+        handle.join().unwrap();
+        assert!(fresh.is_empty());
+    }
 }

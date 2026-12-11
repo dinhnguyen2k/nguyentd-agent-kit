@@ -1133,10 +1133,39 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                         if !errs.is_empty() {
                             notices.push(format!("[warm-lsp]\n{errs}"));
                         }
-                        let is_ok = resp.get("ok").and_then(|v| v.as_bool()) == Some(true);
-                        let checked_cnt = resp.get("checked").and_then(|v| v.as_u64()).unwrap_or(0);
-                        if is_ok && checked_cnt > 0 {
-                            mark_session_files_checked(&root, conv_id, Some(&lsp_targets));
+                        let warming_files: Vec<String> = resp
+                            .get("warmingFiles")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if !warming_files.is_empty() {
+                            notices.push(format!(
+                                "[warm-lsp] Đang nạp workspace (chưa kiểm): {}",
+                                warming_files.join(", ")
+                            ));
+                        }
+                        let clean_files: Vec<String> = resp
+                            .get("cleanFiles")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if !clean_files.is_empty() {
+                            mark_session_files_checked(&root, conv_id, Some(&clean_files));
+                        } else {
+                            let is_ok = resp.get("ok").and_then(|v| v.as_bool()) == Some(true);
+                            let checked_cnt =
+                                resp.get("checked").and_then(|v| v.as_u64()).unwrap_or(0);
+                            if is_ok && checked_cnt > 0 && warming_files.is_empty() {
+                                mark_session_files_checked(&root, conv_id, Some(&lsp_targets));
+                            }
                         }
                     }
                 }

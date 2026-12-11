@@ -122,6 +122,8 @@ now_ms() {
 
 RUNTIME_LOG_DIR=""
 RUNTIME_SLNF=""
+LOG_DIR=""
+EVIDENCE_PUBLISHED=0
 ACTIVE_PIDS=()
 cleanup_runtime() {
   trap '' INT TERM
@@ -145,6 +147,9 @@ cleanup_runtime() {
   fi
   if [[ -n "${RUNTIME_SLNF:-}" && -f "${RUNTIME_SLNF:-}" ]]; then
     rm -f "$RUNTIME_SLNF"
+  fi
+  if (( ! EVIDENCE_PUBLISHED )) && [[ -n "${LOG_DIR:-}" && -d "${LOG_DIR:-}" ]]; then
+    rm -rf "$LOG_DIR"
   fi
 }
 trap cleanup_runtime EXIT
@@ -179,6 +184,8 @@ begin_evidence() {
   else
     flock -n 9 || { echo "ci-parity: lần chạy khác đang giữ khoá $LOCK_FILE; không xếp hàng." >&2; exit 75; }
   fi
+  # Giải ref BASE lại sau khi đã giữ khoá để snapshot, diff, chọn target và fingerprint dùng cùng 1 trạng thái workspace.
+  BASE_SHA="$(git rev-parse --verify --quiet "$BASE^{commit}")" || { echo "ci-parity: ref không hợp lệ: $BASE" >&2; exit 2; }
   LOG_DIR="$(mktemp -d "$OUT_DIR/logs/$(date +%Y%m%d-%H%M%S)-XXXXXXXX")"
   RUN_ID="${LOG_DIR##*/}"
   RUNTIME_LOG_DIR="$(mktemp -d ".agent/scratch/.runtime/ci-parity-$RUN_ID-XXXXXX")"
@@ -188,6 +195,10 @@ begin_evidence() {
   else
     : > "$LOG_DIR/scopes.bin"
   fi
+  : > "$LOG_DIR/outside.bin"
+}
+write_outside_evidence() {
+  (( DRY_RUN )) && return 0
   if [[ ${#OUT_SCOPE_FILES[@]} -gt 0 ]]; then
     printf '%s\0' "${OUT_SCOPE_FILES[@]}" > "$LOG_DIR/outside.bin"
   else
@@ -197,9 +208,13 @@ begin_evidence() {
 publish_evidence() {
   local result
   result="$(evidence publish "$LOG_DIR" "$LOG_DIR/source-before.json" "$BASE_SHA" "$BASE" "$RUN_MODE" "$1" "$LOG_DIR/scopes.bin" "$LOG_DIR/outside.bin")"
+  EVIDENCE_PUBLISHED=1
   evidence retain
   [[ "$result" != source-changed ]] || { echo "ci-parity: source thay đổi trong lần chạy; không chứng nhận pass." >&2; exit 1; }
 }
+
+# Với lượt chạy thật, lấy khoá và chụp source-before TRƯỚC khi đọc diff, chọn target và tính fingerprint.
+(( DRY_RUN )) || begin_evidence
 
 # File đổi so với base: tracked (đã hoặc chưa stage) cộng untracked không bị ignore (NUL-safe cho UTF-8/khoảng trắng).
 mapfile -d '' -t CHANGED < <({ git -c core.quotepath=false diff --name-only -z "$BASE_SHA"; git -c core.quotepath=false ls-files -z --others --exclude-standard; } | LC_ALL=C sort -zu)
@@ -227,11 +242,12 @@ if (( SCOPED_MODE )); then
       OUT_SCOPE_FILES+=("$f")
     fi
   done
+  write_outside_evidence
 
   if [[ ${#IN_SCOPE_FILES[@]} -eq 0 ]] && (( ! BACKEND_ALL )); then
     echo "ci-parity: không có thay đổi nào trong scope đã khai báo: ${SCOPES[*]}" >&2
     echo "ci-parity: các file thay đổi hiện tại nằm ngoài scope (${#OUT_SCOPE_FILES[@]} file)." >&2
-    if (( ! DRY_RUN )); then begin_evidence; publish_evidence not-applicable; fi
+    if (( ! DRY_RUN )); then publish_evidence not-applicable; fi
     exit 2
   fi
 
@@ -259,7 +275,7 @@ else
       exit 2
     fi
     echo "ci-parity: không có thay đổi so với $BASE (${BASE_SHA:0:9})."
-    if (( ! DRY_RUN )); then begin_evidence; publish_evidence not-applicable; fi
+    if (( ! DRY_RUN )); then publish_evidence not-applicable; fi
     exit 0
   fi
 fi
@@ -457,7 +473,7 @@ if [[ ${#T_NAME[@]} -eq 0 ]]; then
     echo "ci-parity: --profile yêu cầu ít nhất một target backend được chọn" >&2
     exit 2
   fi
-  if (( ! DRY_RUN )); then begin_evidence; publish_evidence not-applicable; fi
+  if (( ! DRY_RUN )); then publish_evidence not-applicable; fi
   if (( SCOPED_MODE )); then
     echo "ci-parity: scope '${SCOPES[*]}' không ánh xạ tới bất kỳ target build nào được định nghĩa" >&2
     exit 2
@@ -482,11 +498,27 @@ if (( PROFILE )); then
 fi
 
 HAS_BACKEND=0
+HAS_FRONTEND=0
 HAS_FRONTEND_OR_LOCKFILE=0
 for k in "${T_KIND[@]}"; do
   [[ "$k" == "backend" ]] && HAS_BACKEND=1
+  [[ "$k" == "frontend" ]] && HAS_FRONTEND=1
   [[ "$k" == "frontend" || "$k" == "lockfile" ]] && HAS_FRONTEND_OR_LOCKFILE=1
 done
+
+# Kiểm runner cục bộ một lần sau khi biết target để báo lỗi setup gọn, không ghi negative-cache lỗi compile giả.
+MISSING_RUNNERS=()
+(( HAS_BACKEND )) && [[ ! -f backend/fast-build.sh ]] && MISSING_RUNNERS+=("backend/fast-build.sh")
+(( HAS_FRONTEND )) && [[ ! -f frontend/fast-check.sh ]] && MISSING_RUNNERS+=("frontend/fast-check.sh")
+if [[ ${#MISSING_RUNNERS[@]} -gt 0 ]]; then
+  if (( DRY_RUN )); then
+    echo "ci-parity [setup-warn]: thiếu runner cục bộ: ${MISSING_RUNNERS[*]}" >&2
+  else
+    echo "ci-parity [setup]: thiếu runner cục bộ bắt buộc: ${MISSING_RUNNERS[*]}" >&2
+    echo "ci-parity [setup]: worktree chưa đủ script build/check cục bộ; dừng sớm (exit 2) và không ghi negative-cache lỗi compile giả." >&2
+    exit 2
+  fi
+fi
 
 NODE_VERSION=""
 DOTNET_VERSION=""
@@ -627,8 +659,6 @@ if (( DRY_RUN )); then
   done
   exit 0
 fi
-
-begin_evidence
 
 LOW=()
 if (( ${CI_PARITY_LOW_PRIORITY:-0} )); then
@@ -779,6 +809,22 @@ record_target_result() {
     evidence target "$target_file" "$name" "$fp" fail "$durable_log" "$secs" "$duration_ms" "$target_binlog_ref"
     FAILED=1
   fi
+}
+
+record_blocked_target() {
+  local idx="$1"
+  local reason="$2"
+  local name="${T_NAME[$idx]}"
+  local fp="${T_FP[$idx]}"
+  local target_file="${T_FILE[$idx]}"
+  local safe_name="${name//[:\/]/_}"
+  local runtime_log="$RUNTIME_LOG_DIR/${safe_name}.log"
+  local durable_log="$LOG_DIR/${safe_name}.log"
+
+  mv "$runtime_log" "$durable_log"
+  echo "[blocked] $name (${reason})"
+  evidence target "$target_file" "$name" "$fp" blocked "$durable_log" 0 0 ""
+  FAILED=1
 }
 
 available_mem_mb_ci() {
@@ -974,7 +1020,7 @@ if (( LOCKFILE_FAILED )) && (( ${#FE_IDXS[@]} > 0 )); then
     name="${T_NAME[$i]}"
     runtime_log="$RUNTIME_LOG_DIR/${name//[:\/]/_}.log"
     echo "ci-parity: bỏ qua $name vì fe:lockfile đã thất bại." > "$runtime_log"
-    record_target_result "$i" 1 0
+    record_blocked_target "$i" "fe:lockfile failed"
   done
   FE_IDXS=()
 fi
@@ -991,14 +1037,12 @@ if (( fe_shared )) && (( ${#FE_IDXS[@]} >= 2 )); then
     if (( shared_rc != 0 )); then
       echo "[preflight] fe:shared FAIL ${shared_ms}ms — dừng mở rộng ${#FE_IDXS[@]} app FE"
       tail -n 40 "$shared_log" | sed 's/^/    /'
-      CI_PARITY_SUPPRESS_FAIL_TAIL=1
       for i in "${FE_IDXS[@]}"; do
         name="${T_NAME[$i]}"
         runtime_log="$RUNTIME_LOG_DIR/${name//[:\/]/_}.log"
         cp "$shared_log" "$runtime_log"
-        record_target_result "$i" "$shared_rc" "$shared_ms"
+        record_blocked_target "$i" "fe:shared preflight failed (${shared_ms}ms)"
       done
-      CI_PARITY_SUPPRESS_FAIL_TAIL=0
       FE_IDXS=()
     else
       echo "[preflight] fe:shared PASS ${shared_ms}ms"
