@@ -23,7 +23,8 @@
       ],
       "caution": [
         "TeamLoanService.cs đang có nợ cũ chờ Đường ray 2 dọn: KHÔNG copy `public override GetById/GetAll/GetPaged`, KHÔNG tự sinh mã bằng `_redisAutoIncrement` trong `BeforeCreateAsync`, KHÔNG gọi gRPC snapshot thủ công hay `catch` nuốt lỗi (phải dùng hook `BaseService` + `AggregateSnapshotService` + bật `EnableWorkItemEditGuard`).",
-        "FE team-loan/index.tsx: chỉ tham khảo khung `MasterDetailLayout` + `TableToolbar` + `CustomTable`; KHÔNG sao chép màu Tailwind cứng hoặc bỏ qua `fetching={query.isFetching}` / `ux-design-brief.md`."
+        "FE team-loan/index.tsx: chỉ tham khảo khung `MasterDetailLayout` + `TableToolbar` + `CustomTable`; KHÔNG sao chép `loading={query.isFetching}` (phải tách `loading={query.isLoading} fetching={query.isFetching}`) hoặc màu Tailwind cứng.",
+        "FE use-audit-columns.tsx: đang có nợ ép kiểu kép `as unknown as`; chỉ tham khảo API cột audit, KHÔNG sao chép `as unknown as`."
       ],
       "frontend_exemplars": [
         "frontend/bizdoc/src/routes/_app/team-loan/index.tsx",

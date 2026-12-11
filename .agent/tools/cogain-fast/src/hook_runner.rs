@@ -1961,4 +1961,39 @@ mod tests {
         );
         assert!(!has_active_bg_task_in_transcript_str(finished));
     }
+
+    #[test]
+    fn agy_pretooluse_hook_fails_closed_when_guard_binary_and_script_missing() {
+        let repo_root = resolve_target_root(None).unwrap();
+        let hooks_raw = fs::read_to_string(repo_root.join(".agent/harness/agy/hooks.json")).unwrap();
+        let hooks_val: Value = serde_json::from_str(&hooks_raw).unwrap();
+        let cmd_str = hooks_val
+            .pointer("/cogain-boundary-guard/PreToolUse/0/hooks/0/command")
+            .and_then(|v| v.as_str())
+            .expect("PreToolUse command must exist");
+
+        let empty_dir = std::env::temp_dir().join(format!(
+            "cogain-hook-missing-guard-{}",
+            std::process::id()
+        ));
+        let nested = empty_dir.join("child");
+        fs::create_dir_all(&nested).unwrap();
+
+        let out = std::process::Command::new("sh")
+            .args(["-c", cmd_str])
+            .current_dir(&nested)
+            .env("COGAIN_FAST_BIN", "/nonexistent/cogain-fast-missing")
+            .output()
+            .expect("sh must run PreToolUse command");
+        assert!(out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let parsed: Value = serde_json::from_str(stdout.trim()).expect("hook output must be valid JSON");
+        assert_eq!(parsed.get("decision").and_then(|v| v.as_str()), Some("deny"));
+        assert!(parsed
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .contains("ensure-rust-tools.sh"));
+        let _ = fs::remove_dir_all(&empty_dir);
+    }
 }

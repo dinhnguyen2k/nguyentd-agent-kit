@@ -10,8 +10,10 @@ $ARGUMENTS
 Chỉ chạy trong **Phiên Nâng Cấp Hệ Thống Agent Riêng** khi người dùng yêu cầu nâng cấp `.agent/`, rule, skill hoặc harness.
 Phiên làm tính năng thường (Luồng 1) KHÔNG sửa `.agent/**`; mọi ma sát gặp phải chỉ ghi vào `.agent/reports/agent-friction.jsonl` để xử lý tập trung ở phiên này.
 
-Trong workspace cô lập của `agent-updater`, dùng quyền phiên đã cấp và chỉ đối chiếu các nguồn nối liên kết.
-Không dọn state/log, cài wiring, đồng bộ Agent Kit hay đổi quyền phiên từ workspace này; chạy kiểm tra catalog và ghi `UPGRADE_SUMMARY.json` theo yêu cầu của công cụ.
+Phân tách phạm vi thực thi bắt buộc:
+- **Chế độ kiểm toán chỉ đọc (audit)**: chỉ đọc và phân tích; KHÔNG đổi role, KHÔNG chạy `--snapshot`, KHÔNG `--write-catalog`, KHÔNG dọn log/state hay sửa tệp.
+- **Chế độ nâng cấp cục bộ trong repo (mặc định khi user duyệt sửa rule/skill/tool)**: chỉ sửa đúng hạng mục được duyệt trong repo và chạy kiểm định cục bộ (`validate-system`, `bench-static`, `cargo test`); KHÔNG tự động chạy `prune-state`, `install-harness-wiring.sh`, `sync-kit` ra ngoài repo hay đổi role khi chưa được yêu cầu rõ.
+- **Thao tác ngoài phạm vi repo gốc (`prune-state`, `install-harness-wiring.sh`, `treehouse`, `sync-kit` sang `~/nguyentd-agent-kit`, đổi/xóa role)**: là các bước tách biệt, chỉ chạy từ checkout chính khi người dùng duyệt đích danh; tuyệt đối không chạy từ workspace cô lập của `agent-updater`.
 
 ## Quy Trình 6 Bước Chuẩn
 
@@ -34,8 +36,8 @@ Không dọn state/log, cài wiring, đồng bộ Agent Kit hay đổi quyền p
    - Tỉa gọn prose trùng lặp trong `SKILL.md` / `rules/` / `agents/`, bảo đảm dưới ngưỡng `.agent/contracts/context-budget.json`.
 4. **Kiểm tra toàn hệ thống & đồng bộ catalog**:
    - Chạy `cogain-fast validate-system --write-catalog` (xác nhận `0 error(s)`, kiểm đủ `guard-fixtures.json`, `allowlist`, `archetype-exemplars.json` và `context-budget.json`).
-5. **Đồng bộ wiring harness, worktree & kho Agent Kit**:
+5. **Đồng bộ wiring harness, worktree & kho Agent Kit (chỉ chạy từ checkout chính khi user yêu cầu)**:
    - Chạy `bash .agent/scripts/install-harness-wiring.sh` và `COGAIN_AGENT_ROLE=maintainer cogain-fast treehouse --all` (khi có Treehouse worktree).
-   - Chạy `cogain-fast sync-kit` để tự động lọc khử riêng tư, đồng bộ sang `~/nguyentd-agent-kit` và kiểm định độc lập trên kho kit (chỉ thêm `--commit "<thông điệp>" --push` khi người dùng yêu cầu đẩy lên GitHub).
-6. **Đóng quyền `maintainer` & mở phiên mới**:
+   - Chạy `cogain-fast sync-kit` để tự động lọc khử riêng tư, đồng bộ sang `~/nguyentd-agent-kit` và kiểm định độc lập trên kho kit (chỉ thêm `--commit "<thông điệp>"` / `push` khi người dùng yêu cầu).
+6. **Đóng quyền `maintainer` & mở phiên mới (checkout chính)**:
    - Chạy `.agent/scripts/agent-role.sh clear` để quay về `implementer` và mở phiên làm việc mới để harness nạp hook/profile mới.

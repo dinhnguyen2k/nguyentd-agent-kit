@@ -623,12 +623,16 @@ async function main() {
   throw fail('NOT_RUN', 'Usage: run-ui-gate.cjs capture --plan <plan.json> --out <directory> [--start] [--start-backend] [--ensure-stack] | review --evidence <capture.json> --output <review.json> --reviewer <name> --decision <PASS|FAIL> --image <sha256> --video <sha256> [--finding <category:severity:message>] [--signal <code=category:assessment>]');
 }
 
-main().catch((error) => {
-  const status = error.status || (['MODULE_NOT_FOUND', 'ENOENT'].includes(error.code) ? 'NOT_RUN' : 'FAIL');
-  console.log(JSON.stringify({
-    status,
-    errors: [redactFallback(error.message)],
-    ...(error.diagnostics ? { diagnostics: error.diagnostics } : {}),
-  }));
-  process.exitCode = status === 'PASS' ? 0 : 1;
-});
+if (require.main === module) {
+  main().catch((error) => {
+    const status = error.status || (['MODULE_NOT_FOUND', 'ENOENT'].includes(error.code) ? 'NOT_RUN' : 'FAIL');
+    console.log(JSON.stringify({
+      status,
+      errors: [redactFallback(error.message)],
+      ...(error.diagnostics ? { diagnostics: error.diagnostics } : {}),
+    }));
+    process.exitCode = status === 'PASS' ? 0 : 1;
+  });
+} else {
+  module.exports = { computeUiSourceIdentity, collectSourceFiles, digestUiEvidence, validateUiEvidencePlan };
+}

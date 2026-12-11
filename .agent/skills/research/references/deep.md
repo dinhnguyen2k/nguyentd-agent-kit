@@ -1,6 +1,6 @@
 # Nghiên cứu Sâu 2 Pha (`DEEP`: Vét cạn Đa chiều & Kiểm toán Phần Khuyết)
 
-Mọi yêu cầu nghiên cứu chuyên môn đều vận hành theo chuẩn `DEEP` 2 pha này, chỉ co giãn số nhánh thu thập ở Pha 1 theo độ rộng của bài toán (`1-2` nhánh cho phạm vi một miền/cụm hẹp; `3-6` nhánh trực giao 2 chiều cho bài toán liên phân hệ hoặc toàn kho mã). Mọi quy mô đều giữ nguyên kỷ luật: **Kiểm kê Bước 0 -> Đọc xuyên thân hàm & Không cắt bớt danh mục -> Kiểm toán phần khuyết Pha 2 (`Gap-Auditor`)**.
+Tra cứu đơn lẻ (1 khai báo, 1 tệp, 1 chữ ký) Main đọc trực tiếp qua `lsp`/`read_file` và **không mở `DEEP`**. Các yêu cầu nghiên cứu chuyên môn vận hành theo chuẩn `DEEP` 2 pha này, co giãn số nhánh thu thập ở Pha 1 theo độ rộng bài toán (`1-2` nhánh cho một miền/cụm hẹp; `3-6` nhánh trực giao 2 chiều cho liên phân hệ hoặc toàn kho mã). Pha 2 (`Gap-Auditor`) **bắt buộc** khi nghiên cứu diện rộng, khi có đề xuất thiết kế/tái cấu trúc, hoặc khi chạm giao dịch, phân quyền, đồng thời hay hợp đồng dùng chung.
 
 Main điều phối, giữ quyền quyết định và tổng hợp cuối cùng; `researcher` chỉ đọc/tra cứu theo góc nhìn được giao, không tạo agent con.
 
@@ -22,7 +22,7 @@ Trước khi chia nhánh hoặc kết luận bất kỳ điều gì:
   2. **Nhánh 2 - Kiến trúc Dữ liệu, Aggregate Write, Snapshot & Import/Export Lớn**: `AggregateShape`, `AggregateSynchronizer`, `AggregateSnapshotService`, `ExcelWorkbookStreamReader`, `BulkInsertEntitiesAsync`, `AutoFilter`, EF model validator.
   3. **Nhánh 3 - Nghiệp vụ Cụm Dịch vụ Backend & Messaging/Background Jobs**: các domain service trọng yếu (`ServiceDesk`, `MasterData`, `HR`, `ERP`, `WorkFlow`, `CRM`, `BusinessDocument`), MassTransit consumers, Hangfire/ScheduledTasks, gRPC & Ocelot Gateway.
   4. **Nhánh 4 - Kiến trúc Lõi Frontend (`@cogain/shared`), Auth/Security & Hạ tầng Build/CI**: shared components/hooks/services, `token-manager`/`auth-store`, Redis Pub/Sub logout, RBAC 3 tầng, `vite-*` plugins, `.gitlab/ci/**`.
-  5. **Nhánh 5 - Hệ sinh thái Ứng dụng Frontend & Hạ tầng Điều phối Nội bộ**: các màn hình nghiệp vụ đầu-cuối trên 8 app FE, cùng tài liệu thiết kế/quy trình `.planning/**`, `docs/**`, `.agent/**`.
+  5. **Nhánh 5 - Hệ sinh thái Ứng dụng Frontend & Hạ tầng Điều phối Nội bộ**: các màn hình nghiệp vụ đầu-cuối trên 7 SPA FE và `frontend/shared`, cùng tài liệu thiết kế/quy trình `.planning/**`, `docs/**`, `.agent/**`.
   6. **Nhánh 6 (hoặc tách sang Pha 2) - Phản biện & Trường hợp biên (`Devil's Advocate`)**: kiểm tra `.planning/errors/ERRORS.md`, dữ liệu lịch sử (`legacy`), tương thích ngược và lọc nhiễu số liệu.
 
 **Quy tắc đầu ra**:
@@ -46,5 +46,5 @@ Trước khi chia nhánh hoặc kết luận bất kỳ điều gì:
 ## 4. Điều phối Thực thi & Quy tắc Đọc Đầy Đủ
 
 - **Antigravity (`agy`)**: gọi `swarm` (`action: "add"`, tên `res<đợt>` hoặc `gap<đợt>`), **giữ model mạnh của phiên chính** (bỏ tham số hạ model). Thu đủ báo cáo thì gọi `swarm` (`action: "kill"`).
-- **Cấm kết luận trên đầu ra bị cắt (`truncated`)**: công cụ báo `truncated` thì đọc tệp output đầy đủ hoặc xuất ra `/tmp/` / `.agent/scratch/` và đọc trọn vẹn trước khi tổng hợp.
+- **Cấm kết luận trên đầu ra bị cắt (`truncated`)**: công cụ báo `truncated` thì đọc trực tiếp tệp output có sẵn của công cụ hoặc chia khung `read_file` để đọc trọn vẹn (trong phiên chỉ đọc, không tự tạo tệp tạm mới trong repo; nếu vẫn thiếu bằng chứng thì nêu rõ phần chưa kiểm thay vì suy đoán).
 - **Thứ tự trọng tài**: `runtime source > đặc tả gốc > báo cáo bên ngoài`, cùng mức mạnh bằng chứng (`fact` > `inference`).

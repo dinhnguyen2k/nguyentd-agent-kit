@@ -187,7 +187,6 @@ pub(crate) fn build_omp_panel_args(
     overlay_path: &Path,
     model: &str,
     thinking: &str,
-    prompt: &str,
     allow_read_tools: bool,
 ) -> Vec<String> {
     let mut args = vec![
@@ -215,9 +214,77 @@ pub(crate) fn build_omp_panel_args(
         thinking.to_string(),
         "--mode".to_string(),
         "json".to_string(),
-        prompt.to_string(),
     ]);
     args
+}
+
+pub(crate) fn run_process_with_stdin_timeout(
+    cmd: &mut Command,
+    stdin_payload: &[u8],
+    timeout_secs: u64,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>, bool), String> {
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Không khởi chạy được tiến trình con: {e}"))?;
+
+    // Stream prompt over stdin on a background thread (avoids 128 KB Linux MAX_ARG_STRLEN & 64 KB pipe deadlocks).
+    let payload_owned = stdin_payload.to_vec();
+    let stdin_handle = child.stdin.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut pipe, &payload_owned);
+            drop(pipe);
+        })
+    });
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+            buf
+        })
+    });
+
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(timeout_secs.max(1));
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    break child.wait();
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(e);
+            }
+        }
+    };
+    if let Some(h) = stdin_handle {
+        let _ = h.join();
+    }
+    let stdout_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let exit_status = status.map_err(|e| format!("Không đọc được trạng thái kết thúc: {e}"))?;
+    Ok((exit_status, stdout_bytes, stderr_bytes, timed_out))
 }
 
 fn run_single_panel_member(
@@ -246,81 +313,28 @@ fn run_single_panel_member(
     }
 
     let start = Instant::now();
-    let omp_args = build_omp_panel_args(&overlay_path, model, thinking, prompt, allow_read_tools);
+    let omp_args = build_omp_panel_args(&overlay_path, model, thinking, allow_read_tools);
     let mut cmd = Command::new("omp");
     cmd.args(&omp_args)
         .current_dir(root)
         .env("COGAIN_PANEL_MODE", "1")
         .env_remove("COGAIN_AGENT_ROLE")
-        .env_remove("COGAIN_LEAD_GATE")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env_remove("COGAIN_LEAD_GATE");
 
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = fs::remove_file(&overlay_path);
-            return json!({
-                "requested_model": model,
-                "ok": false,
-                "error": format!("Không khởi chạy được omp: {e}"),
-            });
-        }
-    };
-
-    // Drain stdout/stderr concurrently to avoid 64 KB pipe buffer deadlocks on large NDJSON streams.
-    let stdout_handle = child.stdout.take().map(|mut pipe| {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
-            buf
-        })
-    });
-    let stderr_handle = child.stderr.take().map(|mut pipe| {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
-            buf
-        })
-    });
-
-    let deadline = start + Duration::from_secs(timeout_secs.max(10));
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Ok(st),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    timed_out = true;
-                    let _ = child.kill();
-                    break child.wait();
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(e);
-            }
-        }
-    };
-    let stdout_bytes = stdout_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr_bytes = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+    let run_res = run_process_with_stdin_timeout(&mut cmd, prompt.as_bytes(), timeout_secs.max(10));
     let _ = fs::remove_file(&overlay_path);
     let elapsed_ms = start.elapsed().as_millis();
 
-    let Ok(exit_status) = status else {
-        return json!({
-            "requested_model": model,
-            "ok": false,
-            "elapsed_ms": elapsed_ms,
-            "error": "Không đọc được trạng thái kết thúc từ omp.",
-        });
+    let (exit_status, stdout_bytes, stderr_bytes, timed_out) = match run_res {
+        Ok(res) => res,
+        Err(err) => {
+            return json!({
+                "requested_model": model,
+                "ok": false,
+                "elapsed_ms": elapsed_ms,
+                "error": format!("Không khởi chạy được omp: {err}"),
+            });
+        }
     };
 
     let stdout_s = String::from_utf8_lossy(&stdout_bytes).into_owned();
@@ -579,14 +593,43 @@ mod tests {
     }
 
     #[test]
-    fn build_omp_panel_args_defaults_to_no_tools_and_supports_opt_in_read_tools() {
+    fn build_omp_panel_args_defaults_to_no_tools_and_omits_prompt_from_argv() {
         let overlay = Path::new("/tmp/panel.yml");
-        let default_args = build_omp_panel_args(overlay, "anthropic/claude-opus-5-5", "low", "review", false);
+        let default_args = build_omp_panel_args(overlay, "anthropic/claude-opus-5-5", "low", false);
         assert!(default_args.iter().any(|a| a == "--no-tools"));
         assert!(!default_args.iter().any(|a| a == "--tools"));
 
-        let read_args = build_omp_panel_args(overlay, "anthropic/claude-opus-5-5", "low", "review", true);
+        let read_args = build_omp_panel_args(overlay, "anthropic/claude-opus-5-5", "low", true);
         assert!(read_args.iter().any(|a| a == "--no-tools"));
         assert!(read_args.windows(2).any(|w| w == ["--tools", "read,grep,glob"]));
+    }
+
+    #[test]
+    fn stdin_transport_handles_256kib_utf8_prompt_without_argv_or_pipe_deadlock() {
+        let unit = "Kiểm toán tiếng Việt có dấu 1234567890 — biên tiến trình!\n";
+        let mut payload = String::with_capacity(270 * 1024);
+        while payload.len() < 256 * 1024 {
+            payload.push_str(unit);
+        }
+        let expected_sha = crate::common::sha256_hex(payload.as_bytes());
+        let mut cmd = Command::new("cat");
+        let (status, stdout, stderr, timed_out) =
+            run_process_with_stdin_timeout(&mut cmd, payload.as_bytes(), 15).unwrap();
+        assert!(!timed_out);
+        assert!(status.success());
+        assert!(stderr.is_empty());
+        assert_eq!(stdout.len(), payload.len());
+        assert_eq!(crate::common::sha256_hex(&stdout), expected_sha);
+    }
+
+    #[test]
+    fn stdin_transport_returns_nonzero_exit_without_hanging() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "cat >/dev/null; echo err >&2; exit 42"]);
+        let (status, _stdout, stderr, timed_out) =
+            run_process_with_stdin_timeout(&mut cmd, b"hello", 10).unwrap();
+        assert!(!timed_out);
+        assert_eq!(status.code(), Some(42));
+        assert!(String::from_utf8_lossy(&stderr).contains("err"));
     }
 }

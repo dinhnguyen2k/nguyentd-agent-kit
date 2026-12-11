@@ -2071,4 +2071,66 @@ mod tests {
         assert_eq!(rc, EXIT_OK, "unbound cache should hit across unrelated changes");
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn node_and_rust_ui_source_identity_match_and_skip_dts() {
+        let repo_root = resolve_target_root(None).unwrap();
+        let gate_cjs = repo_root.join(".agent/skills/playwright-skill/run-ui-gate.cjs");
+        assert!(gate_cjs.is_file(), "missing run-ui-gate.cjs");
+
+        let root = std::env::temp_dir().join(format!(
+            "cogain-ui-hash-parity-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let src_dir = root.join("frontend/bizdoc/src");
+        fs::create_dir_all(src_dir.join("node_modules/pkg")).unwrap();
+        fs::write(src_dir.join("App.tsx"), "export const App = () => <div />;").unwrap();
+        fs::write(src_dir.join("vite-env.d.ts"), "/// <reference types=\"vite/client\" />\n").unwrap();
+        fs::write(src_dir.join("node_modules/pkg/index.js"), "module.exports = 1;").unwrap();
+
+        let node_fp = |dir: &Path| -> String {
+            let script = r#"
+                const { computeUiSourceIdentity } = require(process.argv[1]);
+                const res = computeUiSourceIdentity(process.argv[2], ['frontend/bizdoc/src']);
+                process.stdout.write(res.source_fingerprint);
+            "#;
+            let out = Command::new("node")
+                .args(["-e", script, &gate_cjs.to_string_lossy(), &dir.to_string_lossy()])
+                .output()
+                .expect("node must run run-ui-gate.cjs");
+            assert!(out.status.success(), "node stderr: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        let rust_id_1 = compute_source_identity(&root, &["frontend/bizdoc/src".to_string()], None);
+        let rust_fp_1 = rust_id_1["source_fingerprint"].as_str().unwrap().to_string();
+        let node_fp_1 = node_fp(&root);
+        assert_eq!(rust_fp_1, node_fp_1, "initial Node vs Rust source_fingerprint mismatch");
+
+        // Mutating .d.ts must NOT change fingerprint in either implementation
+        fs::write(src_dir.join("vite-env.d.ts"), "declare module '*.svg';\n").unwrap();
+        let rust_fp_2 = compute_source_identity(&root, &["frontend/bizdoc/src".to_string()], None)["source_fingerprint"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let node_fp_2 = node_fp(&root);
+        assert_eq!(rust_fp_2, rust_fp_1, "Rust must ignore .d.ts changes");
+        assert_eq!(node_fp_2, node_fp_1, "Node must ignore .d.ts changes");
+
+        // Mutating real .tsx source MUST change both identically
+        fs::write(src_dir.join("App.tsx"), "export const App = () => <main />;").unwrap();
+        let rust_fp_3 = compute_source_identity(&root, &["frontend/bizdoc/src".to_string()], None)["source_fingerprint"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let node_fp_3 = node_fp(&root);
+        assert_ne!(rust_fp_3, rust_fp_1, "Rust fingerprint must change when .tsx changes");
+        assert_eq!(rust_fp_3, node_fp_3, "mutated Node vs Rust source_fingerprint mismatch");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

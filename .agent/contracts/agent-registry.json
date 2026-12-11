@@ -335,7 +335,7 @@
               "frontend/*/src/routes/**/*.tsx"
             ],
             "pattern": "(?:\\.\\./)+(?!\\.)[^/'\"]+/(?:_components|-components|_hooks|-hooks)/",
-            "message": "Cấm import component/hook nội bộ (_components/-components/_hooks/-hooks) của route khác. Hãy đưa mã dùng chung lên @shared hoặc module chung.",
+            "message": "Cấm import component/hook nội bộ (_components/-components/_hooks/-hooks) của route anh em/khác (chỉ dùng của chính route hiện tại hoặc route tổ tiên). Hãy đưa mã dùng chung lên module chung của app hoặc @shared.",
             "source_feedback": "ESLint route boundary & frontend.md: cấm mượn component/hook nội bộ của route khác; (?!\\.) bỏ qua thư mục nội bộ của route tổ tiên"
           },
           {

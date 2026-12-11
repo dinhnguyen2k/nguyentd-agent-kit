@@ -2818,6 +2818,109 @@
         },
         "tool_name": "Edit"
       }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R2-valid-fe-specialist-edit-existing-test",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "frontend/bizdoc/src/test/foo.test.ts",
+          "new_content": "expect(2).toBe(2);",
+          "old_content": "expect(1).toBe(1);"
+        },
+        "tool_name": "Edit"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
+      "id": "R2-invalid-fe-specialist-create-new-test",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "frontend/bizdoc/src/test/brand-new.test.ts",
+          "new_content": "import { it } from 'vitest'; it('x', () => {});"
+        },
+        "tool_name": "Write"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
+      "id": "R2-invalid-fe-specialist-edit-be-test",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "backend/tests/HR.UnitTests/InsuranceTests.cs",
+          "new_content": "b",
+          "old_content": "a"
+        },
+        "tool_name": "Edit"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
+      "id": "R4-invalid-verifier-write-test",
+      "options": {
+        "agentName": "verifier"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "frontend/bizdoc/src/test/ver.test.ts",
+          "new_content": "export const x = 1;"
+        },
+        "tool_name": "Write"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R10-valid-zod-guid-recommended",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "frontend/bizdoc/src/routes/_app/demo/form.tsx",
+          "new_string": "const idSchema = z.guid().nullable().optional();"
+        },
+        "tool_name": "Edit"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R10-valid-route-optional-recommended",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "frontend/bizdoc/src/routes/_app/demo/index.tsx",
+          "new_string": "const searchSchema = z.object({ keyword: z.string().optional() });"
+        },
+        "tool_name": "Edit"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R10-valid-ancestor-route-hook",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "frontend/bizdoc/src/routes/_app/demo/child/index.tsx",
+          "new_string": "import { useDemo } from '../-hooks/use-demo';"
+        },
+        "tool_name": "Edit"
+      }
     }
   ],
   "description": "Regression fixtures for Cogain Boundary Guard (R1-R7, R9-R10, inline escalation, build-allowed verification, and allowlist TTL).",
