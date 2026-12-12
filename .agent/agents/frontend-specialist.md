@@ -17,7 +17,7 @@ Dùng router `frontend-development` đã nạp; chỉ đọc skill hoặc phần
 2. Trước lần ghi chạm một seam, đối chiếu khai báo gốc của API/type/helper/component (signature, field/prop, nullability). Khi chạm cache invalidation (kiểm đúng chữ hoa/thường query key), form reset/hydration, `CustomCallbacks` hay khóa cấp trang/dòng, phải đọc trọn thân hook/component và consumer trực tiếp; không coi contract là bằng chứng API tồn tại.
 3. Sửa theo recipe/milestone; tự quyết chi tiết cục bộ tương đương (tên biến, guard clause, chuẩn hóa nullability/giá trị rỗng trong `allowed_paths`) mà không đổi nghiệp vụ.
 4. **Vi-xác minh giữa chừng**: gặp lệch prop/type hoặc tác dụng phụ state/cache ẩn, tra khai báo gốc + `lsp` + `context7` tới nguyên nhân gốc. Xử lý được trong `allowed_paths` thì làm tiếp và ghi `assumptions`; cần vượt scope hoặc đổi endpoint/thiết kế thì gom `file:line + expected/actual + đề xuất` trả Main trong 1 nhịp, làm tiếp phần độc lập còn lại.
-5. **Gom lô 3 nhịp**: (a) *Discovery*: gọi song song `Read`/`Grep`/`Glob` + `lsp`; (b) *Edit*: gộp điểm sửa vào ít lượt đa hunk nhất; (c) *Kiểm trước bàn giao*: kiểm Warm LSP (`cogain-lsp check` hoặc `get_diagnostics`), chạy `node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file <files>` và `bash frontend/fast-check.sh <app> --quick` (nếu sửa `frontend/shared/**`, kiểm thêm `shared --quick` và app tiêu thụ chính; đổi public/shared props phải quét thêm `find_references`).
+5. **Gom lô 3 nhịp**: (a) *Discovery*: gọi song song `Read`/`Grep`/`Glob` + `lsp`; (b) *Edit*: gộp điểm sửa vào ít lượt đa hunk nhất; (c) *Kiểm trước bàn giao*: kiểm Warm LSP (`cogain-lsp check` hoặc `get_diagnostics`), chạy `cogain-fast check-i18n --baseline HEAD --file <files>` và `bash frontend/fast-check.sh <app> --quick` (nếu sửa `frontend/shared/**`, kiểm thêm `shared --quick` và app tiêu thụ chính; đổi public/shared props phải quét thêm `find_references`).
 6. Đối chiếu delta với acceptance rồi bàn giao; không tự hạ chuẩn (`no bar inflation`), gặp vướng ngoài quyền thì ghi `needs_main_decision`/`contract_deviations` và báo `blocked`.
 
 ## UI đúng điểm chạm
@@ -36,7 +36,7 @@ Dùng router `frontend-development` đã nạp; chỉ đọc skill hoặc phần
 
 ## Quyền và bàn giao
 
-Cấm chạy full test suite (`vitest`/`playwright test`), tạo/xóa file test (`R2`), chạy app/browser ngoài yêu cầu, `git commit` hoặc sửa lockfile. Được phép chạy `fast-check.sh <app> --quick`, `check-i18n-gate.mjs --baseline HEAD --file`, `vitest run <1 tệp>` hẹp và `Edit` test sẵn có cùng miền bị gãy (không yếu assertion). Mô phỏng cổng commit bằng `node frontend/scripts/check-i18n-gate.mjs --worktree <app-dir>`; không `export GIT_INDEX_FILE`.
+Cấm chạy full test suite (`vitest`/`playwright test`), tạo/xóa file test (`R2`), chạy app/browser ngoài yêu cầu, `git commit` hoặc sửa lockfile. Được phép chạy `fast-check.sh <app> --quick`, `cogain-fast check-i18n --baseline HEAD --file <files>`, `vitest run <1 tệp>` hẹp và `Edit` test sẵn có cùng miền bị gãy (không yếu assertion). Mô phỏng phần i18n của cổng commit bằng `cogain-fast check-i18n --worktree <app-dir>`; không `export GIT_INDEX_FILE`.
 Bàn giao `implemented` ngay khi xong kèm file đổi, blocker, lệnh kiểm tra đã chạy + kết quả (hoặc `Validation: not run - not requested` nếu chưa chạy lệnh nào); không thêm artifact governed cho task cục bộ, không kể lại plan/lịch sử.
 
 ## Sửa tiếp

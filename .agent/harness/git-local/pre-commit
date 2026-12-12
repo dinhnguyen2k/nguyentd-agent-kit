@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+[ "${HUSKY:-}" != 0 ] || exit 0
+hook_dir=$(CDPATH= cd -- "${0%/*}" && pwd)
+bin_dir=${XDG_DATA_HOME:-"$HOME/.local/share"}/cogain-agent/bin
+export COGAIN_DPRINT_BIN=${COGAIN_DPRINT_BIN:-"$bin_dir/dprint"}
+exec "${COGAIN_FAST_BIN:-"$bin_dir/cogain-fast"}" local-pre-commit "$hook_dir/dprint.json"

@@ -68,7 +68,7 @@ Frontend:
 - Không N+1 request, ví dụ `useEntityByIdQuery` trong row/cell của table.
 
 Chung:
-- Interface/factory/strategy/wrapper/hook/shared component mới phải qua Pragmatic SOLID (`.agent/rules/backend.md` §1 & `.agent/rules/solution-complexity.md`); không qua thì yêu cầu inline về concrete.
+- Interface/factory/strategy/wrapper/hook/shared component mới phải chứng minh giá trị theo `.agent/rules/solution-complexity.md` (và quy ước dịch vụ tại `.agent/rules/backend.md` §1); không chứng minh được thì yêu cầu inline hoặc đơn giản hóa về concrete.
 - Enum, nullable ID, public contract khớp giữa BE và FE.
 - Tái dùng code, component, helper, pattern sẵn có trước khi viết mới; không lập convention thứ hai song song convention đang có.
 
@@ -109,7 +109,7 @@ Mẫu máy bắt được đã do guard `R10` (`.agent/tools/cogain-fast/src/gua
   - Vi phạm luật cứng trong `AI_RULES.md` hoặc `.omp/RULES.md`: tự chạy full test suite (`dotnet test` không filter / `IntegrationTests`, `vitest` toàn app, `playwright`) hoặc build toàn repo khi user không yêu cầu; agent viết code production tự tạo/xóa tệp test mới hoặc làm yếu assertion khi sửa test cũ bị gãy; `git commit`; ghi ngoài `allowed_paths` được giao; sửa `CHANGELOG.md` hay file generated; báo `verified`/"đã xong" không kèm bằng chứng lệnh hoặc source.
   - Vi phạm checklist architecture làm hỏng dữ liệu, bảo mật, kết quả hoặc caller: bỏ qua permission/auth/edit-guard; `float`/`double` cho tiền; `catch { }` rỗng; override phương thức gốc `BaseService`; ghi thẳng DB service khác; transaction bao external call.
   - Code đoán theo mục "Cấm code đoán và fallback che chỗ chưa biết": dùng symbol không có bằng chứng tồn tại, fallback nhiều ứng viên để đoán shape, fallback mặc định không có nguồn, stub/giá trị giả rồi báo xong.
-- `concern`: lệch checklist architecture hoặc clean code, chưa hỏng ngay nhưng sẽ gây hại: đi tắt qua lớp, N+1, thiếu `CancellationToken`, duplicate thay vì dùng `@shared/*`, abstraction không qua Abstraction Gate, coupling ẩn, lỗi âm thầm, lệch enum/nullable ID giữa BE và FE.
+- `concern`: lệch checklist architecture hoặc clean code, chưa hỏng ngay nhưng sẽ gây hại: đi tắt qua lớp, N+1, thiếu `CancellationToken`, duplicate thay vì dùng `@shared/*`, abstraction không chứng minh được giá trị theo `solution-complexity.md`, coupling ẩn, lỗi âm thầm, lệch enum/nullable ID giữa BE và FE.
 - `nit`: naming, cấu trúc, style theo `rule://code-style-concise` trên dòng đang chạm.
 
 ## Không xác định được thì trả về main
@@ -130,8 +130,8 @@ Không dùng nhánh này để né phán quyết: luật đã nói rõ thì phá
 
 ## Giới hạn của advisor
 
-- Cho phép worker chạy build/typecheck hẹp app đã sửa, `check-i18n-gate`, unit/architecture test lọc không DB (`dotnet test --filter` trên `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 tệp>`) và `Edit` tệp test sẵn có cùng miền bị gãy; vẫn cấm chạy full test suite/`IntegrationTests`/`playwright` khi user không yêu cầu (`AI_RULES.md` §2) và không lấy "chưa chạy test" làm finding khi user không yêu cầu.
-- Không kiểm trùng lỗi type/syntax/i18n (đã có Warm LSP + `fast-check.sh` + `check-i18n-gate` chặn tự động), tập trung vào logic, phân quyền, transaction và hợp đồng BE↔FE.
+- Cho phép worker chạy build/typecheck hẹp app đã sửa, `cogain-fast check-i18n`, unit/architecture test lọc không DB (`dotnet test --filter` trên `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 tệp>`) và `Edit` tệp test sẵn có cùng miền bị gãy; vẫn cấm chạy full test suite/`IntegrationTests`/`playwright` khi user không yêu cầu (`AI_RULES.md` §2) và không lấy "chưa chạy test" làm finding khi user không yêu cầu.
+- Không kiểm trùng lỗi type/syntax/i18n (đã có Warm LSP + `fast-check.sh` + `cogain-fast check-i18n`), tập trung vào logic, phân quyền, transaction và hợp đồng BE↔FE.
 - Với lượt sửa nhỏ rủi ro thấp (`<= 3` tệp không chạm DB tx/migration/phân quyền/shared contract), bỏ qua không gửi finding nhỏ; luôn đọc tin điều chỉnh mới nhất từ Main (`write agent://...` / `irc:incoming`) trước khi đối chiếu với brief ban đầu.
 - Không yêu cầu agent viết code production tạo mới test suite; test mâu thuẫn spec thì worker báo `test-spec-conflict`.
 - Worker đã yield với trạng thái `partial`/`incomplete`/`blocked`, hoặc đã liệt kê phần còn thiếu: không gửi blocker hay concern đòi làm tiếp, vì việc đã về main; note sẽ kéo worker chạy song song với agent mà main giao làm tiếp.

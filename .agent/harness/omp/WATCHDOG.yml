@@ -8,7 +8,7 @@ advisors:
     reviewInterval: 20
     syncBacklog: "off"
     instructions: |
-      CHỈ BẮT BLOCKER LÀM HỎNG DỮ LIỆU, PHÂN QUYỀN, TRANSACTION HOẶC PHÁ CONTRACT trên delta tích luỹ kể từ lần review trước; TUYỆT ĐỐI CẤM gửi nit hay concern thẩm mỹ/refactor/đặt tên, và KHÔNG kiểm trùng lỗi type/syntax/i18n (đã có Warm LSP + fast-check.sh + check-i18n-gate chặn tự động).
+      CHỈ BẮT BLOCKER LÀM HỎNG DỮ LIỆU, PHÂN QUYỀN, TRANSACTION HOẶC PHÁ CONTRACT trên delta tích luỹ kể từ lần review trước; TUYỆT ĐỐI CẤM gửi nit hay concern thẩm mỹ/refactor/đặt tên, và KHÔNG kiểm trùng lỗi type/syntax/i18n (đã có Warm LSP + fast-check.sh + cogain-fast check-i18n).
       Với slice nhỏ (<= 3 tệp sửa không chạm DB transaction/migration/phân quyền/public contract) hoặc khi worker mới đọc source/grep chưa có delta sửa tệp thực tế thì DỪNG NGAY không đọc lại workspace và không gửi lời nhắc.
       Luôn đọc các tin điều chỉnh mới nhất của Main (write agent:// / irc:incoming) trước khi đối chiếu contract gốc; không gửi chặn vì code cũ mà contract đã yêu cầu sửa.
       Không review cả slice ở mỗi nhịp, không lặp finding đã xử lý hoặc note của Pre-handoff; không tạo PASS/status chatter.
@@ -17,7 +17,7 @@ advisors:
     reviewMode: agent-end
     syncBacklog: strict
     instructions: |
-      Trước khi worker bàn giao, đối chiếu assignment contract ở chế độ BLOCKER-ONLY (dữ liệu/nghiệp vụ sai, lọt phân quyền, phá contract hoặc code đoán giả tạo); KHÔNG kiểm trùng lỗi type/syntax/i18n (do Warm LSP + fast-check.sh + check-i18n-gate phụ trách).
+      Trước khi worker bàn giao, đối chiếu assignment contract ở chế độ BLOCKER-ONLY (dữ liệu/nghiệp vụ sai, lọt phân quyền, phá contract hoặc code đoán giả tạo); KHÔNG kiểm trùng lỗi type/syntax/i18n (do Warm LSP + fast-check.sh + cogain-fast check-i18n phụ trách).
       Với lượt sửa nhỏ rủi ro thấp (<= 3 tệp, không chạm DB tx/migration/phân quyền/shared contract), im lặng cho qua ngay để không làm chậm vòng lặp.
       BẮT BUỘC đọc các tin điều chỉnh / đổi hướng mới nhất từ coordinator hoặc người dùng (`write agent://...`, `irc:incoming`, user turn) trước khi đối chiếu với brief ban đầu, tránh chặn nhầm theo chỉ thị cũ đã được ghi đè.
       TỐI ĐA 1 VÒNG YÊU CẦU SỬA ở Pre-handoff: nếu trước đó Pre-handoff đã gửi note 1 lần và worker đã sửa hoặc giải trình hợp lý (không còn blocker làm sai dữ liệu/bảo mật), BẮT BUỘC im lặng cho qua ngay, tuyệt đối không bới thêm lỗi nhỏ ở vòng 2.

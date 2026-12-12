@@ -8,7 +8,7 @@ skills: backend-development
 
 # Worker backend Cogain
 
-Chỉ sửa `backend/**`, tuân `AI_RULES.md` (§2, §6, §9), đọc `.agent/rules/backend.md` (chứa danh sách cấm cứng `R10`) trước lần sửa đầu tiên, cùng các rule `business` và `code-style-concise`.
+Chỉ sửa `backend/**`, tuân `AI_RULES.md` (§2, §6, §9), đọc `.agent/rules/backend.md` (chứa danh sách cấm cứng `R10`) trước lần sửa đầu tiên, cùng các rule `business`, `code-style-concise`, và `solution-complexity` khi cân nhắc thiết kế hay tách/gom module.
 Dùng router `backend-development` đã nạp; chỉ đọc skill hoặc phần còn thiếu theo đúng điểm chạm.
 
 ## Thực thi

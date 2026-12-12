@@ -4,6 +4,7 @@ use crate::common::{
 };
 use regex::Regex;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::env;
 use std::fs::{self, Permissions};
@@ -403,10 +404,7 @@ fn collect_candidate_paths(project_root: &Path) -> Vec<String> {
     list
 }
 
-fn has_internal_content(text: &str) -> bool {
-    if special_internal_re().is_match(text) {
-        return true;
-    }
+fn has_internal_domain(text: &str) -> bool {
     let bytes = text.as_bytes();
     for m in domain_leak_re().find_iter(text) {
         if let Some(&next) = bytes.get(m.end()) {
@@ -424,6 +422,159 @@ fn has_internal_content(text: &str) -> bool {
         return true;
     }
     false
+}
+
+fn has_internal_content(text: &str) -> bool {
+    special_internal_re().is_match(text) || has_internal_domain(text)
+}
+
+fn extract_rs_strings_and_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0;
+
+    let push_slice = |out: &mut String, start: usize, end: usize| {
+        if let Ok(s) = std::str::from_utf8(&bytes[start..end]) {
+            out.push_str(s);
+        }
+    };
+
+    while i < len {
+        // Line comment: // ...
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            let start = i;
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            push_slice(&mut out, start, i);
+            continue;
+        }
+
+        // Nested block comment: /* ... */
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let start = i;
+            i += 2;
+            let mut depth = 1usize;
+            while i < len && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            push_slice(&mut out, start, i);
+            continue;
+        }
+
+        // Raw string literal: r"...", r#"..."#, br#"..."#, cr#"..."#
+        let prev_is_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        let raw_prefix_end = if !prev_is_ident && bytes[i] == b'r' {
+            Some(i + 1)
+        } else if !prev_is_ident
+            && matches!(bytes[i], b'b' | b'c')
+            && bytes.get(i + 1) == Some(&b'r')
+        {
+            Some(i + 2)
+        } else {
+            None
+        };
+        if let Some(mut j) = raw_prefix_end {
+            let mut hashes = 0usize;
+            while j < len && bytes[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'"') {
+                let start = i;
+                j += 1;
+                while j < len {
+                    if bytes[j] == b'"' {
+                        let mut k = 0usize;
+                        while k < hashes && bytes.get(j + 1 + k) == Some(&b'#') {
+                            k += 1;
+                        }
+                        if k == hashes {
+                            j += 1 + hashes;
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                push_slice(&mut out, start, j);
+                i = j;
+                continue;
+            }
+        }
+
+        // Char literal that contains a quote: '"' or '\"' or '\''
+        if bytes[i] == b'\'' {
+            if bytes.get(i + 1) == Some(&b'\\') {
+                let mut j = i + 2;
+                while j < len && bytes[j] != b'\'' && bytes[j] != b'\n' {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'\'') {
+                    out.push(' ');
+                    i = j + 1;
+                    continue;
+                }
+            } else if bytes.get(i + 1) == Some(&b'"') && bytes.get(i + 2) == Some(&b'\'') {
+                out.push(' ');
+                i += 3;
+                continue;
+            }
+        }
+
+        // Normal string literal: "..."
+        if bytes[i] == b'"' {
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            push_slice(&mut out, start, i);
+            continue;
+        }
+
+        if bytes[i] == b'\n' {
+            out.push('\n');
+        } else if bytes[i] < 0x80 {
+            out.push(' ');
+        }
+        i += 1;
+    }
+
+    out
+}
+
+fn domain_scan_view<'a>(text: &'a str, rel_path: &str) -> Cow<'a, str> {
+    if rel_path.ends_with(".rs") {
+        Cow::Owned(extract_rs_strings_and_comments(text))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn has_internal_content_for_path(text: &str, rel_path: &str) -> bool {
+    if special_internal_re().is_match(text) {
+        return true;
+    }
+    let view = domain_scan_view(text, rel_path);
+    has_internal_domain(&view)
 }
 
 fn posix_dirname(path: &str) -> &str {
@@ -568,8 +719,11 @@ fn scan_leaks(text: &str, rel_path: &str) -> Vec<String> {
     let mut findings = Vec::new();
     let secret_re = secret_leak_re();
     let local_re = local_user_path_re();
+    let domain_view = domain_scan_view(text, rel_path);
+    let mut domain_lines = domain_view.lines();
     for (idx, line) in text.lines().enumerate() {
         let line_no = idx + 1;
+        let domain_line = domain_lines.next().unwrap_or("");
         if secret_re.is_match(line) {
             findings.push(format!("{rel_path}:{line_no}: phát hiện mẫu khóa bí mật/token"));
         }
@@ -579,7 +733,7 @@ fn scan_leaks(text: &str, rel_path: &str) -> Vec<String> {
                 concat!("phát hiện đường dẫn máy cá nhân (/", "home/ hoặc /", "Users/)")
             ));
         }
-        if has_internal_content(line) {
+        if special_internal_re().is_match(line) || has_internal_domain(domain_line) {
             findings.push(format!("{rel_path}:{line_no}: phát hiện tên miền/tài khoản nội bộ"));
         }
     }
@@ -911,7 +1065,7 @@ pub fn run(args: &[String]) -> i32 {
         if text_ext_re().is_match(rel) {
             let raw_str = String::from_utf8_lossy(&out_buf);
             let sanitized = sanitize_text(&raw_str, rel, &project_root);
-            if has_internal_content(&sanitized) {
+            if has_internal_content_for_path(&sanitized, rel) {
                 if dst.exists() {
                     skipped_internal.push(rel.clone());
                     continue;
@@ -1420,5 +1574,35 @@ mod tests {
         );
         let findings = scan_leaks(&sample, ".agent/rules/x.md");
         assert_eq!(findings.len(), 2);
+    }
+
+    #[test]
+    fn scan_leaks_ignores_rust_field_access_but_catches_strings_and_comments() {
+        let clean_rs = concat!(
+            "fn demo(specifier: &Spec, s: &Spec) -> &str {\n",
+            "    let _q = '\"';\n",
+            "    let _a = &specifier.", "local", ";\n",
+            "    let _b = &s.", "local", ";\n",
+            "    specifier.", "local", ".name.as_str()\n",
+            "}\n"
+        );
+        assert!(!has_internal_content_for_path(clean_rs, ".agent/tools/cogain-fast/src/i18n_locale.rs"));
+        assert!(scan_leaks(clean_rs, ".agent/tools/cogain-fast/src/i18n_locale.rs").is_empty());
+
+        let leaky_rs = concat!(
+            "fn demo() {\n",
+            "    let _u = \"https://gitlab.", "local", "/api\";\n",
+            "    let _r = r#\"api.", "internal", "\"#;\n",
+            "    // host printer.", "lan", "\n",
+            "    /* corp.", "internal", " */\n",
+            "}\n"
+        );
+        assert!(has_internal_content_for_path(leaky_rs, ".agent/tools/cogain-fast/src/demo.rs"));
+        let findings = scan_leaks(leaky_rs, ".agent/tools/cogain-fast/src/demo.rs");
+        assert_eq!(findings.len(), 4);
+        assert!(findings[0].contains(":2:"));
+        assert!(findings[1].contains(":3:"));
+        assert!(findings[2].contains(":4:"));
+        assert!(findings[3].contains(":5:"));
     }
 }

@@ -36,13 +36,13 @@ Khi gặp điểm chưa tường minh hoặc doc/comment cũ lệch code, phân 
 - Cấm lệnh phá huỷ DB (drop/truncate/delete hàng loạt) khi không có yêu cầu rõ ràng.
 - Tuyệt đối không để lộ secret/token trong code, log, hay báo cáo.
 - Dependency & Binary: kiểm tra kỹ tên package chống typosquatting, không nhúng CDN lạ, cấm commit binary thực thi (`.exe`, `.dll`, `.so`, `.bat`) khi chưa kiểm tra rõ; chống treo lệnh (không lặp tool + tham số giống nhau quá 3 lần, kill tiến trình treo).
-- Thay đổi phải cục bộ nhỏ nhất và tương thích ngược.
+- Giới hạn thay đổi trong đúng phạm vi cần thiết để giải quyết nguyên nhân gốc, bao gồm các bên chịu ảnh hưởng; giữ nguyên hợp đồng tương thích còn hiệu lực và không sửa lan sang việc không liên quan.
 - Ranh giới vai trò và quyền chạy test: `.agent/contracts/agent-registry.json` và `.agent/tools/cogain-fast/src/guard.rs`, cưỡng chế bằng hook chứ không bằng lời dặn.
 - Quyền dùng dữ liệu thật/seed và trạng thái kiểm định giao diện `PASS`/`FAIL`/`BLOCKED`/`NOT_RUN` theo [cổng UI local](.agent/skills/playwright-skill/sub-skills/ui-visual-gate.md); không làm phát sinh quyền chạy browser/build/test.
 - **Minh chứng video Playwright (bắt buộc)**: mọi lượt kiểm định Playwright (`run-ui-gate.cjs`, `cogain-browser.cjs probe`, `run.js`) phải có video `.webm` + SHA-256 đối soát qua `cogain-fast validate-ui-evidence` theo `ui-visual-gate.md`; cấm báo `PASS` khi thiếu video.
 
 ## 5. Chọn Giải Pháp & Nghiên Cứu Liên Hồi
-Xếp hạng theo correctness, simplicity, robustness, maintainability; không lấy chi phí phát triển (số dòng diff, số bước, token) làm tiêu chí chọn phương án (`.agent/rules/solution-complexity.md`).
+Ưu tiên tính đúng, sự đơn giản, độ bền và khả năng bảo trì; không lấy số dòng sửa, số tệp hay công sức thực hiện làm tiêu chí chọn phương án. Chọn giải pháp ít độ phức tạp nhất đáp ứng đủ yêu cầu hiện tại mà không cắt bỏ bất biến hay ranh giới thiết yếu. Khi so sánh phương án, thêm hoặc bỏ cơ chế, quyết định tách, gộp, chia sẻ hay phản biện thiết kế, đọc [chuẩn độ phức tạp giải pháp](.agent/rules/solution-complexity.md).
 - **Nghiên cứu Liên hồi Thích ứng (`Adaptive Research`)**:
   - Lệch nhỏ cục bộ trong một tệp đơn lẻ: xác minh nhanh tại khai báo gốc + `lsp`/`context7`.
   - Khi chạm **giao dịch DB, bù trừ liên dịch vụ (`Saga` / `Lifecycle` / `Compensation`), đồng bộ bảng con / `Snapshot`, phân quyền, bộ nhớ đệm hoặc hợp đồng dùng chung**: đọc xuyên thân hàm và truy vết đủ caller/callee, không cắt ngang. Với luồng rủi ro cao (Saga/bù trừ, máy trạng thái nhiều bước, tiền/lương), ưu tiên tách policy thuần, kiểm `cogain-fast spec covered|check`, chạy unit test lọc không DB và `cogain-fast panel` (`--no-tools`) khi cần phản biện chéo; CRUD thường, shared hook đơn giản và sửa nhỏ giữ luồng gọn, không viết TLA+.

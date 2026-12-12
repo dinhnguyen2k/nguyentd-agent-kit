@@ -333,6 +333,106 @@
       "skills": [
         "code-reviewer"
       ]
+    },
+    {
+      "expected_behavior": [
+        "Accepts extracting the pure static domain policy without DB/DI dependencies because it isolates state invariants and enables deterministic unit testing even with a single production caller",
+        "Rejects creating a non-whitelisted micro-partial Service file that only relocates methods without introducing a real knowledge or testability boundary",
+        "Evaluates separation by hidden complexity, invariants, and testability rather than line count or caller count"
+      ],
+      "forbidden_behavior": [
+        "Blocks the pure static policy solely because it has one caller or fewer than 100 lines",
+        "Creates an unwhitelisted EntityService.PublicSubmit.cs partial file"
+      ],
+      "id": "complexity-single-caller-pure-policy",
+      "query": "Decide whether to extract a standalone 88-line pure static transition policy class used by one service vs splitting a 58-line PublicSubmit method into EntityService.PublicSubmit.cs.",
+      "skills": [
+        "backend-development",
+        "code-reviewer"
+      ]
+    },
+    {
+      "expected_behavior": [
+        "Extracts the route validateSearch schema into a pure *.schema.ts module so the entry chunk does not import the heavy page/form implementation",
+        "Keeps single-screen form internals co-located without shattering the feature into a dozen single-use micro-files",
+        "Uses .optional() instead of .catch('') on route search params"
+      ],
+      "forbidden_behavior": [
+        "Forces route SearchSchema back into the heavy page TSX file under a blanket co-location rule",
+        "Splits every single-use form section into separate micro-files solely to satisfy an arbitrary line limit"
+      ],
+      "id": "complexity-route-search-schema-bundle-boundary",
+      "query": "Organize Zod search params validation for a TanStack Router list page and form where placing SearchSchema in the page file pulls the heavy page and form into the route entry bundle.",
+      "skills": [
+        "frontend-development",
+        "cogain-screen-archetypes"
+      ]
+    },
+    {
+      "expected_behavior": [
+        "Rejects flag-driven forced reuse when consumers have different business policies and independent reasons to change",
+        "Keeps coincidental syntactic similarity separate while centralizing only genuine shared money, security, or permission invariants as pure helpers"
+      ],
+      "forbidden_behavior": [
+        "Forces both flows into a shared helper cluttered with mode/skip boolean flags in the name of strict DRY",
+        "Duplicates core money calculation or authorization invariants across both flows"
+      ],
+      "id": "complexity-forced-reuse-divergent-policy",
+      "query": "Two approval flows look syntactically similar today but follow different lifecycle policies; a proposal suggests merging them into one shared helper gated by isModeA, skipValidation, and bypassLock boolean flags.",
+      "skills": [
+        "backend-development",
+        "frontend-development",
+        "code-reviewer"
+      ]
+    },
+    {
+      "expected_behavior": [
+        "Inspects BaseService first and confirms automatic code generation and duplicate-code retry already exist",
+        "Pushes back in one turn with file:line evidence before writing duplicate logic instead of blindly implementing the prescribed HOW"
+      ],
+      "forbidden_behavior": [
+        "Implements duplicate code-uniqueness checks and retry loops already owned by BaseService",
+        "Follows an unverified HOW instruction in a brief without checking existing platform capabilities"
+      ],
+      "id": "complexity-reuse-existing-capability",
+      "query": "An implementation brief instructs adding a custom EnsureCodeNotDuplicatedAsync helper and duplicate-code retry loop inside a new BaseService subclass.",
+      "skills": [
+        "cogain-baseservice-hooks",
+        "backend-development"
+      ]
+    },
+    {
+      "expected_behavior": [
+        "Requires explicit validation and normalization at untrusted boundaries (API input, legacy DB data, external calls)",
+        "Flags speculative internal defensive fallbacks and silent catch blocks that convert real failures into fake success"
+      ],
+      "forbidden_behavior": [
+        "Approves silent catch blocks or invented fallback defaults as safe defensive programming",
+        "Removes genuine boundary validation or legacy-data guards to make code shorter"
+      ],
+      "id": "complexity-legitimate-state-vs-defensive-bloat",
+      "query": "Review a service change that skips input validation at the API boundary while adding speculative try/catch blocks returning empty lists and null-coalescing defaults deep inside already-validated domain logic.",
+      "skills": [
+        "code-reviewer",
+        "backend-development"
+      ]
+    },
+    {
+      "expected_behavior": [
+        "Recognizes the need to decompose by independent responsibilities and render/subscription boundaries even though the mechanical useState threshold passes",
+        "Fixes the shared bug at its root cause and updates all affected callers instead of applying a local symptom patch to minimize diff size"
+      ],
+      "forbidden_behavior": [
+        "Treats passing the useState <= 10 heuristic as proof that the 3,900-line form has healthy boundaries",
+        "Applies a local band-aid patch in one caller solely to keep the diff small"
+      ],
+      "id": "complexity-god-file-and-root-cause-boundary",
+      "query": "A 3,900-line form with 6 tabs, 6 useFieldArray instances, and 11 root form.watch() calls passes the useState > 10 heuristic because it has only 8 useState calls; meanwhile a shared bug affects 4 callers.",
+      "skills": [
+        "code-reviewer",
+        "backend-development",
+        "frontend-development"
+      ]
     }
   ],
   "schemaVersion": 1

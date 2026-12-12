@@ -87,7 +87,7 @@ Nâng cấp luật/skill/harness thực hiện theo chu trình 6 bước `/upgra
 
 Toàn bộ 6 vai trò chuẩn (`backend-specialist`, `frontend-specialist`, `test-author`, `verifier`, `researcher`, `reviewer`) dùng chung một thân hồ sơ gốc duy nhất tại `.agent/agents/<name>.md`.
 
-Claude Code: nối đủ symlink `.claude/skills -> ../.agent/skills`, `.claude/rules -> ../.agent/rules`, `.claude/commands -> ../.agent/workflows`, và cả 6 subagent tại `.claude/agents/{backend-specialist,frontend-specialist,test-author,verifier,researcher,reviewer}.md -> ../../.agent/agents/*.md`.
+Claude Code: nối đủ symlink `.claude/skills -> ../.agent/skills`, `.claude/rules/*.md -> ../../.agent/rules/*.md` (chỉ các rule có khai báo `paths:` theo `install-harness-wiring.sh`), `.claude/commands -> ../.agent/workflows`, và cả 6 subagent tại `.claude/agents/{backend-specialist,frontend-specialist,test-author,verifier,researcher,reviewer}.md -> ../../.agent/agents/*.md`.
 Các vai trò cổng kiểm định và điều tra (`verifier`, `reviewer`, `researcher`) không khai báo `Edit`/`Write` trong `tools` nên runtime chặn ghi ngay từ cấp công cụ; các vai trò viết code/test (`backend-specialist`, `frontend-specialist`, `test-author`) chịu sự kiểm soát cứng của `cogain-fast guard` theo `agent-registry.json`.
 
 OMP: cả 6 vai trò (`backend-specialist`, `frontend-specialist`, `test-author`, `verifier`, `researcher`, `reviewer`) được sinh vào `.omp/agents/*.md` bằng cách ghép header mỏng tại `.agent/harness/omp/agents/<name>.md` với thân chung `.agent/agents/<name>.md` qua `install-harness-wiring.sh`.

@@ -1350,7 +1350,16 @@ fn classify_friction_motif(sample: &str) -> (&'static str, &'static str) {
         ("lsp-diagnostics-drift", "L2")
     } else if low.contains("quyền") || low.contains("r1") || low.contains("r4") {
         ("role-boundary-friction", "L2")
-    } else if low.contains("over-engineer") || low.contains("over-egineer") {
+    } else if low.contains("over-engineer")
+        || low.contains("over-egineer")
+        || low.contains("over quá")
+        || low.contains("hình như over")
+        || low.contains("vẽ thừa")
+        || low.contains("chia quá nhiều file")
+        || low.contains("tách quá nhiều file")
+        || low.contains("viết quá nhiều file")
+        || low.contains("quá phức tạp")
+    {
         ("over-engineering-pushback", "L4")
     } else if low.contains("sao không") || low.contains("chưa thấy") || low.contains("chưa tạo") || low.contains("sao dừng") {
         ("incomplete-handoff-or-stop", "L2")
@@ -1888,5 +1897,19 @@ mod tests {
         assert_eq!(mined_two.len(), 1);
         assert_eq!(mined_two[0]["session_count"], 2);
         assert_eq!(mined_two[0]["suggested_layer"], "L2");
+    }
+
+    #[test]
+    fn classify_friction_motif_matches_english_and_vietnamese_over_engineering_pushback() {
+        for sample in [
+            "đang over-engineering chỗ đó rồi",
+            "EnsureCodeNotDuplicatedAsync cái này hình như over rồi",
+            "đừng vẽ thừa lớp bọc ở đây",
+            "viết quá nhiều file cho 1 chức năng đơn giản",
+            "tách quá nhiều file làm quá phức tạp",
+        ] {
+            assert_eq!(classify_friction_motif(sample), ("over-engineering-pushback", "L4"), "sample={sample}");
+        }
+        assert_eq!(classify_friction_motif("đổi tên cột tiêu đề giúp mình"), ("user-correction-turn", "L4"));
     }
 }

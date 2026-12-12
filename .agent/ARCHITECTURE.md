@@ -140,8 +140,8 @@ Quarantined skills are tracked in `.agent/knowledge/skill-governance.json` (with
 
 - `.agents/skills -> ../.agent/skills`
 - `.codex/skills -> ../.agent/skills`
-- `.claude/skills -> ../.agent/skills`
-- `.claude/agents/{verifier,test-author}.md` (subagents with runtime tool restrictions)
+- `.claude/skills -> ../.agent/skills` and `.claude/rules/*.md -> ../../.agent/rules/*.md` (only `paths:`-scoped rules, managed by `.agent/scripts/install-harness-wiring.sh`)
+- `.claude/agents/{backend-specialist,frontend-specialist,test-author,verifier,researcher,reviewer}.md -> ../../.agent/agents/*.md` (`verifier`, `reviewer`, and `researcher` omit write tools)
 - `.omp/agents/*.md` (generated from `.agent/harness/omp/agents/` headers and `.agent/agents/` bodies via `.agent/scripts/install-harness-wiring.sh`)
 - `.agent/harness/ui-ux/` (`run-ui-ux-mcp.sh` / `install-ui-ux-mcp.sh` wrappers delegating UI-UX MCP, `cogain-fast ui` CLI, and post-edit TSX static diagnostics to `cogain-fast`)
 

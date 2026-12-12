@@ -12,10 +12,10 @@ Chỉ đọc mục được router `.agent/rules/frontend.md` chỉ định trư
 - Cấm ép kiểu `as unknown as`, `@ts-ignore`, tắt `eslint-disable react-hooks/exhaustive-deps`, `useEffectEvent` (React 19.1.1), thẻ `<select>` thô (dùng `Select`/`CustomSelect`/`LazyCombobox`) và `import * as ... from 'lucide-react'` (`R10`).
 - Quyền dùng `@shared/permission` và `useHasPermission`; `X-Employee-Id` do interceptor gán.
 - Text dùng locale key đủ `vi`/`en`, không hardcode hoặc fallback text; nhãn nghiệp vụ tiếng Việt tự nhiên, không rò tên kỹ thuật nội bộ.
-- Cấm tự chạy toàn bộ test suite (`vitest`/`playwright test`, `R1`); kiểm type/i18n/build sau khi hoàn tất thay đổi bằng `cogain-lsp check`, `check-i18n-gate.mjs --baseline HEAD --file`, và `bash frontend/fast-check.sh <app> --quick` (hoặc `<app>`). Được chạy `vitest run <1 tệp>` hẹp cho pure helper/hook và `Edit` tệp test sẵn có cùng miền bị chính thay đổi làm gãy; tạo mới bộ test do `test-author` sở hữu (`R2`).
-- Co-location và tổ chức tệp theo Clean Code (`.agent/rules/solution-complexity.md`):
-  - Ưu tiên giữ chung tệp theo tính gắn kết (co-location) cho cùng một màn hình hoặc form (thường gọn trong 2-8 tệp tùy độ lớn chức năng); **CẤM** tách tệp vụn máy móc chỉ để né ngưỡng số dòng.
-  - Chỉ tách tệp con khi có lý do kiến trúc thật: (1) tái sử dụng từ `>= 2` nơi, (2) cần cô lập vùng re-render nặng (`useWatch` bảng con/lịch) hoặc vòng đời độc lập, hoặc (3) một tệp trộn quá nhiều màn hình/trách nhiệm độc lập (`> 10-12 useState` cục bộ rời rạc).
+- Cấm tự chạy toàn bộ test suite (`vitest`/`playwright test`, `R1`); kiểm type/i18n/build sau khi hoàn tất thay đổi bằng `cogain-lsp check`, `cogain-fast check-i18n --baseline HEAD --file <files>`, và `bash frontend/fast-check.sh <app> --quick` (hoặc `<app>`). Được chạy `vitest run <1 tệp>` hẹp cho pure helper/hook và `Edit` tệp test sẵn có cùng miền bị chính thay đổi làm gãy; tạo mới bộ test do `test-author` sở hữu (`R2`).
+- Co-location và ranh giới tách tệp ([solution-complexity.md](../solution-complexity.md)):
+  - Ưu tiên giữ chung tệp theo tính gắn kết cho cùng một màn hình/form (thường gọn trong 2-8 tệp tùy độ lớn); **CẤM** tách tệp vụn máy móc để né ngưỡng số dòng.
+  - Chỉ tách tệp con khi có lý do thực tế: (1) tái sử dụng cùng lý do thay đổi (`>= 2` nơi), (2) cô lập phạm vi render/subscription nặng (`useWatch` bảng con/lịch) hoặc vòng đời độc lập, (3) cô lập đồ thị import/ranh giới đóng gói (vd tách `.schema.ts` cho `validateSearch` của route để không kéo trang nặng vào gói khởi động), hoặc (4) tệp trộn nhiều trách nhiệm độc lập (ngưỡng `> 10-12 useState` chỉ là tín hiệu rà soát, không phải thước đo duy nhất).
 - Code trong `frontend/shared/**` cấm import `@/...` của app; dùng đường dẫn tương đối hoặc `@shared/...`.
 - Package mà `frontend/shared/**` import phải khai trong `frontend/shared/package.json` (`dependencies`, hoặc `peerDependencies` nếu app cung cấp instance), không dựa vào `package.json` gốc.
 - Đổi bất kỳ `package.json` nào thì commit phải kèm `pnpm-lock.yaml` đã cập nhật; agent không ghi lockfile, user chạy `pnpm install` trước. Lockfile chưa khớp thì không push.
@@ -65,7 +65,7 @@ import { ChartContainer } from '@shared/ui/chart';
 - Route dùng `createFileRoute`, search params dùng Zod + `zodValidator`.
 - Thư mục không phải route chấp nhận song song `-components`/`-hooks`/`-utils` (ưu tiên cho route TanStack Router mới) và `_components`/`_hooks`/`_schema`/`_utils` (tương thích code cũ).
 - Không lạm dụng tạo hàng loạt file con lắt nhắt trong `-components`/`_components`, `-hooks`/`_hooks`, `-utils`/`_utils` nếu logic chỉ phục vụ nội bộ một màn hình/form; giữ logic tập trung để dễ theo dõi và bảo trì toàn bộ luồng.
-- Form dùng React Hook Form + `zodResolver`; schema chỉ phục vụ nội bộ 1 form đặt chung trong tệp form (hoặc gộp 1 tệp schema+mapper gọn); chỉ tách `*.schema.ts` riêng khi chia sẻ `>= 2` nơi hoặc logic phức tạp.
+- Form dùng React Hook Form + `zodResolver`; schema nội bộ 1 form đặt chung trong tệp form (hoặc 1 tệp schema+mapper gọn); chỉ tách `*.schema.ts` khi chia sẻ `>= 2` nơi, logic phức tạp, hoặc dùng cho `validateSearch` của route để tránh kéo mã trang vào gói khởi động.
 - Zod 4 dùng `z.guid()` thay cho `.uuid()` khi validate ID .NET; `SearchSchema` của route dùng `.optional()` thay cho `.catch('')`; cấm import `_components`/`-components`/`_hooks`/`-hooks` của route khác (chỉ dùng của chính route hiện tại hoặc route tổ tiên).
 - Schema có thông báo dịch dùng factory nhận `t: TFunction`; form type suy ra bằng `z.infer`.
 - Đổi nguồn `RefDocumentSelector` qua `requestSourceContextChange` và reset trường phụ thuộc.

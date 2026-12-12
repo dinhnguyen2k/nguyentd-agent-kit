@@ -432,6 +432,7 @@ fn verify_control_ref_exists(root: &Path, control_type: &str, control_ref: &str)
             "R10-no-cross-service-data-using"
                 | "R10-missing-static-asset"
                 | "R10-no-micro-partial-service"
+                | "R10-no-separate-print-service"
         ) {
             return Ok(());
         }

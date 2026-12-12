@@ -1255,32 +1255,45 @@ fn check_r10_code_conventions(
         return Some((rule.id, rule.message, rule.mode));
     }
 
-    // Semantic R10: no-micro-partial-service (chỉ chặn tạo file *Service.<Suffix>.cs mới ngoài whitelist)
-    if is_new_file_write && glob_matches("backend/src/Services/**/*.cs", &norm_rel) {
-        if let Some(fname) = Path::new(&norm_rel).file_name().and_then(|s| s.to_str()) {
-            if let Some(stem) = fname.strip_suffix(".cs") {
-                if let Some((_, suffix)) = stem.split_once("Service.") {
-                    if !suffix.is_empty()
-                        && !matches!(suffix, "Method" | "Import" | "Export" | "Excel" | "Print")
-                        && !is_allowlisted(
-                            target_root,
-                            registry,
-                            options,
-                            "R10-no-micro-partial-service",
-                            &norm_rel,
-                            Some(content),
-                        )
-                    {
-                        return Some((
-                            "R10-no-micro-partial-service".to_string(),
-                            format!(
-                                "Cấm tạo file partial Service mới với hậu tố '.{suffix}.cs'. Giữ nghiệp vụ chính trong <Entity>Service.cs và chia `#region`; chỉ tách partial cho hậu tố chuẩn (.Method.cs, .Import.cs, .Export.cs, .Excel.cs, .Print.cs)."
-                            ),
-                            "deny".to_string(),
-                        ));
-                    }
+    // Semantic R10: thống nhất bộ phân loại quy ước Service BE từ staged_backend (ADR-0006)
+    if is_new_file_write {
+        match crate::staged_backend::classify_new_service_path(&norm_rel) {
+            Some(crate::staged_backend::BackendPathViolation::MicroPartialService { suffix }) => {
+                if !is_allowlisted(
+                    target_root,
+                    registry,
+                    options,
+                    "R10-no-micro-partial-service",
+                    &norm_rel,
+                    Some(content),
+                ) {
+                    return Some((
+                        "R10-no-micro-partial-service".to_string(),
+                        format!(
+                            "Cấm tạo file partial Service mới trong `/Implement/` với hậu tố '.{suffix}.cs'. Giữ nghiệp vụ chính trong <Entity>Service.cs và chia `#region`; chỉ tách partial cho hậu tố chuẩn (.Method.cs, .Import.cs, .Export.cs, .Excel.cs, .Print.cs)."
+                        ),
+                        "deny".to_string(),
+                    ));
                 }
             }
+            Some(crate::staged_backend::BackendPathViolation::SeparatePrintService) => {
+                if !is_allowlisted(
+                    target_root,
+                    registry,
+                    options,
+                    "R10-no-separate-print-service",
+                    &norm_rel,
+                    Some(content),
+                ) {
+                    return Some((
+                        "R10-no-separate-print-service".to_string(),
+                        "Không tách interface/service in riêng lẻ (*PrintService.cs / I*PrintService.cs) chỉ cho 1 method. Đặt Print*Async vào <Entity>Service.Print.cs và khai báo trên I<Entity>Service (ADR-0006)."
+                            .to_string(),
+                        "deny".to_string(),
+                    ));
+                }
+            }
+            None => {}
         }
     }
 
@@ -3208,6 +3221,37 @@ mod tests {
             }
         });
         assert!(!evaluate_boundary_payload(&ok_edit, &opts).blocked);
+
+        let ok_grpc_partial = json!({
+            "tool_name": "write_file",
+            "tool_input": {
+                "Path": "backend/src/Services/MasterData/MasterData.API/GrpcServices/MasterDataInfoGrpcService.Employee.cs",
+                "Content": "public partial class MasterDataInfoGrpcService {}\n"
+            }
+        });
+        assert!(!evaluate_boundary_payload(&ok_grpc_partial, &opts).blocked);
+
+        let bad_print_impl = json!({
+            "tool_name": "write_file",
+            "tool_input": {
+                "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderPrintService.cs",
+                "Content": "public class DemoOrderPrintService {}\n"
+            }
+        });
+        let dec_print_impl = evaluate_boundary_payload(&bad_print_impl, &opts);
+        assert!(dec_print_impl.blocked);
+        assert_eq!(dec_print_impl.rule_id.as_deref(), Some("R10-no-separate-print-service"));
+
+        let bad_print_iface = json!({
+            "tool_name": "write_file",
+            "tool_input": {
+                "Path": "backend/src/Services/Demo/Demo.Services/Interfaces/IDemoOrderPrintService.cs",
+                "Content": "public interface IDemoOrderPrintService {}\n"
+            }
+        });
+        let dec_print_iface = evaluate_boundary_payload(&bad_print_iface, &opts);
+        assert!(dec_print_iface.blocked);
+        assert_eq!(dec_print_iface.rule_id.as_deref(), Some("R10-no-separate-print-service"));
     }
 
     #[test]

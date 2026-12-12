@@ -2520,6 +2520,109 @@
       }
     },
     {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-micro-partial-service",
+      "id": "R10-invalid-two-level-partial-service-write",
+      "payload": {
+        "tool_input": {
+          "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
+          "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderService.Import.Parsing.cs"
+        },
+        "tool_name": "write_file"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R10-valid-partial-service-export-write",
+      "payload": {
+        "tool_input": {
+          "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
+          "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderService.Export.cs"
+        },
+        "tool_name": "write_file"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R10-valid-partial-service-excel-write",
+      "payload": {
+        "tool_input": {
+          "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
+          "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderService.Excel.cs"
+        },
+        "tool_name": "write_file"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R10-valid-partial-service-print-write",
+      "payload": {
+        "tool_input": {
+          "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
+          "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderService.Print.cs"
+        },
+        "tool_name": "write_file"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R10-valid-grpc-service-and-partial-outside-implement",
+      "payload": {
+        "tool_input": {
+          "Content": "namespace MasterData.API.GrpcServices; public partial class MasterDataInfoGrpcService {}\n",
+          "Path": "backend/src/Services/MasterData/MasterData.API/GrpcServices/MasterDataInfoGrpcService.Employee.cs"
+        },
+        "tool_name": "write_file"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-separate-print-service",
+      "id": "R10-invalid-separate-print-service-impl-write",
+      "payload": {
+        "tool_input": {
+          "Content": "namespace Demo.Services; public class DemoOrderPrintService {}\n",
+          "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderPrintService.cs"
+        },
+        "tool_name": "write_file"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R10-no-separate-print-service",
+      "id": "R10-invalid-separate-print-service-interface-write",
+      "payload": {
+        "tool_input": {
+          "Content": "namespace Demo.Services; public interface IDemoOrderPrintService {}\n",
+          "Path": "backend/src/Services/Demo/Demo.Services/Interfaces/IDemoOrderPrintService.cs"
+        },
+        "tool_name": "write_file"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R10-valid-generic-print-service-name",
+      "payload": {
+        "tool_input": {
+          "Content": "namespace Demo.Services; public class PrintService {}\n",
+          "Path": "backend/src/Services/Demo/Demo.Services/Implement/PrintService.cs"
+        },
+        "tool_name": "write_file"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R10-valid-edit-existing-separate-print-service",
+      "payload": {
+        "tool_input": {
+          "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderPrintService.cs",
+          "Replacement": "public void Print() { /* ok */ }",
+          "Target": "public void Print() {}"
+        },
+        "tool_name": "edit_file"
+      }
+    },
+    {
       "expected_decision": "allow",
       "id": "R5-valid-mr-submit-heredoc-appsettings",
       "payload": {

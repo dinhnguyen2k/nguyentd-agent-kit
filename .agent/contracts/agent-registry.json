@@ -3,7 +3,7 @@
   "version": 3,
   "invariants": {
     "test_authorship_separation": "Creating new test suites belongs to `test-author` only (`R2`). Coding specialists and Main (under small-edit threshold) may run filtered non-DB unit/architecture tests (`dotnet test --filter` on `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 file>`) and `Edit` an existing in-domain test file broken by the current change without weakening assertions. Enforced at runtime by `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`, rules R1/R2).",
-    "execution_role_separation": "Agent được phép và nên chạy kiểm tra biên dịch/kiểu/i18n phạm vi hẹp sau khi hoàn tất sửa mã (frontend/fast-check.sh <app> --quick hoặc <app>, node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file ..., backend/fast-build.sh <Svc>.API.csproj, hoặc .agent/scripts/ci-parity.sh cuối đợt). Full test suites/`IntegrationTests`/Playwright vẫn chỉ dành cho verifier/test-author qua luật R1; lệnh DB phá huỷ (R6), ghi DB ngoài dev (R11) và migration thủ công/update-db (R7/R9) vẫn bị chặn."
+    "execution_role_separation": "Agent được phép và nên chạy kiểm tra biên dịch/kiểu/i18n phạm vi hẹp sau khi hoàn tất sửa mã (frontend/fast-check.sh <app> --quick hoặc <app>, cogain-fast check-i18n --baseline HEAD --file ..., backend/fast-build.sh <Svc>.API.csproj, hoặc .agent/scripts/ci-parity.sh cuối đợt). Full test suites/`IntegrationTests`/Playwright vẫn chỉ dành cho verifier/test-author qua luật R1; lệnh DB phá huỷ (R6), ghi DB ngoài dev (R11) và migration thủ công/update-db (R7/R9) vẫn bị chặn."
   },
   "test_paths": [
     "backend/tests/**",
@@ -538,10 +538,21 @@
             "id": "no-micro-partial-service",
             "kind": "semantic",
             "path_globs": [
-              "backend/src/Services/**/*Service.*.cs"
+              "backend/src/Services/**/Implement/**/*Service.*.cs"
             ],
-            "message": "Cấm tách micro-partial Service file ngoài whitelist (.Method.cs, .Import.cs, .Export.cs, .Excel.cs, .Print.cs); giữ nghiệp vụ chính trong <Entity>Service.cs với #region (ADR-0006).",
-            "source_feedback": "FB-20261209-02 & ADR-0006 (thực thi semantic tại guard.rs)"
+            "message": "Cấm tách micro-partial Service file trong /Implement/ ngoài whitelist (.Method.cs, .Import.cs, .Export.cs, .Excel.cs, .Print.cs); giữ nghiệp vụ chính trong <Entity>Service.cs với #region (ADR-0006).",
+            "source_feedback": "FB-20261209-02 & ADR-0006 (thực thi semantic qua staged_backend::classify_new_service_path trong guard.rs)"
+          },
+          {
+            "id": "no-separate-print-service",
+            "kind": "semantic",
+            "path_globs": [
+              "backend/src/Services/**/Implement/**/*PrintService.cs",
+              "backend/src/Services/**/Interface/**/*PrintService.cs",
+              "backend/src/Services/**/Interfaces/**/*PrintService.cs"
+            ],
+            "message": "Không tách interface/service in riêng lẻ (*PrintService.cs / I*PrintService.cs) chỉ cho 1 method; đặt Print*Async vào <Entity>Service.Print.cs và khai báo trên I<Entity>Service (ADR-0006).",
+            "source_feedback": "ADR-0006 (thực thi semantic qua staged_backend::classify_new_service_path trong guard.rs)"
           },
           {
             "id": "no-cross-service-data-using",
@@ -572,7 +583,7 @@
     "build_only": [
       ".agent/scripts/ci-parity.sh",
       "frontend/fast-check.sh <app> --quick",
-      "node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file ...",
+      "cogain-fast check-i18n --baseline HEAD --file ...",
       "backend/fast-build.sh <Service>.API.csproj",
       "dotnet format style --verify-no-changes",
       "eslint <changed files>"
@@ -678,7 +689,7 @@
       "commands": {
         "allow": [
           "cogain-lsp check <files>",
-          "node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file <files>",
+          "cogain-fast check-i18n --baseline HEAD --file <files>",
           "frontend/fast-check.sh <app> --quick",
           "vitest run <1 tệp test cùng miền>"
         ],
@@ -687,7 +698,7 @@
           "playwright test"
         ]
       },
-      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files>, check-i18n-gate.mjs --baseline HEAD --file <files> và frontend/fast-check.sh <app> --quick sau khi hoàn tất thay đổi (được chạy vitest run <1 tệp> và Edit test sẵn có bị gãy; cấm chạy toàn bộ test suite khi user chưa yêu cầu)."
+      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files>, cogain-fast check-i18n --baseline HEAD --file <files> và frontend/fast-check.sh <app> --quick sau khi hoàn tất thay đổi (được chạy vitest run <1 tệp> và Edit test sẵn có bị gãy; cấm chạy toàn bộ test suite khi user chưa yêu cầu)."
     },
     {
       "name": "test-author",

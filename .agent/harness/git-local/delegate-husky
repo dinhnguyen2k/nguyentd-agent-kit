@@ -1,0 +1,6 @@
+#!/bin/sh
+# Các hook khác giữ nguyên đường chạy Husky của worktree.
+original=".husky/_/${0##*/}"
+if [ -x "$original" ]; then
+    exec "$original" "$@"
+fi

@@ -17,9 +17,9 @@ metadata:
 | --- | --- | --- |
 | D1 | Data integrity, transaction/retry safety, non-breaking migration | Blocker |
 | D2 | Boundary discipline (`allowed_paths`) & BE <-> FE parity (`domain-parity`) | Blocker |
-| D3 | Reuse existing shared helpers/components/hooks (no duplicate conventions) | Major |
+| D3 | Reuse existing shared helpers/components/hooks when contracts match; avoid both reinventing capabilities and flag-driven forced reuse (`solution-complexity.md`) | Major |
 | D4 | Zero guessed code or silent fallbacks (`?? ''`, `as unknown as`, `catch {}`) | Blocker |
-| D5 | Clean layer, `BaseService` / `AggregateShape`, `FluentValidation` (stateless DTO rules) & `partial` Service (`#region`) | Major |
+| D5 | Clean layer, `BaseService` / `AggregateShape`, `FluentValidation` (stateless DTO rules), `partial` Service (`#region`) & proportional boundaries (`solution-complexity.md`) | Major |
 | D6 | Performance: avoid N+1 queries/requests, paginate large reads | Major |
 | D7 | Core business invariants preserved (money, permissions, stock, status) | Blocker |
 | D8 | Explicit errors (`Result.Failure` / Query error state), no swallowed exceptions | Major |

@@ -828,7 +828,7 @@ pub fn classify_check_family(command: &str) -> Option<&'static str> {
         Some("be-build")
     } else if command.contains("ci-parity.sh") {
         Some("ci-parity")
-    } else if command.contains("check-i18n-gate") {
+    } else if command.contains("cogain-fast check-i18n") {
         Some("i18n")
     } else if command.contains("cargo test") || command.contains("cargo build") {
         Some("cargo")
@@ -1576,7 +1576,7 @@ pub fn check_subagent_stop_gate(
                         .find_map(|p| p.strip_prefix("frontend/").and_then(|r| r.split('/').next()))
                         .unwrap_or("<app>");
                     return Some(format!(
-                        "[subagent-stop-gate] Tệp TS/TSX vừa sửa chưa qua kiểm tra kiểu/LSP: {files_arg}. Hãy chạy `cogain-lsp check {files_arg}` hoặc `bash frontend/fast-check.sh {app_hint} --quick` (kèm `node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file {files_arg}` nếu sửa text/UI) trước khi bàn giao; nếu bị chặn/dừng dở hãy ghi rõ `[blocked]` hoặc `partial`."
+                        "[subagent-stop-gate] Tệp TS/TSX vừa sửa chưa qua kiểm tra kiểu/LSP: {files_arg}. Hãy chạy `cogain-lsp check {files_arg}` hoặc `bash frontend/fast-check.sh {app_hint} --quick` (kèm `cogain-fast check-i18n --baseline HEAD --file {files_arg}` nếu sửa text/UI) trước khi bàn giao; nếu bị chặn/dừng dở hãy ghi rõ `[blocked]` hoặc `partial`."
                     ));
                 }
                 return Some(format!(

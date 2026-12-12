@@ -31,4 +31,4 @@ Mỗi giá trị chỉ có 1 chủ sở hữu duy nhất:
 - **Ref cleanup**: bọc `useCallback` hoặc hàm tĩnh cấp module (do Vite SWC không tự memoize).
 - **Cấm bypass**: không `setState`/`navigate` trong render, không `queueMicrotask`/`setTimeout(..., 0)`, không `eslint-disable react-hooks/exhaustive-deps` (`R10`).
 - **Tự động hóa bằng `[skill:codemod]`** (không sửa tay hàng loạt): dùng `route-search-optional` (đổi `.catch('')` -> `.optional().catch(undefined)`), `query-initial-loading` (`CustomTable` `isFetching`), `lucide-named-import`.
-- Kiểm tra tĩnh TSX qua `cogain-fast ui-audit --strict <files...>`, `node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file <files>` và typecheck hẹp (`bash frontend/fast-check.sh <app> --quick`) sau khi sửa (`AI_RULES.md` §2); chỉ chạy `vitest`/`playwright` khi user yêu cầu.
+- Kiểm tra tĩnh TSX qua `cogain-fast ui-audit --strict <files...>`, `cogain-fast check-i18n --baseline HEAD --file <files>` và typecheck hẹp (`bash frontend/fast-check.sh <app> --quick`) sau khi sửa (`AI_RULES.md` §2); chỉ chạy `vitest`/`playwright` khi user yêu cầu.

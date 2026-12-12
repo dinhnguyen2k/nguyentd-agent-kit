@@ -31,8 +31,8 @@ Tài liệu này khóa giao thức lập kế hoạch, chia slice, giao việc (
    4. Ràng buộc Import/Export Excel (`template` cột bắt buộc, `MaxExportRows`, bù trừ `CompensationScope`).
    5. Tách bạch quyền sửa trước và sau khóa (`IsApproved` / `IsLocked`), xử lý đủ nhánh `loading`/`fetching`/`empty`/`error`/`locked`.
    - **Pre-Code UX Gate (chạm UI Frontend)**: màn CRUD/Dialog/Sheet theo mẫu sẵn bám trực tiếp `archetype-exemplars.json` + hậu kiểm `cogain-fast ui-audit`; chỉ khi thiết kế mới màn hình phức tạp hoặc tái thiết kế lớn mới cần hoàn tất `ux-design-brief.md` và đo ngân sách qua `cogain-fast ui`. Tổ chức tệp theo co-location gọn (`.agent/rules/solution-complexity.md`), không tách tệp vụn chỉ vì số dòng; tránh sao chép UX debt màn cũ (`loading={*.isFetching}`, vỏ tab rỗng, dialog nhồi `>12` trường, card-in-card `>=3` tầng). Xem `[skill:cogain-screen-archetypes]` §1-§2.
-3. **Solution Critic & Hysteresis**:
-   - Trước khi chọn giải pháp, phản biện ngắn gọn: (a) Đã dùng đúng helper/hook hệ thống chưa (`BaseService`, `AggregateShape`, `CustomTable`, `@shared/ui`)? (b) Có sinh nhầm lặp logic, tách file thừa, hoặc thiếu `min-w-0`/nullable guard/compensation không? (c) Dễ hiểu với dev mới không?
+3. **Solution Critic & Hysteresis** (đối chiếu `.agent/rules/solution-complexity.md`):
+   - Trước khi chọn giải pháp, phản biện ngắn gọn: (a) Đã tận dụng đúng năng lực sẵn có (`BaseService`, `AggregateShape`, `CustomTable`, `@shared/ui`) mà không ép tái dùng sai hợp đồng chưa? (b) Có sinh lặp tri thức nghiệp vụ, tách vụn hình thức hay dồn nhiều trục thay đổi độc lập, hoặc thiếu `min-w-0`/nullable guard/compensation/pure policy không? (c) Brief giao việc đã khóa *hành vi và bất biến* thay vì áp cơ chế tự viết chưa đối chiếu nền tảng chưa? (d) Dễ hiểu với dev mới không?
    - **Luật trễ (`Hysteresis`)**: Cấm đổi phương án hoặc dựng abstraction mới khi không có bằng chứng mới (`file:line`, chẩn đoán LSP, docs `context7`). Chỉ sửa recipe khi phát hiện sai/thiếu invariant hoặc phương án mới đơn giản hơn rõ rệt.
 
 ## 3. Chia Slice & Hợp đồng Thực thi (`task-contract`)

@@ -537,7 +537,7 @@ function shouldRunToolResultHook(toolName: string, input: unknown): boolean {
 	if (toolName === "bash") {
 		const rec = input && typeof input === "object" ? (input as Record<string, unknown>) : null;
 		const cmd = typeof rec?.command === "string" ? rec.command : "";
-		return /cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|dotnet\s+build|fast-build\.sh|ci-parity\.sh|check-i18n-gate|cargo\s+(?:test|build)/.test(cmd);
+		return /cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|dotnet\s+build|fast-build\.sh|ci-parity\.sh|cogain-fast\s+check-i18n\b|cargo\s+(?:test|build)/.test(cmd);
 	}
 	if (toolName === "write") {
 		const rec = input && typeof input === "object" ? (input as Record<string, unknown>) : null;

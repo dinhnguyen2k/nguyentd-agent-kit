@@ -11,7 +11,8 @@ File này quy định 6 cơ chế điều phối đặc thù của runtime Oh-My
 
 1. **Chẩn đoán Warm LSP & Build/Typecheck hẹp trước bàn giao**:
    - Agent sửa code kiểm tra qua `cogain-lsp check <files>` (Warm Daemon dùng `tsgo` + `csharp-ls`, đồng bộ theo SHA256). Nếu LSP lỗi hoặc timeout thì dừng ngay không lặp lại, chạy build/typecheck hẹp app đã sửa để chặn lọt lỗi.
-   - Trước khi báo hoàn thành slice code: **FE** chạy `bash frontend/fast-check.sh <app> --quick` (+ `node frontend/scripts/check-i18n-gate.mjs --baseline HEAD --file <files>` nếu sửa text/UI); **BE** chạy `bash backend/fast-build.sh <Svc>.API.csproj` (giữ nguyên cấm test suite khi chưa được giao).
+   - Trước khi báo hoàn thành slice code: **FE** chạy `bash frontend/fast-check.sh <app> --quick` (+ `cogain-fast check-i18n --baseline HEAD --file <files>` nếu sửa text/UI); **BE** chạy `bash backend/fast-build.sh <Svc>.API.csproj` (giữ nguyên cấm test suite khi chưa được giao).
+   - Khi kiểm tra i18n cục bộ, dùng lệnh Rust ở trên kể cả khi hướng dẫn hoặc TASK cũ còn nhắc đến script Node của Git.
 2. **Giao persisted TASK & Sửa lỗi nhẹ không làm phình kế hoạch**:
    - Với task nhiều slice dùng `.agent/planning/<slug>/`, Main truyền đúng 2 dòng `contract_ref` và `contract_version` để hook `dispatch-contract.ts` tự chèn brief đầy đủ từ canonical TASK.
    - Các lượt vá lỗi biên dịch nội bộ (`BuildFix`) giữ nguyên phạm vi và tiêu chí nghiệm thu gốc được phép giao bằng block `json dispatch-contract` inline gọn, không cần tăng `contract_version` hay chạy supersession lặp lại.

@@ -15,8 +15,11 @@ mod gitlab;
 mod guard;
 mod hook_runner;
 mod hooks;
+mod i18n_locale;
+mod i18n_source;
 mod inventory;
 mod lifecycle;
+mod local_commit;
 mod lsp_daemon;
 mod ops;
 mod ocelot_keys;
@@ -28,6 +31,7 @@ mod query_key_graph;
 mod scan_linq;
 mod servers;
 mod shell_accel;
+mod staged_backend;
 mod sync_kit;
 mod sys_tools;
 mod ui_audit;
@@ -62,6 +66,8 @@ Subcommands:
   scan-linq           Quét tối ưu LINQ/Collection C# trong backend/src
   audit-archetype     Kiểm tra archetype & 5 bất biến Cogain trên .ts/.tsx/.cs
   ui-audit            Quét tĩnh AST UI-UX trên .tsx/.jsx bằng oxc_parser
+  check-i18n          Kiểm tra i18n bằng Rust (--staged | --file ... | --worktree)
+  local-pre-commit    Kiểm tra Git index bằng Rust trước khi commit cục bộ
   ui                  Đầy đủ CLI cogain-ui (palette | primitives | budget | audit | blueprint)
   append-error        Tra cứu & ghi nhật ký .planning/errors/ERRORS.md (search | append)
   feedback            Vòng phản hồi có cấu trúc .planning/errors/FEEDBACK.jsonl (add | triage | list | stats)
@@ -160,6 +166,8 @@ fn main() {
         "scan-linq" => scan_linq::run(&args[1..]),
         "audit-archetype" => archetype::run(&args[1..]),
         "ui-audit" => ui_audit::run(&args[1..]),
+        "check-i18n" => local_commit::run_i18n(&args[1..]),
+        "local-pre-commit" => local_commit::run_hook(&args[1..]),
         "ui" => ui_audit::run_ui(&args[1..]),
         "append-error" => error_log::run(&args[1..]),
         "feedback" => error_log::run_feedback(&args[1..]),
