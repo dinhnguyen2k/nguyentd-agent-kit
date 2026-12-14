@@ -4273,6 +4273,63 @@ fn validate_ast_ratchets_and_agy_tools(ctx: &mut ValidatorCtx) {
     }
 }
 
+fn validate_no_unbounded_loop_and_timeout_regressions(ctx: &mut ValidatorCtx) {
+    // INV-100X-01: Chặn tái phát vòng lặp nghiên cứu 2 pha không trần hoặc điều phối mặc định qua `swarm add`
+    let forbidden_phrases = [
+        ("swarm add", "cấm hướng dẫn gọi `swarm add` mặc định (phải dùng `invoke_subagent`)"),
+        ("action: \"add\"", "cấm hướng dẫn `swarm` `action: \"add\"` mặc định (phải dùng `invoke_subagent`)"),
+        ("gọi `swarm`", "cấm hướng dẫn gọi `swarm` mặc định ngoài `/swarm`"),
+        ("KHÔNG áp trần", "cấm mở vòng lặp nghiên cứu không trần lượt/token"),
+        ("CẤM trả lời ngay sau Pha 1", "cấm ép mở vòng lặp Pha 2 tuần tự bắt buộc cho mọi tác vụ đơn miền"),
+    ];
+
+    for rel_dir in [".agent/skills/research", ".agent/workflows", ".agent/agents"] {
+        let dir = ctx.root.join(rel_dir);
+        if !dir.exists() {
+            continue;
+        }
+        for file in walk_matching(&dir, &|p| has_ext(p, ".md")) {
+            let rel = ctx.rel(&file);
+            if rel.ends_with("upgrade-agent.md") {
+                continue;
+            }
+            let Ok(txt) = fs::read_to_string(&file) else {
+                continue;
+            };
+            for (pat, reason) in &forbidden_phrases {
+                if txt.contains(pat) {
+                    ctx.errors.push(format!("{rel}: INV-100X-01 vi phạm - {reason} (khớp `{pat}`)"));
+                }
+            }
+        }
+    }
+
+    for required_budget_rel in [
+        ".agent/skills/research/references/deep.md",
+        ".agent/agents/researcher.md",
+    ] {
+        let p = ctx.root.join(required_budget_rel);
+        if p.is_file() {
+            if let Ok(txt) = fs::read_to_string(&p) {
+                if !txt.contains("<= 4") || !txt.contains("cogain-fast slice") {
+                    ctx.errors.push(format!(
+                        "{required_budget_rel}: INV-100X-01 vi phạm - phải khóa trần `<= 4` lượt tool và dẫn chiếu `cogain-fast slice`"
+                    ));
+                }
+            }
+        }
+    }
+
+    // INV-100X-04: Ràng buộc hằng số PGCONNECT_TIMEOUT (1..=5s) chống treo TCP 134s
+    let pg_to: u64 = crate::pg_readonly::PG_CONNECT_TIMEOUT_SECS.parse().unwrap_or(0);
+    if !(1..=5).contains(&pg_to) {
+        ctx.errors.push(format!(
+            "pg_readonly: INV-100X-04 vi phạm - PG_CONNECT_TIMEOUT_SECS={} ngoài ngưỡng an toàn 1..=5s",
+            crate::pg_readonly::PG_CONNECT_TIMEOUT_SECS
+        ));
+    }
+}
+
 fn validate_repo_internal(
     root: &Path,
     write_catalog: bool,
@@ -4301,6 +4358,7 @@ fn validate_repo_internal(
     validate_codemod_fixtures(&mut ctx);
     validate_cli_security_gates(&mut ctx);
     validate_ast_ratchets_and_agy_tools(&mut ctx);
+    validate_no_unbounded_loop_and_timeout_regressions(&mut ctx);
 
     if write_catalog {
         if let Err(e) = write_catalog_file(&ctx.root, &ctx.skills, governance.as_ref()) {
@@ -4561,5 +4619,52 @@ mod tests {
         let mut ctx6 = ValidatorCtx::new(g6.path());
         validate_core_rule_wiring(&mut ctx6);
         assert!(ctx6.errors.is_empty(), "valid wiring must pass: {:?}", ctx6.errors);
+    }
+
+    #[test]
+    fn unbounded_loop_and_swarm_default_ratchet_catches_red_and_passes_green() {
+        let g = TempDirGuard::new("cogain-val-100x-").unwrap();
+        let root = g.path();
+        fs::create_dir_all(root.join(".agent/skills/research/references")).unwrap();
+        fs::create_dir_all(root.join(".agent/workflows")).unwrap();
+        fs::create_dir_all(root.join(".agent/agents")).unwrap();
+
+        // RED: tái chèn `action: "add"`, `KHÔNG áp trần` và thiếu trần `<= 4`
+        fs::write(
+            root.join(".agent/skills/research/references/deep.md"),
+            "Dùng swarm action: \"add\" và KHÔNG áp trần; CẤM trả lời ngay sau Pha 1.\n",
+        )
+        .unwrap();
+        fs::write(root.join(".agent/workflows/README.md"), "trên AGY gọi qua swarm add\n").unwrap();
+        fs::write(root.join(".agent/agents/researcher.md"), "Đọc tự do.\n").unwrap();
+
+        let mut red_ctx = ValidatorCtx::new(root);
+        validate_no_unbounded_loop_and_timeout_regressions(&mut red_ctx);
+        assert!(
+            red_ctx.errors.len() >= 5,
+            "RED state must catch all legacy unbounded/swarm patterns, got: {:?}",
+            red_ctx.errors
+        );
+
+        // GREEN: chuẩn X-Ray Single-Wave có trần `<= 4` lượt và `cogain-fast slice`
+        fs::write(
+            root.join(".agent/skills/research/references/deep.md"),
+            "Chạy `cogain-fast slice <target>`, chia Disjoint Shards qua `invoke_subagent` với trần `<= 4` lượt tool.\n",
+        )
+        .unwrap();
+        fs::write(root.join(".agent/workflows/README.md"), "điều phối qua invoke_subagent\n").unwrap();
+        fs::write(
+            root.join(".agent/agents/researcher.md"),
+            "Bám assigned_files trong `<= 4` lượt tool; độc lập thì gọi `cogain-fast slice`.\n",
+        )
+        .unwrap();
+
+        let mut green_ctx = ValidatorCtx::new(root);
+        validate_no_unbounded_loop_and_timeout_regressions(&mut green_ctx);
+        assert!(
+            green_ctx.errors.is_empty(),
+            "GREEN state must pass with 0 errors, got: {:?}",
+            green_ctx.errors
+        );
     }
 }

@@ -42,8 +42,8 @@ fn print_help() {
 Cách dùng:
   cogain-fast <subcommand> [options]
 
-5 Script Chuyển Hóa Đột Phá (0-turn LLM loops):
-  slice               Đóng gói lát cắt ngữ cảnh đóng (Entity -> Service -> Proto -> API -> Zod -> Form) trong <50ms
+  5 script chuyển hóa đột phá (0-turn LLM loops):
+  slice               Chụp cắt lớp X-Ray tất định (<120ms: 4 Disjoint Shards + Duplicates + Callers + Ratchets + QueryKeys + Ocelot) (alias: xray)
   xform               Biến đổi AST & nâng cấp hợp đồng tất định (preview / --apply)
   contract-gen        Biên dịch C# DTO/Request -> TypeScript interface + Zod 4 z.guid() + RHF hydrator
   verify              Cổng kiểm chứng đơn nhất (ast-ratchets + i18n + Warm LSP + ui-audit + fast-check)
@@ -107,7 +107,23 @@ Tùy chọn chung:
     );
 }
 
+#[cfg(unix)]
+fn reset_sigpipe() {
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    const SIGPIPE: i32 = 13;
+    const SIG_DFL: usize = 0;
+    unsafe {
+        let _ = signal(SIGPIPE, SIG_DFL);
+    }
+}
+
+#[cfg(not(unix))]
+fn reset_sigpipe() {}
+
 fn main() {
+    reset_sigpipe();
     let mut raw_args = env::args();
     let argv0 = raw_args.next().unwrap_or_default();
     let args: Vec<String> = raw_args.collect();
@@ -149,7 +165,7 @@ fn main() {
         process::exit(EXIT_OK);
     }
     let code = match args[0].as_str() {
-        "slice" => transforms::run_slice(&args[1..]),
+        "slice" | "xray" => transforms::run_slice(&args[1..]),
         "xform" => transforms::run_xform(&args[1..]),
         "contract-gen" => transforms::run_contract_gen(&args[1..]),
         "verify" => transforms::run_verify(&args[1..]),

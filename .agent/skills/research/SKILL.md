@@ -1,23 +1,22 @@
 ---
 name: research
-description: Conduct deep 2-phase exhaustive research. Use when investigating technical architecture, codebase inventories, cross-service flows, or design decisions with full recall and independent gap auditing.
+description: Conduct evidence-backed codebase and architecture investigation using deterministic Rust X-Ray slices and bounded single-wave sharding. Use when investigating technical architecture, feature bottlenecks, cross-service flows, or design decisions.
 metadata:
   category: "research"
   source: "https://github.com/mattpocock/skills (MIT License, Copyright (c) 2026 Matt Pocock)"
 ---
 
-# Nghiên cứu Sâu Vét Cạn 2 Pha (`DEEP`)
+# Nghiên Cứu Chuyển Hóa Một Sóng (`X-Ray Single-Wave`)
 
-Tuân thủ `AI_RULES.md` §3 & §5. Chi tiết điều phối & chia nhánh nằm tại [references/deep.md](references/deep.md) và bảng tham số MCP tại [references/mcp-cheatsheet.md](references/mcp-cheatsheet.md).
+Tuân thủ `AI_RULES.md` §3 & §5. Chi tiết chia nhánh nằm tại [references/deep.md](references/deep.md) và bảng tham số MCP tại [references/mcp-cheatsheet.md](references/mcp-cheatsheet.md).
 
 ## 1. Thứ Tự Nguồn Sự Thật
-1. **Kiểm kê Định lượng Toàn cục (`cogain-fast inventory`)**: chạy `cogain-fast inventory` (`--mode hotspots|mechanisms|git-author|callers|candidates|health`) trước khi đào sâu; cấm chỉ nhìn commit/ADR gần nhất.
-2. **Mã nguồn sống & Thân hàm**: dùng `lsp` + `.agent/contracts/archetype-exemplars.json` + đọc xuyên thân hàm caller/callee (giao dịch, `Saga`, `Snapshot`, auth, cache).
-3. **Tài liệu chính thức (`context7`) & Thực chiến (`search_web`)**: kiểm chứng phiên bản `.NET 8`, `EF Core`, `React 19`, `TanStack`, `Vite`, `Zod` trước khi tìm web chung.
+1. **Chụp Cắt Lớp Tất Định (`< 120ms`)**: Main chạy **1 lệnh** `cogain-fast slice <target>` (cho 1 chức năng/miền) hoặc `cogain-fast inventory --mode hotspots|mechanisms` (cho toàn kho mã) để khóa đủ 100% tệp theo `Disjoint Shards`, bản sao trùng `Split-Brain`, `External Callers`, lỗi tĩnh `ast-ratchets`, `Orphan Query Keys` và `Ocelot CacheKeys`.
+2. **Mã nguồn sống & Thân hàm**: đọc song song thân hàm trọng tâm + đối chiếu chuẩn bất biến `.agent/contracts/archetype-exemplars.json`.
+3. **Tài liệu chính thức (`context7`) & Web (`search_web`)**: kiểm chứng đúng phiên bản `.NET 8`, `EF Core`, `React 19`, `TanStack`, `Vite`, `Zod`; khử sạch thông tin nội bộ khi tìm web.
 
-## 2. Quy Trình 3 Nhịp & Kỷ Luật
-- **Bước 0**: Chạy `cogain-fast inventory` khóa khung kiểm kê 100%.
-- **Pha 1**: `1-2` nhánh `researcher` (đơn miền) đến `6` nhánh trực giao (liên phân hệ), giữ model mạnh phiên chính, đọc hết 100% đầu ra `truncated`, nộp **Sổ Kiểm kê Không Mất Mát**.
-- **Pha 2**: `1` nhánh `Gap-Auditor` độc lập đối chiếu **2 trục** trước khi trả lời: (a) kiểm phần thiếu & độ chính xác so với Bước 0 + mã nguồn sống; (b) với nghiên cứu có đề xuất thiết kế/triển khai, kiểm phần thừa & chống over-engineering theo `.agent/rules/solution-complexity.md` (tái sử dụng `@shared`/`BaseService`, gộp tệp/abstraction dùng 1 lần, cắt phạm vi giả định thừa).
-- Ghi rõ `fact`, `reported-experience`, `inference`, `open-question` và điều kiện đảo ngược kết luận; khoảng trống lặp `>= 2` lần ghi `.agent/reports/agent-friction.jsonl`.
-- Dùng `cogain-fast spec check|graph <spec.tla>` khi cần kiểm chứng bất biến máy trạng thái, đồng thời hoặc luồng bù trừ bằng TLC; dùng `cogain-fast panel` (mặc định 1 lượt `--no-tools` kèm lát cắt mã nguồn; bật `--allow-read-tools` để cho phản biện tự gọi `ast_grep`, `cogain-lsp`, `cogain-fast`, `git diff` dưới guard R4/R5) khi cần phản biện chéo hãng cho quyết định kiến trúc lớn.
+## 2. Giao Thức `X-Ray Single-Wave` (`0` Đọc Trùng, Có Trần Lượt)
+- **Đơn miền vừa/nhỏ (`<= 8` tệp hoặc `<= 2,500` dòng)**: Main gom `read_file` song song đọc trực tiếp trong `1-2` lượt rồi kết luận ngay (`0` subagent).
+- **Chức năng lớn / Liên phân hệ (`> 2,500` dòng)**: Ngay ở **Lượt 2**, Main phát song song `2-3` `researcher` qua `invoke_subagent` theo đúng các **`Disjoint Shards`** của `cogain-fast slice` (`backend_core`, `backend_excel`, `frontend`); **Main CẤM đọc trùng tệp đã giao cho subagent**.
+- **Ngân sách cứng mỗi `researcher` (`<= 4` lượt tool)**: cấm đọc lại `AI_RULES.md`/`SKILL.md`/`deep.md`, cấm chạy lại `slice`/`inventory`, chỉ đọc trong `assigned_files` được giao (gom `4-8` `read_file` song song/lượt).
+- **Tổng hợp & Chống Over-Engineering ngay tại Main**: Main gộp kết quả 1 sóng + lỗi tĩnh từ `slice`, áp phép thử **Eliminate -> Reuse -> Replace** (`.agent/rules/solution-complexity.md`), tách rõ `fact` / `inference` / `open-question` kèm phản ví dụ và trả lời ngay (chỉ mở `Gap-Auditor` riêng khi kiểm toán toàn kho `>= 5` phân hệ; dùng `cogain-fast spec` hoặc `cogain-fast panel` khi cần kiểm chứng máy trạng thái/kiến trúc lớn).

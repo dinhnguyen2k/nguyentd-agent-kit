@@ -83,9 +83,8 @@ const privateDirectoryNames = new Set([
 ]);
 const researchFiles = [
   'SKILL.md',
-  'references/lookup.md',
-  'references/focused.md',
   'references/deep.md',
+  'references/mcp-cheatsheet.md',
 ];
 const projectEntryFiles = new Set([
   'AGENTS.md',

@@ -1686,12 +1686,110 @@ pub fn run_mr(args: &[String]) -> i32 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SemverBump {
+    Patch,
+    Minor,
+    Major,
+}
+
+pub fn parse_semver3(s: &str) -> Option<(u64, u64, u64)> {
+    let clean = s.trim().trim_start_matches('v');
+    let mut parts = clean.split('.');
+    let maj = parts.next()?.parse().ok()?;
+    let min = parts.next()?.parse().ok()?;
+    let pat = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((maj, min, pat))
+}
+
+pub fn compute_next_semver(
+    current: (u64, u64, u64),
+    bump: SemverBump,
+    required_floor: Option<(u64, u64, u64)>,
+) -> (u64, u64, u64) {
+    let bumped = match bump {
+        SemverBump::Patch => (current.0, current.1, current.2 + 1),
+        SemverBump::Minor => (current.0, current.1 + 1, 0),
+        SemverBump::Major => (current.0 + 1, 0, 0),
+    };
+    match required_floor {
+        Some(floor) if floor > bumped => floor,
+        _ => bumped,
+    }
+}
+
+pub fn parse_required_backend_versions_ts(ts_content: &str) -> HashMap<String, (u64, u64, u64)> {
+    static ENTRY_RE: OnceLock<Regex> = OnceLock::new();
+    let re = ENTRY_RE.get_or_init(|| {
+        Regex::new(r#"(?m)^\s*['"]?([A-Za-z][A-Za-z0-9]*)['"]?\s*:\s*['"]([0-9]+\.[0-9]+\.[0-9]+)['"]"#).unwrap()
+    });
+    let mut out = HashMap::new();
+    for cap in re.captures_iter(ts_content) {
+        let key = cap[1].to_ascii_lowercase();
+        let svc = match key.as_str() {
+            "masterdata" => "masterdata-api",
+            "servicedesk" => "servicedesk-api",
+            "hr" => "hr-api",
+            "erp" => "erp-api",
+            "crm" => "crm-api",
+            "workflow" => "workflow-api",
+            "identity" => "identity-api",
+            "notification" => "notification-api",
+            "businessdocument" => "businessdocument-api",
+            _ => continue,
+        };
+        if let Some(ver) = parse_semver3(&cap[2]) {
+            let entry = out.entry(svc.to_string()).or_insert(ver);
+            if ver > *entry {
+                *entry = ver;
+            }
+        }
+    }
+    out
+}
+
+fn read_required_floors_at_sha(sha: &str) -> HashMap<String, (u64, u64, u64)> {
+    let mut floors: HashMap<String, (u64, u64, u64)> = HashMap::new();
+    let Ok(list_out) = Command::new("git")
+        .args(["ls-tree", "-r", "--name-only", sha, "--", "frontend"])
+        .output()
+    else {
+        return floors;
+    };
+    if !list_out.status.success() {
+        return floors;
+    }
+    for path in String::from_utf8_lossy(&list_out.stdout).lines() {
+        if !req_be_ver_re().is_match(path.trim()) {
+            continue;
+        }
+        let spec = format!("{sha}:{}", path.trim());
+        let Ok(show_out) = Command::new("git").args(["show", &spec]).output() else {
+            continue;
+        };
+        if !show_out.status.success() {
+            continue;
+        }
+        let parsed = parse_required_backend_versions_ts(&String::from_utf8_lossy(&show_out.stdout));
+        for (svc, ver) in parsed {
+            let cur = floors.entry(svc).or_insert(ver);
+            if ver > *cur {
+                *cur = ver;
+            }
+        }
+    }
+    floors
+}
+
 fn print_tag_help() {
     println!(
-        "Cogain GitLab Tag CLI (tối đa {MAX_CONCURRENT_TAGS} tag/đợt)
+        "Cogain GitLab Tag CLI (tối đa {MAX_CONCURRENT_TAGS} tag/đợt, tự khớp sàn REQUIRED_BACKEND_VERSIONS)
 
 Cách dùng:
-  cogain-fast gitlab-tag <merged-mr-iid> [--batch-size 1..4] [--services s1,s2] [--no-wait] [--yes|-y]
+  cogain-fast gitlab-tag <merged-mr-iid> [--bump patch|minor|major] [--batch-size 1..4] [--services s1,s2] [--no-wait] [--yes|-y]
   cogain-fast gitlab-tag --help"
     );
 }
@@ -1752,6 +1850,7 @@ pub fn run_tag(args: &[String]) -> i32 {
     let mut iid_text: Option<String> = None;
     let mut batch_size = MAX_CONCURRENT_TAGS;
     let mut only_services: Option<Vec<String>> = None;
+    let mut bump_kind = SemverBump::Patch;
     let mut no_wait = false;
     let mut auto_yes = false;
 
@@ -1762,6 +1861,14 @@ pub fn run_tag(args: &[String]) -> i32 {
             no_wait = true;
         } else if arg == "--yes" || arg == "-y" {
             auto_yes = true;
+        } else if arg == "--bump" && i + 1 < args.len() {
+            i += 1;
+            bump_kind = match args[i].to_ascii_lowercase().as_str() {
+                "patch" => SemverBump::Patch,
+                "minor" => SemverBump::Minor,
+                "major" => SemverBump::Major,
+                other => tag_fail(&format!("Giá trị --bump không hợp lệ '{other}' (chỉ nhận patch|minor|major).")),
+            };
         } else if arg == "--batch-size" && i + 1 < args.len() {
             i += 1;
             let n: usize = args[i].parse().unwrap_or(0);
@@ -1847,6 +1954,7 @@ pub fn run_tag(args: &[String]) -> i32 {
         return EXIT_OK;
     }
 
+    let required_floors = read_required_floors_at_sha(&sha);
     let mut plan: Vec<(String, String, String)> = Vec::new();
     for svc in remaining {
         let prefix = format!("{svc}-v");
@@ -1863,7 +1971,9 @@ pub fn run_tag(args: &[String]) -> i32 {
         let Some((maj, min, pat, old_tag)) = versions.pop() else {
             tag_fail(&format!("Không tìm thấy version tag chuẩn cho '{svc}'."));
         };
-        let new_tag = format!("{prefix}{maj}.{min}.{}", pat + 1);
+        let (nmaj, nmin, npat) =
+            compute_next_semver((maj, min, pat), bump_kind, required_floors.get(&svc).copied());
+        let new_tag = format!("{prefix}{nmaj}.{nmin}.{npat}");
         if existing_names.contains(&new_tag) {
             tag_fail(&format!("Tag đích '{new_tag}' đã tồn tại; không tạo tag nào."));
         }
@@ -1958,4 +2068,66 @@ pub fn run_tag(args: &[String]) -> i32 {
     }
     let _ = HashMap::<String, String>::new();
     EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_next_semver_enforces_monotonicity_and_required_floor() {
+        // Bất biến INV-100X-05: phản ví dụ thực tế hr-api 1.2.89 khi sàn REQUIRED_BACKEND_VERSIONS là 1.3.0
+        assert_eq!(
+            compute_next_semver((1, 2, 89), SemverBump::Patch, Some((1, 3, 0))),
+            (1, 3, 0)
+        );
+        // Khi tag hiện tại đã bằng hoặc vượt sàn 1.3.0 thì vẫn phải tăng nghiêm ngặt (> current)
+        assert_eq!(
+            compute_next_semver((1, 3, 0), SemverBump::Patch, Some((1, 3, 0))),
+            (1, 3, 1)
+        );
+        assert_eq!(
+            compute_next_semver((1, 3, 4), SemverBump::Patch, Some((1, 3, 0))),
+            (1, 3, 5)
+        );
+        // Explicit --bump minor / major
+        assert_eq!(
+            compute_next_semver((1, 2, 89), SemverBump::Minor, None),
+            (1, 3, 0)
+        );
+        assert_eq!(
+            compute_next_semver((1, 2, 89), SemverBump::Major, Some((1, 5, 0))),
+            (2, 0, 0)
+        );
+
+        // Kiểm thử thuộc tính (property grid) cho mọi tổ hợp (maj, min, pat, floor, bump)
+        for cur in [(1, 0, 0), (1, 2, 89), (1, 3, 0), (2, 4, 9)] {
+            for floor in [None, Some((1, 3, 0)), Some((2, 0, 0)), Some((2, 5, 0))] {
+                for bump in [SemverBump::Patch, SemverBump::Minor, SemverBump::Major] {
+                    let next = compute_next_semver(cur, bump, floor);
+                    assert!(next > cur, "next {next:?} must be strictly greater than cur {cur:?}");
+                    if let Some(f) = floor {
+                        assert!(next >= f, "next {next:?} must satisfy required floor {f:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parse_required_backend_versions_extracts_max_service_floors() {
+        let ts = r#"
+export const REQUIRED_BACKEND_VERSIONS: Record<string, string> = {
+  MasterData: '1.3.0',
+  ServiceDesk: '1.3.84',
+  HR: '1.3.0',
+  ERP: '1.1.27',
+};
+"#;
+        let map = parse_required_backend_versions_ts(ts);
+        assert_eq!(map.get("hr-api"), Some(&(1, 3, 0)));
+        assert_eq!(map.get("masterdata-api"), Some(&(1, 3, 0)));
+        assert_eq!(map.get("servicedesk-api"), Some(&(1, 3, 84)));
+        assert_eq!(map.get("erp-api"), Some(&(1, 1, 27)));
+    }
 }

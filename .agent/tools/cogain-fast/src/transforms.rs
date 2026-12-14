@@ -6,7 +6,7 @@ use rayon::prelude::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -84,27 +84,226 @@ pub fn load_ratchet_suite(root: &Path) -> Result<RatchetSuite, String> {
 }
 
 // ============================================================================
-// 1. SLICE: Deterministic Context Pack (< 50ms, 0 LLM discovery loops)
+// 1. SLICE / X-RAY: Deterministic X-Ray Context Pack (< 120ms, 0 LLM loops)
 // ============================================================================
+
+pub fn singularize_token(word: &str) -> String {
+    let w = word.to_ascii_lowercase();
+    if w.len() < 4 {
+        return w;
+    }
+    if w.ends_with("ies") && w.len() >= 5 {
+        return format!("{}y", &w[..w.len() - 3]);
+    }
+    if (w.ends_with("ses") || w.ends_with("xes") || w.ends_with("zes")) && w.len() >= 5 {
+        return w[..w.len() - 2].to_string();
+    }
+    if w.ends_with('s') && !w.ends_with("ss") && !w.ends_with("us") && !w.ends_with("is") {
+        return w[..w.len() - 1].to_string();
+    }
+    w
+}
+
+pub fn tokenize_domain_words(input: &str) -> Vec<String> {
+    let mut raw_tokens = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = input.chars().collect();
+    for i in 0..chars.len() {
+        let ch = chars[i];
+        if !ch.is_ascii_alphanumeric() {
+            if !cur.is_empty() {
+                raw_tokens.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        if i > 0 && ch.is_ascii_uppercase() && !cur.is_empty() {
+            let prev = chars[i - 1];
+            let next_is_lower = chars.get(i + 1).map(|c| c.is_ascii_lowercase()).unwrap_or(false);
+            if prev.is_ascii_lowercase() || prev.is_ascii_digit() || (prev.is_ascii_uppercase() && next_is_lower) {
+                raw_tokens.push(std::mem::take(&mut cur));
+            }
+        }
+        cur.push(ch);
+    }
+    if !cur.is_empty() {
+        raw_tokens.push(cur);
+    }
+    raw_tokens
+        .into_iter()
+        .map(|t| singularize_token(&t))
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+pub fn matches_domain_query(rel: &str, query: &str, query_tokens: &[String]) -> bool {
+    if query.contains('/') {
+        let q_norm = query.trim_matches('/').to_ascii_lowercase();
+        if !q_norm.is_empty() && rel.to_ascii_lowercase().contains(&q_norm) {
+            return true;
+        }
+    }
+    if query_tokens.is_empty() {
+        return false;
+    }
+    let h_tokens = tokenize_domain_words(rel);
+    h_tokens
+        .windows(query_tokens.len())
+        .any(|w| w == query_tokens)
+}
+
+pub fn is_slice_noise_or_secret(rel: &str) -> bool {
+    if is_secret_path(rel) {
+        return true;
+    }
+    if rel.contains("COPYRIGHT-SOURCE-CODE") || rel.ends_with("routeTree.gen.ts") {
+        return true;
+    }
+    if rel.contains("/Migrations/")
+        && (rel.ends_with(".Designer.cs") || rel.ends_with("ModelSnapshot.cs"))
+    {
+        return true;
+    }
+    false
+}
+
+pub fn classify_slice_shard(rel: &str) -> &'static str {
+    if rel.starts_with("backend/tests/")
+        || rel.contains("/__tests__/")
+        || rel.ends_with(".test.ts")
+        || rel.ends_with(".test.tsx")
+        || rel.ends_with(".spec.ts")
+        || rel.ends_with(".spec.tsx")
+        || rel.contains("/Migrations/")
+    {
+        "tests_and_migrations"
+    } else if rel.starts_with("backend/")
+        && (rel.ends_with(".Import.cs") || rel.ends_with(".Export.cs") || rel.contains("Excel"))
+    {
+        "backend_excel"
+    } else if rel.starts_with("backend/") {
+        "backend_core"
+    } else if rel.starts_with("frontend/") {
+        "frontend"
+    } else {
+        "other"
+    }
+}
+
+pub fn detect_split_brain_duplicates(fe_paths: &[String]) -> Vec<String> {
+    const GENERIC_STEMS: &[&str] = &[
+        "index", "route", "detail", "create", "edit", "form", "table", "list", "page", "type",
+        "schema", "util", "helper", "column", "filter",
+    ];
+    let mut by_stem: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for rel in fe_paths {
+        let base = rel.rsplit('/').next().unwrap_or(rel);
+        let no_ext = base
+            .strip_suffix(".tsx")
+            .or_else(|| base.strip_suffix(".ts"))
+            .unwrap_or(base);
+        let stem = tokenize_domain_words(no_ext).join("-");
+        if stem.is_empty() || GENERIC_STEMS.contains(&stem.as_str()) {
+            continue;
+        }
+        by_stem.entry(stem).or_default().push(rel.clone());
+    }
+    let mut out = Vec::new();
+    for (stem, mut paths) in by_stem {
+        paths.sort();
+        paths.dedup();
+        if paths.len() >= 2 {
+            out.push(format!("{stem}: {}", paths.join(" <-> ")));
+        }
+    }
+    out
+}
+
+fn collect_matching_ocelot_keys(root: &Path, query_tokens: &[String]) -> Vec<String> {
+    let mut hits = Vec::new();
+    let services_dir = root.join("backend/src/Services");
+    let Ok(entries) = fs::read_dir(&services_dir) else {
+        return hits;
+    };
+    for ent in entries.flatten() {
+        let svc = ent.file_name().to_string_lossy().to_string();
+        let Ok(cfg_path) = crate::ocelot_keys::settings_path(root, &svc) else {
+            continue;
+        };
+        let Ok(text) = fs::read_to_string(&cfg_path) else {
+            continue;
+        };
+        let Some((s, e)) = crate::ocelot_keys::find_root_object_span(&text, "CacheKeys") else {
+            continue;
+        };
+        let Ok(obj) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text[s..=e]) else {
+            continue;
+        };
+        for (k, v) in obj {
+            let k_toks = tokenize_domain_words(&k);
+            if !query_tokens.is_empty()
+                && k_toks.windows(query_tokens.len()).any(|w| w == query_tokens)
+            {
+                hits.push(format!("{svc}: {k} -> {}", v.as_str().unwrap_or("")));
+            }
+        }
+    }
+    hits.sort();
+    hits
+}
+
+fn collect_matching_errors_md(root: &Path, query_tokens: &[String], ratchet_refs: &BTreeSet<String>) -> Vec<String> {
+    let err_path = root.join(".planning/errors/ERRORS.md");
+    let Ok(raw) = fs::read_to_string(&err_path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (idx, line) in raw.lines().enumerate() {
+        let t = line.trim();
+        if !(t.starts_with("## ") || t.starts_with("### ")) {
+            continue;
+        }
+        let h_toks = tokenize_domain_words(t);
+        let token_hit = !query_tokens.is_empty()
+            && h_toks.windows(query_tokens.len()).any(|w| w == query_tokens);
+        let ref_hit = ratchet_refs.iter().any(|r| {
+            r.split('#').nth(1).map(|tag| t.contains(tag)).unwrap_or(false)
+        });
+        if token_hit || ref_hit {
+            out.push(format!("ERRORS.md:L{}: {}", idx + 1, t));
+            if out.len() >= 8 {
+                break;
+            }
+        }
+    }
+    out
+}
 
 pub fn run_slice(args: &[String]) -> i32 {
     if args.is_empty() || has_help(args) {
         println!(
-            "cogain-fast slice - Đóng gói lát cắt ngữ cảnh đóng (Entity -> Service -> Proto -> API -> Zod -> Form) trong <50ms
+            "cogain-fast slice (alias: xray) - Chụp cắt lớp X-Ray tất định trong <120ms (thay thế 100% vòng lặp LLM dò tệp)
+
+Đầu ra 1 bước gồm:
+  1. 4 Disjoint Shards rời nhau tuyệt đối (backend_core | backend_excel | frontend | tests_and_migrations)
+  2. Cảnh báo trùng lặp Split-Brain giữa @shared và các app FE
+  3. External Callers xuyên module (đã lọc sạch *.Designer.cs, ModelSnapshot, COPYRIGHT)
+  4. Vi phạm bất biến tĩnh ast-ratchets + Orphan TanStack Query Keys (0 invalidators)
+  5. Khai báo route Ocelot CacheKeys an toàn (không chạm secret R5) + Lịch sử Git & ERRORS.md
 
 Cách dùng:
-  cogain-fast slice <symbol|entity|route> [--max-files 18] [--root <dir>] [--json]
-  cogain-fast slice --changed [--max-files 18] [--root <dir>] [--json]"
+  cogain-fast slice <symbol|entity|route> [--max-callers 20] [--root <dir>] [--json]
+  cogain-fast slice --changed [--root <dir>] [--json]"
         );
         return EXIT_OK;
     }
     let t0 = Instant::now();
     let want_json = args.iter().any(|a| a == "--json");
     let use_changed = args.iter().any(|a| a == "--changed");
-    let max_files: usize = flag_val(args, "--max-files")
+    let max_callers: usize = flag_val(args, "--max-callers")
+        .or_else(|| flag_val(args, "--max-files"))
         .and_then(|s| s.parse().ok())
-        .unwrap_or(18)
-        .clamp(1, 50);
+        .unwrap_or(20)
+        .clamp(1, 60);
     let root = match resolve_target_root(flag_val(args, "--root")) {
         Ok(r) => r,
         Err((m, c)) => {
@@ -123,88 +322,283 @@ Cách dùng:
         return EXIT_INVALID_ARGS;
     }
 
-    let candidate_files: Vec<PathBuf> = if use_changed {
+    let query_tokens = if use_changed {
+        Vec::new()
+    } else {
+        tokenize_domain_words(&query)
+    };
+
+    let mut all_repo_files = Vec::new();
+    if !use_changed {
+        for sub in ["backend/src", "backend/tests", "frontend"] {
+            let p = root.join(sub);
+            if p.exists() {
+                all_repo_files.extend(collect_files(&p, &[".cs", ".proto", ".ts", ".tsx"], true));
+            }
+        }
+    }
+
+    let matched_paths: Vec<PathBuf> = if use_changed {
         git_changed_files(&root)
             .into_iter()
+            .filter(|r| !is_slice_noise_or_secret(r))
             .map(|r| root.join(r))
             .filter(|p| p.is_file())
             .collect()
     } else {
-        let mut all = Vec::new();
-        for sub in ["backend/src", "frontend"] {
-            all.extend(
-                collect_files(&root.join(sub), &[".cs", ".proto", ".ts", ".tsx"], true)
-                    .into_iter()
-                    .filter(|p| !p.to_string_lossy().contains("/Migrations/")),
-            );
-        }
-        let q_low = query.to_lowercase();
-        let q_kebab = camel_to_kebab(&query);
-        let mut path_hits: Vec<(i32, PathBuf)> = all
+        let mut raw_hits: Vec<PathBuf> = all_repo_files
             .par_iter()
             .filter_map(|p| {
                 let rel = to_posix_rel(&root, p);
-                if is_secret_path(&rel) {
+                if is_slice_noise_or_secret(&rel) {
                     return None;
                 }
-                let rel_low = rel.to_lowercase();
-                if rel_low.contains(&q_low) || (!q_kebab.is_empty() && rel_low.contains(&q_kebab)) {
-                    let mut score = 50i32;
-                    if rel_low.ends_with(".proto")
-                        || rel_low.contains("validator")
-                        || rel_low.contains(".schema.ts")
-                        || rel_low.contains("controller")
-                    {
-                        score += 20;
-                    }
-                    Some((score, p.clone()))
+                if matches_domain_query(&rel, &query, &query_tokens) {
+                    Some(p.clone())
                 } else {
                     None
                 }
             })
             .collect();
-        if path_hits.len() < max_files {
-            let need = max_files - path_hits.len();
-            let already: HashSet<PathBuf> = path_hits.iter().map(|(_, p)| p.clone()).collect();
-            let mut body_hits: Vec<(i32, PathBuf)> = all
-                .into_par_iter()
-                .filter(|p| !already.contains(p))
-                .filter_map(|p| {
-                    let rel = to_posix_rel(&root, &p);
-                    if is_secret_path(&rel) {
-                        return None;
-                    }
-                    let txt = fs::read_to_string(&p).ok()?;
-                    if txt.contains(&query) {
-                        Some((15, p))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            body_hits.sort_by(|a, b| a.1.cmp(&b.1));
-            path_hits.extend(body_hits.into_iter().take(need));
+        raw_hits.sort();
+        // Giới hạn tối đa 5 migration gần nhất để không tràn các migration lịch sử cũ
+        let mut migs = Vec::new();
+        let mut non_migs = Vec::new();
+        for p in raw_hits {
+            if p.to_string_lossy().contains("/Migrations/") {
+                migs.push(p);
+            } else {
+                non_migs.push(p);
+            }
         }
-        path_hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        path_hits.into_iter().take(max_files).map(|(_, p)| p).collect()
+        migs.sort();
+        if migs.len() > 5 {
+            migs = migs.split_off(migs.len() - 5);
+        }
+        non_migs.extend(migs);
+        non_migs
     };
 
-    let mut digests = Vec::new();
-    for p in candidate_files.into_iter().take(max_files) {
-        let rel = to_posix_rel(&root, &p);
-        if is_secret_path(&rel) {
+    let matched_set: HashSet<PathBuf> = matched_paths.iter().cloned().collect();
+    let ratchet_suite = load_ratchet_suite(&root).ok();
+
+    let mut shards: BTreeMap<&'static str, Vec<serde_json::Value>> = BTreeMap::new();
+    for k in ["backend_core", "backend_excel", "frontend", "tests_and_migrations"] {
+        shards.insert(k, Vec::new());
+    }
+    let mut fe_rel_paths = Vec::new();
+    let mut ratchet_findings = Vec::new();
+    let mut ratchet_refs = BTreeSet::new();
+    let mut discovered_query_keys: BTreeSet<String> = BTreeSet::new();
+    let qk_prod_re = Regex::new(r#"queryKey\s*:\s*\[\s*['"`]([A-Za-z0-9_:-]+)['"`]"#).unwrap();
+
+    for p in &matched_paths {
+        let rel = to_posix_rel(&root, p);
+        if is_slice_noise_or_secret(&rel) {
             continue;
         }
-        let Ok(raw) = fs::read_to_string(&p) else { continue };
+        let Ok(raw) = fs::read_to_string(p) else { continue };
+        let shard = classify_slice_shard(&rel);
+        if shard == "frontend" {
+            fe_rel_paths.push(rel.clone());
+            for cap in qk_prod_re.captures_iter(&raw) {
+                discovered_query_keys.insert(cap[1].to_string());
+            }
+        }
+        if let Some(ref suite) = ratchet_suite {
+            if shard != "tests_and_migrations" {
+                for rule in &suite.rules {
+                    let lang_ok = match rule.lang.as_str() {
+                        "cs" => rel.ends_with(".cs"),
+                        "ts" => rel.ends_with(".ts") || rel.ends_with(".tsx"),
+                        "tsx" => rel.ends_with(".tsx"),
+                        _ => false,
+                    };
+                    if !lang_ok {
+                        continue;
+                    }
+                    if !rule.path_contains.is_empty()
+                        && !rule.path_contains.iter().any(| needle| rel.contains(needle))
+                    {
+                        continue;
+                    }
+                    if rule.exclude_contains.iter().any(|ex| rel.contains(ex)) {
+                        continue;
+                    }
+                    if !evaluate_ratchet_on_text(rule, &raw) {
+                        ratchet_refs.insert(rule.source_ref.clone());
+                        ratchet_findings.push(json!({
+                            "rule_id": rule.id,
+                            "file": rel,
+                            "source_ref": rule.source_ref,
+                            "message": rule.message,
+                        }));
+                    }
+                }
+            }
+        }
+
         let summary = extract_structural_signatures(&rel, &raw);
-        digests.push(json!({
+        let item = json!({
             "file": rel,
             "lines": raw.lines().count(),
             "signatures": summary,
-        }));
+        });
+        shards.entry(shard).or_default().push(item);
     }
 
-    // Domain ownership routing (FB-20261211-02: shared reference catalogs default to MasterData)
+    let split_brain = detect_split_brain_duplicates(&fe_rel_paths);
+
+    // Quét song song External Callers + Invalidation Consumers của Query Keys trên phần còn lại của repo
+    let mut search_terms: Vec<String> = Vec::new();
+    if !use_changed && !query.is_empty() {
+        search_terms.push(query.clone());
+        let kebab = query_tokens.join("-");
+        if !kebab.is_empty() && !search_terms.contains(&kebab) {
+            search_terms.push(kebab);
+        }
+        let pascal: String = query_tokens
+            .iter()
+            .map(|w| {
+                let mut chs = w.chars();
+                match chs.next() {
+                    Some(f) => f.to_ascii_uppercase().to_string() + chs.as_str(),
+                    None => String::new(),
+                }
+            })
+            .collect();
+        if !pascal.is_empty() && !search_terms.contains(&pascal) {
+            search_terms.push(pascal);
+        }
+    }
+
+    let inv_re = Regex::new(
+        r#"(?:invalidateQueries|refetchQueries|setQueryData|removeQueries)\s*\([\s\S]{0,160}?\[\s*['"`]([A-Za-z0-9_:-]+)['"`]"#,
+    )
+    .unwrap();
+    let mut invalidated_keys: BTreeSet<String> = BTreeSet::new();
+    // Kiểm tra invalidators ngay trong chính các tệp frontend của lát cắt trước
+    for rel in &fe_rel_paths {
+        if let Ok(raw) = fs::read_to_string(root.join(rel)) {
+            for cap in inv_re.captures_iter(&raw) {
+                invalidated_keys.insert(cap[1].to_string());
+            }
+        }
+    }
+
+    let external_scan: Vec<(Option<(usize, String)>, Vec<String>, Vec<String>)> = if use_changed {
+        Vec::new()
+    } else {
+        all_repo_files
+            .par_iter()
+            .filter(|p| !matched_set.contains(*p))
+            .filter_map(|p| {
+                let rel = to_posix_rel(&root, p);
+                if is_slice_noise_or_secret(&rel) || rel.starts_with("backend/tests/") {
+                    return None;
+                }
+                let raw = fs::read_to_string(p).ok()?;
+                let mut ref_cnt = 0usize;
+                for term in &search_terms {
+                    if term.len() >= 4 {
+                        ref_cnt += raw.matches(term.as_str()).count();
+                    }
+                }
+                let mut ext_prod_keys = Vec::new();
+                let mut ext_inv_keys = Vec::new();
+                if rel.starts_with("frontend/") && (rel.ends_with(".ts") || rel.ends_with(".tsx")) {
+                    if raw.contains("Queries") || raw.contains("QueryData") {
+                        for cap in inv_re.captures_iter(&raw) {
+                            ext_inv_keys.push(cap[1].to_string());
+                        }
+                    }
+                    if ref_cnt > 0 && raw.contains("queryKey") {
+                        for cap in qk_prod_re.captures_iter(&raw) {
+                            let k = cap[1].to_string();
+                            if matches_domain_query(&k, &query, &query_tokens) {
+                                ext_prod_keys.push(k);
+                            }
+                        }
+                    }
+                }
+                let caller = if ref_cnt > 0 { Some((ref_cnt, rel)) } else { None };
+                if caller.is_none() && ext_prod_keys.is_empty() && ext_inv_keys.is_empty() {
+                    None
+                } else {
+                    Some((caller, ext_prod_keys, ext_inv_keys))
+                }
+            })
+            .collect()
+    };
+
+    let mut external_callers_raw = Vec::new();
+    for (caller, prod_k, inv_k) in external_scan {
+        if let Some(c) = caller {
+            external_callers_raw.push(c);
+        }
+        for k in prod_k {
+            discovered_query_keys.insert(k);
+        }
+        for k in inv_k {
+            invalidated_keys.insert(k);
+        }
+    }
+    external_callers_raw.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let external_callers: Vec<serde_json::Value> = external_callers_raw
+        .into_iter()
+        .take(max_callers)
+        .map(|(refs, file)| json!({ "file": file, "refs": refs }))
+        .collect();
+
+    let orphan_query_keys: Vec<String> = discovered_query_keys
+        .iter()
+        .filter(|k| !invalidated_keys.contains(*k))
+        .cloned()
+        .collect();
+
+    let ocelot_routes = if use_changed {
+        Vec::new()
+    } else {
+        collect_matching_ocelot_keys(&root, &query_tokens)
+    };
+    let error_history = collect_matching_errors_md(&root, &query_tokens, &ratchet_refs);
+
+    let recent_commits: Vec<String> = {
+        let mut git_targets: Vec<String> = matched_paths
+            .iter()
+            .map(|p| to_posix_rel(&root, p))
+            .filter(|rel| !rel.contains("/Migrations/"))
+            .take(32)
+            .collect();
+        git_targets.sort();
+        if git_targets.is_empty() {
+            Vec::new()
+        } else {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C").arg(&root).args(["log", "-n", "6", "--oneline", "--"]);
+            for f in &git_targets {
+                cmd.arg(f);
+            }
+            cmd.output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+    };
+
+    let total_files: usize = shards.values().map(|v| v.len()).sum();
+    let total_lines: usize = shards
+        .values()
+        .flat_map(|v| v.iter())
+        .filter_map(|item| item["lines"].as_u64())
+        .sum::<u64>() as usize;
     let domain_hint = "Danh mục tham chiếu dùng chung (tỉnh/xã, bệnh viện, vùng BHXH, đơn vị tính) mặc định đặt tại MasterData (ARCHITECTURE.md).";
     let elapsed_ms = t0.elapsed().as_millis();
 
@@ -214,45 +608,136 @@ Cách dùng:
             serde_json::to_string_pretty(&json!({
                 "schema_version": SCHEMA_VERSION,
                 "query": if use_changed { "--changed" } else { query.as_str() },
+                "canonical_tokens": query_tokens,
                 "elapsed_ms": elapsed_ms,
+                "total_files": total_files,
+                "total_lines": total_lines,
                 "domain_routing_hint": domain_hint,
-                "files": digests,
+                "shards": shards,
+                "split_brain_duplicates": split_brain,
+                "ratchet_findings": ratchet_findings,
+                "query_keys": {
+                    "discovered": discovered_query_keys,
+                    "orphan_no_invalidator": orphan_query_keys,
+                },
+                "ocelot_cache_keys": ocelot_routes,
+                "external_callers": external_callers,
+                "recent_commits": recent_commits,
+                "error_history": error_history,
             }))
             .unwrap()
         );
     } else {
         println!(
-            "# Context Slice (`{}`) - {} tệp ({elapsed_ms} ms)\n> {domain_hint}\n",
+            "# X-Ray Context Slice (`{}`) - {} tệp / {} dòng ({elapsed_ms} ms)\n> {domain_hint}\n",
             if use_changed { "--changed" } else { query.as_str() },
-            digests.len()
+            total_files,
+            total_lines
         );
-        for d in &digests {
-            println!("## `{}` ({} dòng)", d["file"].as_str().unwrap_or(""), d["lines"]);
-            if let Some(arr) = d["signatures"].as_array() {
-                for line in arr {
-                    if let Some(s) = line.as_str() {
-                        println!("  {s}");
+        if !ratchet_findings.is_empty() {
+            println!("## [STATIC RATCHET VIOLATIONS] ({})", ratchet_findings.len());
+            for f in &ratchet_findings {
+                println!(
+                    "  - [{}] `{}` ({}): {}",
+                    f["rule_id"].as_str().unwrap_or(""),
+                    f["file"].as_str().unwrap_or(""),
+                    f["source_ref"].as_str().unwrap_or(""),
+                    f["message"].as_str().unwrap_or("")
+                );
+            }
+            println!();
+        }
+        if !split_brain.is_empty() {
+            println!("## [SPLIT-BRAIN / DUPLICATE MODULES] ({})", split_brain.len());
+            for d in &split_brain {
+                println!("  - {d}");
+            }
+            println!();
+        }
+        if !discovered_query_keys.is_empty() {
+            println!(
+                "## [TANSTACK QUERY KEYS] (total={}, orphan_0_invalidators={})",
+                discovered_query_keys.len(),
+                orphan_query_keys.len()
+            );
+            for k in &orphan_query_keys {
+                println!("  - [ORPHAN-CACHE: 0 invalidators] ['{k}']");
+            }
+            let healthy: Vec<&String> = discovered_query_keys
+                .iter()
+                .filter(|k| !orphan_query_keys.contains(k))
+                .collect();
+            if !healthy.is_empty() {
+                println!(
+                    "  - Invalidated keys: {}",
+                    healthy.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ")
+                );
+            }
+            println!();
+        }
+        if !ocelot_routes.is_empty() {
+            println!("## [OCELOT CACHEKEYS (R5-SAFE)]");
+            for r in &ocelot_routes {
+                println!("  - {r}");
+            }
+            println!();
+        }
+        // Chống tràn bộ đệm tool output (>24KB gây truncated sang output.txt): co giãn số chữ ký in kèm theo tổng số tệp
+        let sig_cap = if total_files > 60 {
+            0usize
+        } else if total_files > 25 {
+            2usize
+        } else {
+            5usize
+        };
+        for (shard_name, items) in &shards {
+            if items.is_empty() {
+                continue;
+            }
+            let shard_lines: u64 = items.iter().filter_map(|x| x["lines"].as_u64()).sum();
+            println!(
+                "## [SHARD: `{shard_name}`] ({} tệp, {} dòng - giao trọn 1 subagent, CẤM chồng lấn)",
+                items.len(),
+                shard_lines
+            );
+            for d in items {
+                let lcnt = d["lines"].as_u64().unwrap_or(0);
+                println!("  - `{}` ({}L)", d["file"].as_str().unwrap_or(""), lcnt);
+                let per_file_cap = if sig_cap == 0 && lcnt >= 350 { 2 } else { sig_cap };
+                if per_file_cap > 0 {
+                    if let Some(arr) = d["signatures"].as_array() {
+                        for line in arr.iter().take(per_file_cap) {
+                            if let Some(s) = line.as_str() {
+                                println!("      {s}");
+                            }
+                        }
                     }
                 }
+            }
+            println!();
+        }
+        if !external_callers.is_empty() {
+            println!("## [EXTERNAL CALLERS (filtered, no *.Designer.cs)] ({})", external_callers.len());
+            for c in &external_callers {
+                println!(
+                    "  - `{}` ({} refs)",
+                    c["file"].as_str().unwrap_or(""),
+                    c["refs"].as_u64().unwrap_or(0)
+                );
+            }
+            println!();
+        }
+        if !recent_commits.is_empty() || !error_history.is_empty() {
+            println!("## [HISTORY & KNOWN GOTCHAS]");
+            for c in &recent_commits {
+                println!("  - git: {c}");
+            }
+            for e in &error_history {
+                println!("  - {e}");
             }
         }
     }
     EXIT_OK
-}
-
-fn camel_to_kebab(s: &str) -> String {
-    let mut out = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if ch.is_ascii_uppercase() {
-            if i > 0 {
-                out.push('-');
-            }
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push(ch.to_ascii_lowercase());
-        }
-    }
-    out
 }
 
 fn extract_structural_signatures(rel: &str, raw: &str) -> Vec<String> {
@@ -923,5 +1408,79 @@ mod tests {
         };
         assert!(!evaluate_ratchet_on_text(&rule, &rule.red_snippet));
         assert!(evaluate_ratchet_on_text(&rule, &rule.green_snippet));
+    }
+
+    #[test]
+    fn domain_stem_unifies_sales_order_plural_and_kebab_without_border_false_positive() {
+        let q_toks = tokenize_domain_words("SalesOrder");
+        assert_eq!(q_toks, vec!["sale", "order"]);
+        assert!(matches_domain_query(
+            "backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/SalesOrders/SalesOrderService.Import.cs",
+            "SalesOrder",
+            &q_toks
+        ));
+        // Phản ví dụ thực tế khiến slice cũ trượt 18 tệp FE: BE dùng `SalesOrder` (có 's'), FE dùng `sale-order` (bỏ 's')
+        assert!(matches_domain_query(
+            "frontend/bizdoc/src/routes/_app/sale/sale-order/-components/sale-order-form.tsx",
+            "SalesOrder",
+            &q_toks
+        ));
+        assert!(matches_domain_query(
+            "backend/src/Services/MasterData/MasterData.Services/Implement/Project/ProjectSalesOrderHelper.cs",
+            "SalesOrder",
+            &q_toks
+        ));
+        // Chống dương tính giả theo chuỗi con
+        let order_toks = tokenize_domain_words("Order");
+        assert!(!matches_domain_query("frontend/shared/ui/border-box.tsx", "Order", &order_toks));
+        // Không cắt chữ 's' của từ tận cùng bằng 'us' / 'ss' / 'is'
+        assert_eq!(tokenize_domain_words("BusinessStatus"), vec!["business", "status"]);
+    }
+
+    #[test]
+    fn slice_shards_are_complete_pairwise_disjoint_and_noise_free() {
+        let sample = vec![
+            "backend/src/Services/ServiceDesk/SalesOrders/SalesOrder.cs",
+            "backend/src/Services/ServiceDesk/SalesOrders/SalesOrderService.Import.cs",
+            "backend/src/Services/ServiceDesk/SalesOrders/SalesOrderService.Export.cs",
+            "frontend/bizdoc/src/routes/_app/sale/sale-order/index.tsx",
+            "frontend/shared/services/servicedesk/sale-order-service.ts",
+            "frontend/bizdoc/src/services/admin/sale-order-service.ts",
+            "backend/tests/ServiceDesk.UnitTests/SalesOrderTests.cs",
+            "backend/src/Services/ServiceDesk/Migrations/20261204_AddHeader.cs",
+            "backend/src/Services/ServiceDesk/Migrations/20261204_AddHeader.Designer.cs",
+            "frontend/workflow/COPYRIGHT-SOURCE-CODE.html",
+            "backend/src/Services/ServiceDesk/ServiceDesk.API/appsettings.json",
+        ];
+
+        let filtered: Vec<&str> = sample
+            .into_iter()
+            .filter(|p| !is_slice_noise_or_secret(p))
+            .collect();
+        assert_eq!(filtered.len(), 8, "noise & secret files must be 100% excluded");
+
+        let mut buckets: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for f in &filtered {
+            buckets.entry(classify_slice_shard(f)).or_default().insert(f);
+        }
+
+        // Completeness: hợp các shard bằng đúng toàn bộ tập tệp đã lọc
+        let union_count: usize = buckets.values().map(|s| s.len()).sum();
+        assert_eq!(union_count, filtered.len());
+
+        // Pairwise disjointness: giao của mọi cặp shard khác nhau bằng rỗng
+        let keys: Vec<&&str> = buckets.keys().collect();
+        for i in 0..keys.len() {
+            for j in (i + 1)..keys.len() {
+                let inter: Vec<_> = buckets[keys[i]].intersection(&buckets[keys[j]]).collect();
+                assert!(inter.is_empty(), "shards must be strictly disjoint, overlap={inter:?}");
+            }
+        }
+
+        // Split-brain duplicate detector bắt trúng sale-order-service ở shared vs bizdoc
+        let fe_vec: Vec<String> = buckets["frontend"].iter().map(|s| s.to_string()).collect();
+        let dups = detect_split_brain_duplicates(&fe_vec);
+        assert_eq!(dups.len(), 1);
+        assert!(dups[0].starts_with("sale-order-service:"));
     }
 }

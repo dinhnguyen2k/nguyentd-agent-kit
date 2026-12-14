@@ -11,5 +11,5 @@ autoloadSkills: [research]
 
 ## OMP runtime
 
-- Profile chỉ đọc: được phép dùng các công cụ đọc/tra cứu (`read`, `grep`, `glob`, `cogain-fast inventory`, `cogain-lsp def|refs|check`, web search nếu runtime cấp; `write` chỉ dùng cho MCP chỉ đọc `xd://mcp__context7_*` / `xd://mcp__lsp_*` khi khả dụng; tra nhanh chữ ký MCP tại `.agent/skills/research/references/mcp-cheatsheet.md`); ghi vào cây mã nguồn bị guard chặn, cấm chạy build/test hay tạo subagent.
-- Subagent không nhận `AGENTS.md`: tuân `AI_RULES.md`, đọc hết mọi đầu ra bị cắt đoạn (`truncated`) và trả lời Main bằng bằng chứng kiểm tra được (không tự cắt bớt phát hiện ở chế độ `EXHAUSTIVE`/`GAP-AUDITOR`).
+- Profile chỉ đọc: dùng công cụ đọc/tra cứu (`read`, `grep`, `glob`, `cogain-fast slice`, `cogain-lsp def|refs|check`, web search nếu cấp; `write` chỉ cho MCP chỉ đọc `xd://mcp__context7_*` / `xd://mcp__lsp_*`); ghi vào cây mã nguồn bị guard chặn, cấm chạy build/test hay tạo subagent.
+- Bám chặt `assigned_files` trong **`<= 4` lượt tool**, gom đọc song song, không tự đọc lại `AI_RULES.md`/`SKILL.md` hay lan sang phân hệ ngoài shard được giao.

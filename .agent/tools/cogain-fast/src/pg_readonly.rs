@@ -6,14 +6,19 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::env;
 use std::fs;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
 
 const MAX_LIMIT: usize = 100;
 const DEFAULT_LIMIT: usize = 20;
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 5000;
+pub const PG_CONNECT_TIMEOUT_SECS: &str = "3";
+const TCP_PREFLIGHT_TIMEOUT_MS: u64 = 2500;
+const TCP_BREAKER_TTL_SECS: u64 = 60;
 
 fn sensitive_col_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -730,7 +735,116 @@ fn build_sql_for_command(opts: &Options) -> Result<(String, bool), (String, i32)
     }
 }
 
+fn breaker_stamp_path(stamp_dir: &Path, host: &str, port: &str) -> std::path::PathBuf {
+    let clean = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+            .collect()
+    };
+    stamp_dir.join(format!("cogain-pg-breaker-{}-{}.stamp", clean(host), clean(port)))
+}
+
+pub fn check_tcp_reachable_with_breaker(
+    host: &str,
+    port: &str,
+    timeout_ms: u64,
+    breaker_ttl_secs: u64,
+    stamp_dir: &Path,
+) -> Result<(), (String, i32)> {
+    let h = host.trim();
+    if h.is_empty() || h.starts_with('/') {
+        return Ok(());
+    }
+    let p_str = if port.trim().is_empty() { "5432" } else { port.trim() };
+    let use_breaker = env::var("COGAIN_PG_NO_BREAKER").ok().as_deref() != Some("1") && breaker_ttl_secs > 0;
+    let stamp = breaker_stamp_path(stamp_dir, h, p_str);
+
+    if use_breaker {
+        if let Ok(md) = fs::metadata(&stamp) {
+            if let Ok(mtime) = md.modified() {
+                if let Ok(age) = SystemTime::now().duration_since(mtime) {
+                    if age < Duration::from_secs(breaker_ttl_secs) {
+                        let rem = breaker_ttl_secs.saturating_sub(age.as_secs());
+                        return Err((
+                            format!(
+                                "DB dev {h}:{p_str} đang mất kết nối TCP (circuit-breaker còn {rem}s). Dừng gọi lại pg-readonly tới host này trong lượt hiện tại; hãy đối chiếu trực tiếp EntityConfiguration + Migration."
+                            ),
+                            EXIT_DEGRADED,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let port_num: u16 = p_str.parse().unwrap_or(5432);
+    let addrs: Vec<_> = match (h, port_num).to_socket_addrs() {
+        Ok(it) => it.collect(),
+        Err(e) => {
+            return Err((
+                format!("Không phân giải được địa chỉ PostgreSQL {h}:{p_str}: {e}"),
+                EXIT_DEGRADED,
+            ));
+        }
+    };
+    if addrs.is_empty() {
+        return Err((
+            format!("Không có địa chỉ mạng khả dụng cho PostgreSQL {h}:{p_str}"),
+            EXIT_DEGRADED,
+        ));
+    }
+
+    let timeout = Duration::from_millis(timeout_ms.max(50));
+    let mut last_err = String::from("timeout");
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(_) => {
+                let _ = fs::remove_file(&stamp);
+                return Ok(());
+            }
+            Err(e) => {
+                last_err = e.to_string();
+            }
+        }
+    }
+
+    if use_breaker {
+        let _ = fs::write(&stamp, last_err.as_bytes());
+    }
+    Err((
+        format!(
+            "Không kết nối được TCP tới PostgreSQL {h}:{p_str} sau {timeout_ms}ms ({last_err}). Đã bật circuit-breaker {breaker_ttl_secs}s để tránh treo lặp; hãy bám mã nguồn tĩnh."
+        ),
+        EXIT_DEGRADED,
+    ))
+}
+
+fn preflight_conn_tcp(conn: Option<&PgConn>) -> Result<(), (String, i32)> {
+    let (host, port) = if let Some(c) = conn {
+        (
+            if c.host.is_empty() { "localhost".to_string() } else { c.host.clone() },
+            if c.port.is_empty() { "5432".to_string() } else { c.port.clone() },
+        )
+    } else {
+        (
+            env::var("PGHOST").unwrap_or_default(),
+            env::var("PGPORT").unwrap_or_else(|_| "5432".to_string()),
+        )
+    };
+    if host.is_empty() {
+        return Ok(());
+    }
+    check_tcp_reachable_with_breaker(
+        &host,
+        &port,
+        TCP_PREFLIGHT_TIMEOUT_MS,
+        TCP_BREAKER_TTL_SECS,
+        &env::temp_dir(),
+    )
+}
+
 fn run_psql(sql: &str, conn: Option<&PgConn>) -> Result<String, (String, i32)> {
+    preflight_conn_tcp(conn)?;
     let ro_opts = format!(
         "-c standard_conforming_strings=on -c default_transaction_read_only=on -c statement_timeout={DEFAULT_TIMEOUT_MS}"
     );
@@ -757,6 +871,7 @@ fn run_psql(sql: &str, conn: Option<&PgConn>) -> Result<String, (String, i32)> {
         sql,
     ])
     .env("PGOPTIONS", pg_options)
+    .env("PGCONNECT_TIMEOUT", PG_CONNECT_TIMEOUT_SECS)
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
@@ -1288,6 +1403,7 @@ fn parse_dev_exec_args(args: &[String]) -> Result<Option<DevExecOptions>, (Strin
 }
 
 fn apply_conn_env(cmd: &mut Command, conn: Option<&PgConn>) {
+    cmd.env("PGCONNECT_TIMEOUT", PG_CONNECT_TIMEOUT_SECS);
     if let Some(c) = conn {
         if !c.host.is_empty() {
             cmd.env("PGHOST", &c.host);
@@ -1328,6 +1444,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 }
 
 fn preflight_runtime_dev_db(conn: Option<&PgConn>) -> Result<String, (String, i32)> {
+    preflight_conn_tcp(conn)?;
     let mut cmd = Command::new("psql");
     cmd.args([
         "-X",
@@ -1673,4 +1790,43 @@ pub fn run_dev_exec(args: &[String]) -> i32 {
         }),
         EXIT_OK,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    #[test]
+    fn tcp_preflight_trips_circuit_breaker_and_recovers_when_port_opens() {
+        let dir = env::temp_dir().join(format!("cogain-pg-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let closed_port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let port_s = closed_port.to_string();
+
+        let r1 = check_tcp_reachable_with_breaker("127.0.0.1", &port_s, 150, 60, &dir);
+        assert!(r1.is_err());
+        let (msg1, code1) = r1.unwrap_err();
+        assert_eq!(code1, EXIT_DEGRADED);
+        assert!(msg1.contains("circuit-breaker"));
+
+        let t0 = Instant::now();
+        let r2 = check_tcp_reachable_with_breaker("127.0.0.1", &port_s, 2500, 60, &dir);
+        assert!(r2.is_err());
+        assert!(t0.elapsed().as_millis() < 25, "circuit breaker must short-circuit in <25ms");
+        assert!(r2.unwrap_err().0.contains("còn "));
+
+        let live = TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_port = live.local_addr().unwrap().port().to_string();
+        let r3 = check_tcp_reachable_with_breaker("127.0.0.1", &live_port, 300, 60, &dir);
+        assert!(r3.is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
