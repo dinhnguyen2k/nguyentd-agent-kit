@@ -1,5 +1,6 @@
 use crate::common::{resolve_target_root, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK, SCHEMA_VERSION};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,6 +10,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_PANEL_MODELS: &str = "anthropic/claude-opus-5-5,openai-codex/gpt-6-luna";
 const DEFAULT_PANEL_TIMEOUT_SECS: u64 = 600;
+const PANEL_BOUNDARY_GUARD_REL: &str = ".agent/harness/omp/hooks/pre/boundary-guard.ts";
+
+pub(crate) const PANEL_LOCAL_TOOLS_GUIDE: &str = "\
+Môi trường phản biện CHỈ ĐỌC (guard R4/R5 đang bật cứng: cấm ghi/build/test, cấm đọc .env hoặc appsettings*.json).
+Ưu tiên dùng các công cụ đọc nhanh cục bộ qua `bash` và `ast_grep` thay vì `grep` mò hoặc đọc nguyên tệp lớn:
+- Diff working tree & lịch sử: `git status --short`, `git diff`, `git diff --cached`, `git log -n 10 --oneline`
+- Warm LSP Daemon (tsgo + csharp-ls đang ấm sẵn): `cogain-lsp symbols <Query>`, `cogain-lsp definition|references|hover <file> <line> <col>`, `cogain-lsp check <files...>`
+- Kiểm kê & lịch sử Rust: `cogain-fast inventory --mode callers --symbol <Sym>` (hoặc `hotspots|mechanisms|git-author|frontend-ux-drift`), `cogain-fast why <path[:line]>`
+- Phân tích tĩnh cục bộ: `cogain-fast arch-graph`, `cogain-fast query-key-graph`, `cogain-fast inspect-hooks`, `cogain-fast check-parity`, `cogain-fast audit-archetype`, `cogain-fast ui-audit`, `cogain-fast scan-linq`
+- Tìm cấu trúc mã nguồn: dùng tool `ast_grep`; đọc đoạn hẹp bằng `read` có line range; tránh đọc lặp.";
 
 pub(crate) fn sanitize_model_slug(raw: &str) -> String {
     let cleaned: String = raw
@@ -54,7 +65,16 @@ pub(crate) fn extract_vendor_from_spec(spec: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn build_panel_overlay_yaml() -> &'static str {
-    "advisor:\n  enabled: false\nlsp:\n  diagnosticsOnEdit: false\nretry:\n  modelFallback: false\n  usageAwareFallback: false\n  maxRetries: 2\n"
+    "advisor:\n  enabled: false\nastGrep:\n  enabled: true\nlsp:\n  diagnosticsOnEdit: false\nretry:\n  modelFallback: false\n  usageAwareFallback: false\n  maxRetries: 2\n"
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct PanelTelemetry {
+    pub turns: usize,
+    pub tool_calls: usize,
+    pub local_fast_calls: usize,
+    pub guard_blocks: usize,
+    pub tools_used: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +83,15 @@ pub(crate) struct ParsedOmpJson {
     pub actual_model: Option<String>,
     pub text: String,
     pub usage: Option<Value>,
+    pub telemetry: PanelTelemetry,
+}
+
+fn is_local_fast_bash_command(cmd: &str) -> bool {
+    let low = cmd.to_ascii_lowercase();
+    low.contains("cogain-fast")
+        || low.contains("cogain-lsp")
+        || low.split(|c: char| matches!(c, ' ' | '\t' | '\n' | ';' | '&' | '|' | '('))
+            .any(|tok| matches!(tok, "git" | "rg"))
 }
 
 fn extract_text_blocks(msg: &Value) -> String {
@@ -88,6 +117,16 @@ pub(crate) fn parse_omp_ndjson_events(raw: &str) -> ParsedOmpJson {
     let mut last_model: Option<String> = None;
     let mut last_text = String::new();
     let mut last_usage: Option<Value> = None;
+    let mut telemetry = PanelTelemetry::default();
+    let mut msg_end_turns = 0usize;
+    let mut turn_end_turns = 0usize;
+    let mut sum_input = 0u64;
+    let mut sum_output = 0u64;
+    let mut sum_cache_read = 0u64;
+    let mut sum_cache_write = 0u64;
+    let mut sum_total_tokens = 0u64;
+    let mut sum_cost_total = 0.0f64;
+    let mut saw_cost = false;
 
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -98,7 +137,34 @@ pub(crate) fn parse_omp_ndjson_events(raw: &str) -> ParsedOmpJson {
             continue;
         };
         let etype = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-        if matches!(etype, "message_end" | "turn_end") {
+        if etype == "tool_execution_start" {
+            let tname = v
+                .get("toolName")
+                .and_then(|x| x.as_str())
+                .unwrap_or("unknown")
+                .to_string();
+            telemetry.tool_calls += 1;
+            *telemetry.tools_used.entry(tname.clone()).or_insert(0) += 1;
+            if tname == "ast_grep" {
+                telemetry.local_fast_calls += 1;
+            } else if tname == "bash" {
+                let cmd = v
+                    .pointer("/args/command")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                if is_local_fast_bash_command(cmd) {
+                    telemetry.local_fast_calls += 1;
+                }
+            }
+        } else if etype == "tool_execution_end" {
+            let is_err = v.get("isError").and_then(|x| x.as_bool()).unwrap_or(false);
+            if is_err {
+                let txt = v.get("result").map(extract_text_blocks).unwrap_or_default();
+                if txt.contains("[boundary-guard]") {
+                    telemetry.guard_blocks += 1;
+                }
+            }
+        } else if matches!(etype, "message_end" | "turn_end") {
             if let Some(msg) = v.get("message") {
                 if msg.get("role").and_then(|r| r.as_str()) == Some("assistant") {
                     if let Some(p) = msg.get("provider").and_then(|x| x.as_str()) {
@@ -111,8 +177,27 @@ pub(crate) fn parse_omp_ndjson_events(raw: &str) -> ParsedOmpJson {
                     if !txt.trim().is_empty() {
                         last_text = txt;
                     }
-                    if let Some(u) = msg.get("usage") {
-                        last_usage = Some(u.clone());
+                    if etype == "message_end" {
+                        msg_end_turns += 1;
+                        if let Some(u) = msg.get("usage") {
+                            last_usage = Some(u.clone());
+                            sum_input += u.get("input").and_then(|x| x.as_u64()).unwrap_or(0);
+                            sum_output += u.get("output").and_then(|x| x.as_u64()).unwrap_or(0);
+                            sum_cache_read += u.get("cacheRead").and_then(|x| x.as_u64()).unwrap_or(0);
+                            sum_cache_write += u.get("cacheWrite").and_then(|x| x.as_u64()).unwrap_or(0);
+                            sum_total_tokens += u.get("totalTokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                            if let Some(c) = u.pointer("/cost/total").and_then(|x| x.as_f64()) {
+                                sum_cost_total += c;
+                                saw_cost = true;
+                            }
+                        }
+                    } else {
+                        turn_end_turns += 1;
+                        if msg_end_turns == 0 {
+                            if let Some(u) = msg.get("usage") {
+                                last_usage = Some(u.clone());
+                            }
+                        }
                     }
                 }
             }
@@ -142,11 +227,38 @@ pub(crate) fn parse_omp_ndjson_events(raw: &str) -> ParsedOmpJson {
         }
     }
 
+    telemetry.turns = if msg_end_turns > 0 {
+        msg_end_turns
+    } else if turn_end_turns > 0 {
+        turn_end_turns
+    } else if !last_text.trim().is_empty() {
+        1
+    } else {
+        0
+    };
+
+    let final_usage = if msg_end_turns > 1 {
+        let mut obj = json!({
+            "input": sum_input,
+            "output": sum_output,
+            "cacheRead": sum_cache_read,
+            "cacheWrite": sum_cache_write,
+            "totalTokens": sum_total_tokens,
+        });
+        if saw_cost {
+            obj["cost"] = json!({ "total": sum_cost_total });
+        }
+        Some(obj)
+    } else {
+        last_usage
+    };
+
     ParsedOmpJson {
         actual_provider: last_provider,
         actual_model: last_model,
         text: last_text,
-        usage: last_usage,
+        usage: final_usage,
+        telemetry,
     }
 }
 
@@ -184,24 +296,42 @@ pub(crate) fn verify_vendor_match(requested: &str, actual_provider: Option<&str>
 }
 
 pub(crate) fn build_omp_panel_args(
+    root: &Path,
     overlay_path: &Path,
     model: &str,
     thinking: &str,
     allow_read_tools: bool,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     let mut args = vec![
         "-p".to_string(),
         "--no-session".to_string(),
         "--no-lsp".to_string(),
         "--no-pty".to_string(),
-        "--no-tools".to_string(),
     ];
     if allow_read_tools {
-        args.push("--tools".to_string());
-        args.push("read,grep,glob".to_string());
+        let hook_path = root.join(PANEL_BOUNDARY_GUARD_REL);
+        if !hook_path.is_file() {
+            return Err(format!(
+                "Thiếu cổng bảo vệ bắt buộc cho --allow-read-tools: {}",
+                hook_path.display()
+            ));
+        }
+        // Không dùng --no-tools vì OMP cấm kết hợp --no-tools với --hook;
+        // khóa rõ built-in tools + tắt MCP thừa + nạp cứng boundary-guard.ts (R4/R5).
+        args.extend([
+            "--tools".to_string(),
+            "read,grep,glob,ast_grep,bash".to_string(),
+            "--only-mcp=__none__".to_string(),
+            "--no-extensions".to_string(),
+            "--hook".to_string(),
+            hook_path.to_string_lossy().to_string(),
+            "--append-system-prompt".to_string(),
+            PANEL_LOCAL_TOOLS_GUIDE.to_string(),
+        ]);
+    } else {
+        args.extend(["--no-tools".to_string(), "--no-extensions".to_string()]);
     }
     args.extend([
-        "--no-extensions".to_string(),
         "--no-skills".to_string(),
         "--no-rules".to_string(),
         "--no-context-files".to_string(),
@@ -215,7 +345,7 @@ pub(crate) fn build_omp_panel_args(
         "--mode".to_string(),
         "json".to_string(),
     ]);
-    args
+    Ok(args)
 }
 
 pub(crate) fn run_process_with_stdin_timeout(
@@ -313,12 +443,22 @@ fn run_single_panel_member(
     }
 
     let start = Instant::now();
-    let omp_args = build_omp_panel_args(&overlay_path, model, thinking, allow_read_tools);
+    let omp_args = match build_omp_panel_args(root, &overlay_path, model, thinking, allow_read_tools) {
+        Ok(a) => a,
+        Err(err) => {
+            let _ = fs::remove_file(&overlay_path);
+            return json!({
+                "requested_model": model,
+                "ok": false,
+                "error": err,
+            });
+        }
+    };
     let mut cmd = Command::new("omp");
     cmd.args(&omp_args)
         .current_dir(root)
         .env("COGAIN_PANEL_MODE", "1")
-        .env_remove("COGAIN_AGENT_ROLE")
+        .env("COGAIN_AGENT_ROLE", "reviewer")
         .env_remove("COGAIN_LEAD_GATE");
 
     let run_res = run_process_with_stdin_timeout(&mut cmd, prompt.as_bytes(), timeout_secs.max(10));
@@ -360,6 +500,13 @@ fn run_single_panel_member(
         "model_verified": model_verified,
         "fallback_detected": fallback_detected,
         "usage": parsed.usage,
+        "telemetry": {
+            "turns": parsed.telemetry.turns,
+            "tool_calls": parsed.telemetry.tool_calls,
+            "local_fast_calls": parsed.telemetry.local_fast_calls,
+            "guard_blocks": parsed.telemetry.guard_blocks,
+            "tools_used": parsed.telemetry.tools_used,
+        },
         "text": parsed.text,
         "stderr": if ok { Value::Null } else { json!(stderr_s.chars().take(500).collect::<String>()) },
     })
@@ -376,11 +523,11 @@ Mặc định:
   --models    {DEFAULT_PANEL_MODELS}
   --thinking  high
   --timeout   {DEFAULT_PANEL_TIMEOUT_SECS}s
-  tools       Tắt toàn bộ tool (--no-tools) để chấm bản vá/thiết kế nhanh 1 lượt; bật đọc kho mã bằng --allow-read-tools (read,grep,glob).
+  tools       Tắt toàn bộ tool (--no-tools) để chấm bản vá/thiết kế nhanh 1 lượt; bật nghiên cứu chỉ đọc cục bộ bằng --allow-read-tools (read,grep,glob,ast_grep,bash + Warm LSP `cogain-lsp` + `cogain-fast` + `git diff`).
 
-Bảo đảm cách ly:
-  Đặt COGAIN_PANEL_MODE=1 (tắt hook ghi workflow-state), gỡ COGAIN_AGENT_ROLE & COGAIN_LEAD_GATE,
-  giữ nguyên cổng bảo mật R5 ở boundary-guard và truyền overlay tắt modelFallback để kiểm tra chéo hãng thật."
+Bảo đảm cách ly & an toàn:
+  Đặt COGAIN_PANEL_MODE=1 và COGAIN_AGENT_ROLE=reviewer (tắt hook ghi workflow-state, khóa chặt role reviewer kể cả khi host là maintainer),
+  nạp tường minh boundary-guard.ts (fail-closed R4 chỉ đọc + R5 chặn secret) khi bật --allow-read-tools, tắt MCP thừa và tắt modelFallback."
     );
 }
 
@@ -520,12 +667,16 @@ pub fn run(args: &[String]) -> i32 {
             let req = r.get("requested_model").and_then(|v| v.as_str()).unwrap_or("model");
             let fname = format!("{:02}-{}.md", idx + 1, sanitize_model_slug(req));
             let body = format!(
-                "# Panel Member: {req}\n\n- actual_provider: {}\n- actual_model: {}\n- vendor_verified: {}\n- fallback_detected: {}\n- ok: {}\n\n---\n\n{}\n",
+                "# Panel Member: {req}\n\n- actual_provider: {}\n- actual_model: {}\n- vendor_verified: {}\n- fallback_detected: {}\n- ok: {}\n- turns: {} | tool_calls: {} (local_fast: {}, guard_blocks: {})\n\n---\n\n{}\n",
                 r.get("actual_provider").and_then(|v| v.as_str()).unwrap_or("unknown"),
                 r.get("actual_model").and_then(|v| v.as_str()).unwrap_or("unknown"),
                 r.get("vendor_verified").and_then(|v| v.as_bool()).unwrap_or(false),
                 r.get("fallback_detected").and_then(|v| v.as_bool()).unwrap_or(false),
                 r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                r.pointer("/telemetry/turns").and_then(|v| v.as_u64()).unwrap_or(0),
+                r.pointer("/telemetry/tool_calls").and_then(|v| v.as_u64()).unwrap_or(0),
+                r.pointer("/telemetry/local_fast_calls").and_then(|v| v.as_u64()).unwrap_or(0),
+                r.pointer("/telemetry/guard_blocks").and_then(|v| v.as_u64()).unwrap_or(0),
                 r.get("text").and_then(|v| v.as_str()).unwrap_or(""),
             );
             let _ = fs::write(out_dir.join(fname), body);
@@ -548,13 +699,17 @@ pub fn run(args: &[String]) -> i32 {
         println!("=== cogain-fast panel ({} models) ===", models.len());
         for r in payload["results"].as_array().into_iter().flatten() {
             println!(
-                "- {} -> {}/{} | ok={} | vendor_verified={} | fallback={}",
+                "- {} -> {}/{} | ok={} | vendor_verified={} | fallback={} | turns={} tools={} (fast={} blocked={})",
                 r["requested_model"].as_str().unwrap_or(""),
                 r["actual_provider"].as_str().unwrap_or("?"),
                 r["actual_model"].as_str().unwrap_or("?"),
                 r["ok"],
                 r["vendor_verified"],
-                r["fallback_detected"]
+                r["fallback_detected"],
+                r.pointer("/telemetry/turns").and_then(|v| v.as_u64()).unwrap_or(0),
+                r.pointer("/telemetry/tool_calls").and_then(|v| v.as_u64()).unwrap_or(0),
+                r.pointer("/telemetry/local_fast_calls").and_then(|v| v.as_u64()).unwrap_or(0),
+                r.pointer("/telemetry/guard_blocks").and_then(|v| v.as_u64()).unwrap_or(0),
             );
         }
     }
@@ -572,19 +727,40 @@ mod tests {
         assert_eq!(extract_vendor_from_spec("openai-codex/gpt-6-luna"), Some("openai"));
         assert_eq!(extract_vendor_from_spec("gemini-4-neon"), Some("google"));
         assert!(build_panel_overlay_yaml().contains("modelFallback: false"));
+        assert!(build_panel_overlay_yaml().contains("astGrep:\n  enabled: true"));
     }
 
     #[test]
-    fn parse_omp_ndjson_extracts_provider_model_and_text() {
+    fn parse_omp_ndjson_extracts_provider_model_text_and_multi_turn_telemetry() {
         let ndjson = concat!(
             r#"{"type":"session","version":3}"#, "\n",
             r#"{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"#, "\n",
-            r#"{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":"claude-haiku-4-5","content":[{"type":"text","text":"OK verified"}],"usage":{"input":3,"output":4}}}"#, "\n"
+            r#"{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":"claude-haiku-4-5","content":[{"type":"text","text":"checking"}],"usage":{"input":10,"output":20,"cacheRead":0,"cacheWrite":5000,"totalTokens":5030,"cost":{"total":0.01}}}}"#, "\n",
+            r#"{"type":"tool_execution_start","toolCallId":"t1","toolName":"read","args":{"path":".env"}}"#, "\n",
+            r#"{"type":"tool_execution_end","toolCallId":"t1","toolName":"read","result":{"content":[{"type":"text","text":"[boundary-guard] Permission Denied (R5)"}]},"isError":true}"#, "\n",
+            r#"{"type":"tool_execution_start","toolCallId":"t2","toolName":"bash","args":{"command":"cogain-fast inventory --mode callers --symbol BaseService"}}"#, "\n",
+            r#"{"type":"tool_execution_end","toolCallId":"t2","toolName":"bash","result":{"content":[{"type":"text","text":"ok"}]},"isError":false}"#, "\n",
+            r#"{"type":"tool_execution_start","toolCallId":"t3","toolName":"ast_grep","args":{"pattern":"foo"}}"#, "\n",
+            r#"{"type":"tool_execution_end","toolCallId":"t3","toolName":"ast_grep","result":{"content":[{"type":"text","text":"ok"}]},"isError":false}"#, "\n",
+            r#"{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":"claude-haiku-4-5","content":[{"type":"text","text":"OK verified"}],"usage":{"input":5,"output":40,"cacheRead":5000,"cacheWrite":100,"totalTokens":5145,"cost":{"total":0.005}}}}"#, "\n"
         );
         let parsed = parse_omp_ndjson_events(ndjson);
         assert_eq!(parsed.actual_provider.as_deref(), Some("anthropic"));
         assert_eq!(parsed.actual_model.as_deref(), Some("claude-haiku-4-5"));
         assert_eq!(parsed.text, "OK verified");
+        assert_eq!(parsed.telemetry.turns, 2);
+        assert_eq!(parsed.telemetry.tool_calls, 3);
+        assert_eq!(parsed.telemetry.local_fast_calls, 2);
+        assert_eq!(parsed.telemetry.guard_blocks, 1);
+        assert_eq!(parsed.telemetry.tools_used.get("bash"), Some(&1));
+        assert_eq!(parsed.telemetry.tools_used.get("ast_grep"), Some(&1));
+        let usage = parsed.usage.expect("accumulated usage");
+        assert_eq!(usage["input"].as_u64(), Some(15));
+        assert_eq!(usage["output"].as_u64(), Some(60));
+        assert_eq!(usage["cacheRead"].as_u64(), Some(5000));
+        assert_eq!(usage["cacheWrite"].as_u64(), Some(5100));
+        assert_eq!(usage["totalTokens"].as_u64(), Some(10175));
+        assert!((usage.pointer("/cost/total").and_then(|v| v.as_f64()).unwrap() - 0.015).abs() < 1e-9);
         assert_eq!(verify_vendor_match("anthropic/claude-opus-5-5", parsed.actual_provider.as_deref(), parsed.actual_model.as_deref()), (true, true));
         assert_eq!(verify_model_match("anthropic/claude-opus-5-5", parsed.actual_model.as_deref()), false);
         assert_eq!(verify_vendor_match("anthropic/claude-haiku-4-5", parsed.actual_provider.as_deref(), parsed.actual_model.as_deref()), (true, false));
@@ -593,15 +769,27 @@ mod tests {
     }
 
     #[test]
-    fn build_omp_panel_args_defaults_to_no_tools_and_omits_prompt_from_argv() {
+    fn build_omp_panel_args_enforces_guard_hook_and_local_fast_tools() {
+        let root = resolve_target_root(None).expect("repo root");
         let overlay = Path::new("/tmp/panel.yml");
-        let default_args = build_omp_panel_args(overlay, "anthropic/claude-opus-5-5", "low", false);
+        let default_args = build_omp_panel_args(&root, overlay, "anthropic/claude-opus-5-5", "low", false)
+            .expect("default args");
         assert!(default_args.iter().any(|a| a == "--no-tools"));
         assert!(!default_args.iter().any(|a| a == "--tools"));
+        assert!(!default_args.iter().any(|a| a == "--hook"));
+        assert!(!default_args.iter().any(|a| a == "--append-system-prompt"));
 
-        let read_args = build_omp_panel_args(overlay, "anthropic/claude-opus-5-5", "low", true);
-        assert!(read_args.iter().any(|a| a == "--no-tools"));
-        assert!(read_args.windows(2).any(|w| w == ["--tools", "read,grep,glob"]));
+        let read_args = build_omp_panel_args(&root, overlay, "anthropic/claude-opus-5-5", "low", true)
+            .expect("read args");
+        assert!(!read_args.iter().any(|a| a == "--no-tools"), "cannot mix --no-tools with --hook");
+        assert!(read_args.windows(2).any(|w| w == ["--tools", "read,grep,glob,ast_grep,bash"]));
+        assert!(read_args.iter().any(|a| a == "--only-mcp=__none__"));
+        assert!(read_args.windows(2).any(|w| w[0] == "--hook" && w[1].ends_with(PANEL_BOUNDARY_GUARD_REL)));
+        assert!(read_args.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1].contains("cogain-fast") && w[1].contains("cogain-lsp")));
+
+        // Fail-closed invariant: nếu thiếu boundary-guard.ts, cấm bật --allow-read-tools
+        let missing_root = Path::new("/tmp/nonexistent-cogain-panel-root-check");
+        assert!(build_omp_panel_args(missing_root, overlay, "anthropic/claude-opus-5-5", "low", true).is_err());
     }
 
     #[test]

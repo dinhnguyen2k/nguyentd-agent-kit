@@ -140,7 +140,7 @@ function callOmpGuard(root: string, payload: Record<string, unknown>): { block?:
 		});
 		if (res.error || res.status !== 0) return null;
 		const out = (res.stdout ?? "").trim();
-		if (!out) return null;
+		if (!out) return {};
 		const parsed = JSON.parse(out);
 		return parsed && typeof parsed === "object" ? (parsed as { block?: boolean; reason?: string }) : null;
 	} catch {
@@ -213,7 +213,13 @@ function writes(paths: string[], newContent?: string | null): GuardCheck[] {
 }
 
 function toChecks(toolName: string, input: Record<string, unknown>, isSub: boolean): GuardCheck[] {
-	if (toolName === "read" || toolName === "grep" || /^mcp_+filesystem_+read/.test(toolName)) {
+	if (
+		toolName === "read" ||
+		toolName === "grep" ||
+		toolName === "glob" ||
+		toolName === "ast_grep" ||
+		/^mcp_+filesystem_+read/.test(toolName)
+	) {
 		return [{ tool_name: "Read", tool_input: input }];
 	}
 	if (toolName === "bash") {
@@ -329,7 +335,8 @@ export default function boundaryGuard(pi: ExtensionAPI): void {
 			const root = findRepoRoot(ctx.cwd);
 			if (!root) return;
 			const input = (event.input ?? {}) as Record<string, unknown>;
-			const isSub = ctx.agent?.kind === "sub" && ctx.agent.name !== "sub";
+			const isPanel = process.env.COGAIN_PANEL_MODE === "1";
+			const isSub = isPanel || (ctx.agent?.kind === "sub" && ctx.agent.name !== "sub");
 			const blockReason = isSub ? subBlockReason(event.toolName, input) : null;
 			if (blockReason) return { block: true, reason: `[boundary-guard] ${blockReason}` };
 			const checks = toChecks(event.toolName, input, isSub).map(c =>
@@ -339,7 +346,7 @@ export default function boundaryGuard(pi: ExtensionAPI): void {
 			);
 			const isSubLsp = isSub && /^(?:lsp|mcp_+lsp|find_|rename_symbol|get_|prepare_call_hierarchy)/i.test(event.toolName);
 			if (checks.length === 0 && !isSubLsp) return;
-			const agentName = isSub ? ctx.agent?.name : undefined;
+			const agentName = isPanel ? "reviewer" : isSub ? ctx.agent?.name : undefined;
 			const scopedWriter =
 				isSub && (agentName === "frontend-specialist" || agentName === "backend-specialist" || agentName === "test-author");
 			const sliceAllowedPaths =
@@ -351,15 +358,28 @@ export default function boundaryGuard(pi: ExtensionAPI): void {
 				toolName: event.toolName,
 				input,
 				isSub,
+				...(isPanel ? { panelMode: true } : {}),
 				...(agentName ? { agentName } : {}),
 				...(sliceAllowedPaths.length > 0 ? { sliceAllowedPaths } : {}),
 				checks,
 			});
+			if (isPanel && decision === null) {
+				return {
+					block: true,
+					reason: "[boundary-guard] Panel mode fail-closed: không gọi được cogain-fast hook omp-guard.",
+				};
+			}
 			if (decision?.block === true && typeof decision.reason === "string" && decision.reason.length > 0) {
 				return { block: true, reason: decision.reason };
 			}
 		} catch {
-			// Fail-open có chủ đích, khớp `fail_mode: open-on-crash` trong agent-registry.json.
+			if (process.env.COGAIN_PANEL_MODE === "1") {
+				return {
+					block: true,
+					reason: "[boundary-guard] Panel mode fail-closed: lỗi nội bộ khi kiểm tra ranh giới.",
+				};
+			}
+			// Fail-open có chủ đích cho phiên thường, khớp `fail_mode: open-on-crash` trong agent-registry.json.
 		}
 		return undefined;
 	});

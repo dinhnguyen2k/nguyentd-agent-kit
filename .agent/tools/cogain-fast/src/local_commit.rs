@@ -1,4 +1,4 @@
-use crate::{common, i18n_locale, i18n_source, staged_backend};
+use crate::{common, i18n_locale, i18n_source, staged_backend, staged_frontend};
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -15,6 +15,13 @@ pub(crate) struct StagedPath {
     pub(crate) path: String,
 }
 
+/// Phạm vi diff của kiểm tra quy ước: Git index hoặc thay đổi mới so với một ref gốc (`--base`).
+#[derive(Clone, Copy)]
+pub(crate) enum DiffRange<'a> {
+    Staged,
+    Base(&'a str),
+}
+
 pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new("git").current_dir(root).args(args).output()
         .map_err(|err| format!("Không chạy được Git: {err}"))?;
@@ -25,7 +32,11 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn staged_paths(root: &Path) -> Result<Vec<StagedPath>, String> {
-    let raw = git(root, &["diff", "--cached", "--name-status", "-z", "--diff-filter=ACMRD"])?;
+    diff_paths(root, &["--cached", "--diff-filter=ACMRD"])
+}
+
+fn diff_paths(root: &Path, args: &[&str]) -> Result<Vec<StagedPath>, String> {
+    let raw = git(root, &[&["diff", "--name-status", "-z"], args].concat())?;
     let mut fields = raw.split_terminator('\0');
     let mut entries = Vec::new();
     while let Some(status) = fields.next() {
@@ -371,9 +382,110 @@ fn pre_commit(args: &[String]) -> Result<bool, String> {
     let blobs = RefCell::new(None);
     let index = Reader::new(&root, Snapshot::Git(""), &blobs);
     let i18n = i18n_staged(&root, &index, &entries, &blobs)?;
-    let backend = staged_backend::check(&root, &entries)?;
+    let read = |file: &str| index.read(file);
+    let backend = staged_backend::check(&root, DiffRange::Staged, &entries, &read)?;
+    let frontend = !entries.iter().any(|entry| entry.status != "D" && staged_frontend::is_candidate(&entry.path))
+        || staged_frontend::check(&root, DiffRange::Staged)?;
+    let oxlint = check_oxlint(&root, &entries)?;
     let format = check_format(&index, &entries, format_config)?;
-    Ok(i18n && backend && format)
+    Ok(i18n && backend && frontend && oxlint && format)
+}
+
+/// Cây tạm ngoài repo, tự xóa khi drop; `remove_dir_all` không đi theo symlink nên `node_modules` thật an toàn.
+struct TempTree(PathBuf);
+
+impl TempTree {
+    fn new(label: &str) -> Result<Self, String> {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("cogain-{label}-{}-{nanos}", std::process::id()));
+        fs::create_dir(&dir).map_err(|err| format!("Không tạo được thư mục tạm {}: {err}", dir.display()))?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for TempTree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Bước oxlint của `frontend/.lintstagedrc.json` (`*.{ts,tsx}`). lint-staged ẩn phần chưa stage rồi lint worktree;
+/// ở đây lint đúng nội dung Git index (kể cả `.oxlintrc.json`) trên cây `git checkout-index` tạm, không chạm worktree/index.
+fn check_oxlint(root: &Path, entries: &[StagedPath]) -> Result<bool, String> {
+    let files: Vec<&str> = entries.iter()
+        .filter(|entry| entry.status != "D")
+        .filter_map(|entry| entry.path.strip_prefix("frontend/"))
+        .filter(|path| path.ends_with(".ts") || path.ends_with(".tsx"))
+        .collect();
+    if files.is_empty() {
+        return Ok(true);
+    }
+    let oxlint = root.join("node_modules/oxlint/bin/oxlint");
+    if !oxlint.is_file() {
+        return Err("Thiếu node_modules/oxlint; chạy `pnpm install` ở gốc repo.".into());
+    }
+    let tree = TempTree::new("oxlint")?;
+    let mut checkout = Command::new("git").current_dir(root)
+        .args(["checkout-index", "-z", "--stdin"]).arg(format!("--prefix={}/", tree.0.display()))
+        .stdin(Stdio::piped()).spawn()
+        .map_err(|err| format!("Không chạy được git checkout-index: {err}"))?;
+    let mut list = String::from("frontend/.oxlintrc.json\0");
+    for file in &files {
+        list.push_str("frontend/");
+        list.push_str(file);
+        list.push('\0');
+    }
+    let sent = checkout.stdin.take().unwrap().write_all(list.as_bytes());
+    let status = checkout.wait().map_err(|err| err.to_string())?;
+    sent.map_err(|err| format!("Không gửi được danh sách tệp cho git checkout-index: {err}"))?;
+    if !status.success() {
+        return Err(format!("git checkout-index thất bại ({status})."));
+    }
+    // jsPlugins (`oxlint-plugin-eslint`) được resolve từ thư mục cấu hình nên cây tạm cần thấy `node_modules` của repo.
+    std::os::unix::fs::symlink(root.join("node_modules"), tree.0.join("node_modules"))
+        .map_err(|err| format!("Không liên kết được node_modules vào cây tạm: {err}"))?;
+    let status = Command::new("node").current_dir(tree.0.join("frontend")).arg(&oxlint)
+        .args(["-c", ".oxlintrc.json", "--no-error-on-unmatched-pattern"]).args(&files)
+        .status().map_err(|err| format!("Không chạy được oxlint qua node: {err}"))?;
+    if !status.success() {
+        eprintln!("[oxlint] Chặn commit: oxlint báo lỗi trên nội dung đã stage (cấu hình frontend/.oxlintrc.json).");
+    }
+    Ok(status.success())
+}
+
+fn conventions_cli(args: &[String]) -> Result<bool, String> {
+    let base = match args {
+        [] => None,
+        [flag] if flag == "--staged" => None,
+        [flag, value] if flag == "--base" => Some(value.as_str()),
+        [flag] if flag.starts_with("--base=") => Some(&flag["--base=".len()..]),
+        [flag] if matches!(flag.as_str(), "--help" | "-h") => {
+            println!("cogain-fast check-conventions [--staged | --base <ref>]\n  Quy ước backend (check-backend-conventions) + frontend (check-staged-additions) trên Git index hoặc so với <ref>.\n  SKIP_BACKEND_CONVENTION_CHECK=1 bỏ qua phần backend.");
+            return Ok(true);
+        }
+        _ => return Err(format!("Tham số không hợp lệ: {}. Dùng --staged hoặc --base <ref>.", args.join(" "))),
+    };
+    if base.is_some_and(|value| value.trim().is_empty() || value.starts_with('-')) {
+        return Err("Thiếu giá trị <ref> hợp lệ sau --base.".into());
+    }
+    let root = repo_root()?;
+    let blobs = RefCell::new(None);
+    let (range, entries, reader) = match base {
+        None => (DiffRange::Staged, staged_paths(&root)?, Reader::new(&root, Snapshot::Git(""), &blobs)),
+        Some(base) => (
+            DiffRange::Base(base),
+            diff_paths(&root, &["--diff-filter=ACMR", &format!("{base}...HEAD")])?,
+            Reader::new(&root, Snapshot::Git("HEAD"), &blobs),
+        ),
+    };
+    let read = |file: &str| reader.read(file);
+    let backend = staged_backend::check(&root, range, &entries, &read)?;
+    let frontend = staged_frontend::check(&root, range)?;
+    Ok(backend && frontend)
+}
+
+pub(crate) fn run_conventions(args: &[String]) -> i32 {
+    exit_result("check-conventions", conventions_cli(args))
 }
 
 fn exit_result(name: &str, result: Result<bool, String>) -> i32 {

@@ -1482,8 +1482,15 @@ pub fn evaluate_omp_guard(payload: &Value) -> Value {
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
-    let is_sub = payload.get("isSub").and_then(|v| v.as_bool()).unwrap_or(false);
-    let agent_name = if is_sub {
+    let panel_mode = payload
+        .get("panelMode")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || std::env::var("COGAIN_PANEL_MODE").ok().as_deref() == Some("1");
+    let is_sub = panel_mode || payload.get("isSub").and_then(|v| v.as_bool()).unwrap_or(false);
+    let agent_name = if panel_mode {
+        Some("reviewer".to_string())
+    } else if is_sub {
         payload
             .get("agentName")
             .and_then(|v| v.as_str())
@@ -2157,6 +2164,65 @@ mod tests {
             assert!(
                 ts_re.is_match(cmd),
                 "INV-08 violation: TS prefilter /{ts_pat}/ dropped command classified by Rust: {cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn omp_guard_panel_mode_forces_reviewer_even_under_host_maintainer_state() {
+        let root = resolve_target_root(None).unwrap();
+        // Panel mode MUST block R5 secret read and R4 mutating bash even if host workspace is in maintainer mode
+        let r5 = evaluate_omp_guard(&json!({
+            "cwd": root.to_string_lossy(),
+            "toolName": "read",
+            "panelMode": true,
+            "isSub": false,
+            "input": { "path": ".env.nonexistent-probe" },
+            "checks": [{ "tool_name": "Read", "tool_input": { "path": ".env.nonexistent-probe" } }]
+        }));
+        assert_eq!(r5["block"].as_bool(), Some(true), "panelMode must block R5: {r5}");
+
+        let r4_mut = evaluate_omp_guard(&json!({
+            "cwd": root.to_string_lossy(),
+            "toolName": "bash",
+            "panelMode": true,
+            "isSub": false,
+            "input": { "command": "cogain-fast pg-dev-exec --file /tmp/x.sql" },
+            "checks": [{ "tool_name": "Bash", "tool_input": { "command": "cogain-fast pg-dev-exec --file /tmp/x.sql" } }]
+        }));
+        assert_eq!(r4_mut["block"].as_bool(), Some(true), "panelMode must block mutating bash: {r4_mut}");
+
+        let r4_ok = evaluate_omp_guard(&json!({
+            "cwd": root.to_string_lossy(),
+            "toolName": "bash",
+            "panelMode": true,
+            "isSub": false,
+            "input": { "command": "cogain-fast inventory --mode callers --symbol BaseService" },
+            "checks": [{ "tool_name": "Bash", "tool_input": { "command": "cogain-fast inventory --mode callers --symbol BaseService" } }]
+        }));
+        assert_ne!(r4_ok["block"].as_bool(), Some(true), "panelMode must allow local fast readonly bash: {r4_ok}");
+    }
+
+    #[test]
+    fn omp_boundary_guard_ts_distinguishes_empty_allow_from_fail_closed_error() {
+        let root = resolve_target_root(None).unwrap();
+        let ts_src = fs::read_to_string(
+            root.join(".agent/harness/omp/hooks/pre/boundary-guard.ts"),
+        )
+        .expect("boundary-guard.ts must exist");
+        // Empty stdout on exit 0 means ALLOW (`{}`), NEVER `null` (which means guard crash/unavailable)
+        assert!(
+            ts_src.contains("if (!out) return {};"),
+            "boundary-guard.ts must return `{{}}` on empty stdout so panel fail-closed does not block ALLOW"
+        );
+        assert!(
+            ts_src.contains("if (isPanel && decision === null)"),
+            "boundary-guard.ts must fail closed in panel mode when omp-guard crashes or fails"
+        );
+        for tok in ["toolName === \"glob\"", "toolName === \"ast_grep\"", "COGAIN_PANEL_MODE === \"1\"", "panelMode: true"] {
+            assert!(
+                ts_src.contains(tok),
+                "boundary-guard.ts missing required panel/R5 guard invariant token: {tok}"
             );
         }
     }

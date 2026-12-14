@@ -3067,6 +3067,116 @@
         },
         "tool_name": "Edit"
       }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
+      "id": "R4-invalid-reviewer-shell-c-touch",
+      "options": {
+        "envRole": "reviewer"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "bash -c 'touch /tmp/x'"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
+      "id": "R4-invalid-reviewer-inline-role-escalate",
+      "options": {
+        "envRole": "reviewer"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "COGAIN_AGENT_ROLE=implementer touch /tmp/x"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
+      "id": "R4-invalid-reviewer-cogain-fast-pg-dev-exec",
+      "options": {
+        "envRole": "reviewer"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "cogain-fast pg-dev-exec --file /tmp/x.sql"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
+      "id": "R4-invalid-reviewer-recursive-panel",
+      "options": {
+        "envRole": "reviewer"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "cogain-fast panel --prompt loop"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
+      "id": "R4-invalid-reviewer-git-flag-clean",
+      "options": {
+        "envRole": "reviewer"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "git -C . clean -fd"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R4-gate-readonly-shell",
+      "id": "R4-invalid-reviewer-dotnet-build",
+      "options": {
+        "envRole": "reviewer"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "dotnet build backend/CogainSolution.sln"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R4-valid-reviewer-local-fast-tools",
+      "options": {
+        "envRole": "reviewer"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "git diff --stat && cogain-fast inventory --mode callers --symbol BaseService && cogain-lsp symbols BaseService"
+        },
+        "tool_name": "Bash"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R4-valid-reviewer-rg-literal-mutating-name",
+      "options": {
+        "envRole": "reviewer"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "rg -n \"cogain-fast pg-dev-exec\" .agent/tools/cogain-fast/src/"
+        },
+        "tool_name": "Bash"
+      }
     }
   ],
   "description": "Regression fixtures for Cogain Boundary Guard (R1-R7, R9-R10, inline escalation, build-allowed verification, and allowlist TTL).",

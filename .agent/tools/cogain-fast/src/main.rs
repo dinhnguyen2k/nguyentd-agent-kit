@@ -32,6 +32,7 @@ mod scan_linq;
 mod servers;
 mod shell_accel;
 mod staged_backend;
+mod staged_frontend;
 mod sync_kit;
 mod sys_tools;
 mod ui_audit;
@@ -68,6 +69,7 @@ Subcommands:
   ui-audit            Quét tĩnh AST UI-UX trên .tsx/.jsx bằng oxc_parser
   check-i18n          Kiểm tra i18n bằng Rust (--staged | --file ... | --worktree)
   local-pre-commit    Kiểm tra Git index bằng Rust trước khi commit cục bộ
+  check-conventions   Quy ước backend + frontend trên diff (--staged | --base <ref>), bản Rust của 2 script .mjs
   ui                  Đầy đủ CLI cogain-ui (palette | primitives | budget | audit | blueprint)
   append-error        Tra cứu & ghi nhật ký .planning/errors/ERRORS.md (search | append)
   feedback            Vòng phản hồi có cấu trúc .planning/errors/FEEDBACK.jsonl (add | triage | list | stats)
@@ -168,6 +170,7 @@ fn main() {
         "ui-audit" => ui_audit::run(&args[1..]),
         "check-i18n" => local_commit::run_i18n(&args[1..]),
         "local-pre-commit" => local_commit::run_hook(&args[1..]),
+        "check-conventions" => local_commit::run_conventions(&args[1..]),
         "ui" => ui_audit::run_ui(&args[1..]),
         "append-error" => error_log::run(&args[1..]),
         "feedback" => error_log::run_feedback(&args[1..]),

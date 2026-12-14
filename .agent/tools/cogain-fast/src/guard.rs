@@ -873,7 +873,8 @@ fn resolve_role(
 
     if let Some(ref inl) = inline_role {
         let mapped_inl = map_agent_name_to_role(inl);
-        if is_subagent {
+        let readonly_base = matches!(base_role.as_str(), "verifier" | "researcher" | "reviewer");
+        if is_subagent || readonly_base {
             if base_role == mapped_inl {
                 effective_role = mapped_inl.to_string();
             } else {
@@ -1141,20 +1142,27 @@ fn has_shell_redirection_outside_quotes(command: &str) -> bool {
 }
 
 fn check_git_mutation(command: &str, allow_stash: bool) -> bool {
+    static RE_NO_STASH: OnceLock<Regex> = OnceLock::new();
+    static RE_WITH_STASH: OnceLock<Regex> = OnceLock::new();
     let re = if allow_stash {
-        RegexBuilder::new(
-            r"\bgit\s+(?:commit|push|reset|clean|checkout|restore|apply|merge|rebase|cherry-pick)\b",
-        )
-        .case_insensitive(true)
-        .build()
+        RE_NO_STASH.get_or_init(|| {
+            RegexBuilder::new(
+                r"\bgit\s+(?:(?:-[Cc]\s+\S+|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)|--no-pager|-P)\s+)*(?:commit|push|reset|clean|checkout|restore|apply|merge|rebase|cherry-pick|add|rm|mv|switch|revert|am|pull)\b",
+            )
+            .case_insensitive(true)
+            .build()
+            .unwrap()
+        })
     } else {
-        RegexBuilder::new(
-            r"\bgit\s+(?:commit|push|reset|clean|checkout|restore|apply|merge|rebase|cherry-pick|stash)\b",
-        )
-        .case_insensitive(true)
-        .build()
+        RE_WITH_STASH.get_or_init(|| {
+            RegexBuilder::new(
+                r"\bgit\s+(?:(?:-[Cc]\s+\S+|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)|--no-pager|-P)\s+)*(?:commit|push|reset|clean|checkout|restore|apply|merge|rebase|cherry-pick|add|rm|mv|switch|revert|am|pull|stash)\b",
+            )
+            .case_insensitive(true)
+            .build()
+            .unwrap()
+        })
     };
-    let Ok(re) = re else { return false };
     for m in re.find_iter(command) {
         if !command[m.end()..].starts_with('-') {
             return true;
@@ -1612,24 +1620,205 @@ fn command_looks_like_writing_path(cmd_after_ephemeral_strip: &str, target: &str
     false
 }
 
-fn extract_shell_c_bodies(cmd: &str) -> Vec<String> {
-    if !cmd.contains(" -") {
-        return Vec::new();
-    }
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
+fn extract_shell_c_bodies_once(cmd: &str) -> Vec<String> {
+    static SHELL_C_RE: OnceLock<Regex> = OnceLock::new();
+    static EVAL_RE: OnceLock<Regex> = OnceLock::new();
+    let shell_re = SHELL_C_RE.get_or_init(|| {
         Regex::new(
             r#"(?i)(?:^|[;&|`(])\s*(?:env\s+)?(?:bash|sh|zsh|dash)(?:\s+--?[A-Za-z0-9_-]+)*\s+-[A-Za-z]*c\s+(?:"([^"]*)"|'([^']*)')"#,
         )
         .unwrap()
     });
+    let eval_re = EVAL_RE.get_or_init(|| {
+        Regex::new(r#"(?i)(?:^|[;&|`(])\s*(?:env\s+)?eval\s+(?:"([^"]*)"|'([^']*)')"#).unwrap()
+    });
     let mut out = Vec::new();
-    for cap in re.captures_iter(cmd) {
-        if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
-            out.push(m.as_str().to_string());
+    if cmd.contains(" -") {
+        for cap in shell_re.captures_iter(cmd) {
+            if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
+                out.push(m.as_str().to_string());
+            }
+        }
+    }
+    if cmd.to_ascii_lowercase().contains("eval") {
+        for cap in eval_re.captures_iter(cmd) {
+            if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
+                out.push(m.as_str().to_string());
+            }
         }
     }
     out
+}
+
+fn extract_shell_c_bodies(cmd: &str) -> Vec<String> {
+    let mut out = extract_shell_c_bodies_once(cmd);
+    let nested: Vec<String> = out
+        .iter()
+        .flat_map(|s| extract_shell_c_bodies_once(s))
+        .collect();
+    out.extend(nested);
+    out
+}
+
+fn is_readonly_shell_violation(
+    role: &str,
+    body_stripped: &str,
+    eph_stripped_body: &str,
+    eph_stripped_quote: &str,
+    raw_shell_c: &[String],
+    shell_c_inner: &[String],
+) -> bool {
+    let allow_stash = role == "verifier";
+    let strict_readonly = matches!(role, "researcher" | "reviewer");
+
+    if has_shell_redirection_outside_quotes(body_stripped)
+        || raw_shell_c
+            .iter()
+            .any(|s| has_shell_redirection_outside_quotes(s))
+    {
+        return true;
+    }
+
+    let inner_eph_bodies: Vec<String> = raw_shell_c
+        .iter()
+        .map(|s| strip_ephemeral_log_redirects(s))
+        .collect();
+    let inner_eph_quotes: Vec<String> = shell_c_inner
+        .iter()
+        .map(|s| strip_ephemeral_log_redirects(s))
+        .collect();
+
+    if check_git_mutation(eph_stripped_quote, allow_stash)
+        || inner_eph_quotes
+            .iter()
+            .any(|q| check_git_mutation(q, allow_stash))
+    {
+        return true;
+    }
+
+    static INLINE_WRITE_RE: OnceLock<Regex> = OnceLock::new();
+    let inline_write_re = INLINE_WRITE_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)\b(?:python[23]?|node|perl|ruby|bun)\b[^\n]*(?:open\s*\([^)]*,\s*['"][wa]['"]|writeFile|\.write(?:_text|_bytes)?\s*\(|Bun\.write\s*\(|unlink|rmtree|os\.(?:remove|rmdir|rename|makedirs|mkdir|chmod|chown|system|popen)|shutil\.(?:move|copy|copy2|copytree)|fs\.(?:rm|rmdir|rename|mkdir|copyFile|appendFile|truncate)|subprocess|child_process)"#,
+        )
+        .unwrap()
+    });
+    if inline_write_re.is_match(eph_stripped_body)
+        || inner_eph_bodies.iter().any(|b| inline_write_re.is_match(b))
+    {
+        return true;
+    }
+
+    static MUT_UNIX_RE: OnceLock<Regex> = OnceLock::new();
+    static FIND_MUT_RE: OnceLock<Regex> = OnceLock::new();
+    static TAR_MUT_RE: OnceLock<Regex> = OnceLock::new();
+    static CURL_MUT_RE: OnceLock<Regex> = OnceLock::new();
+    static WGET_RE: OnceLock<Regex> = OnceLock::new();
+    static WGET_SAFE_RE: OnceLock<Regex> = OnceLock::new();
+    static XARGS_MUT_RE: OnceLock<Regex> = OnceLock::new();
+
+    let mut_unix_re = MUT_UNIX_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:^|[;&|(`])\s*(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:rm|rmdir|mv|cp|chmod|chown|sed\s+-i|perl\s+-i|awk\s+[^\n;|&]*-i\s+inplace|truncate|mktemp|dd|touch|mkdir|tee|patch|ln|install|unzip)\b",
+        )
+        .unwrap()
+    });
+    let find_mut_re = FIND_MUT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bfind\b[^\n;|&]*\s-(?:delete|exec|execdir|ok|okdir|fls|fprint|fprint0|fprintf)\b").unwrap()
+    });
+    let tar_mut_re = TAR_MUT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\btar\b[^\n;|&]*(?:\s-[A-Za-z]*[xcrzu]|\s--(?:extract|create|delete|append|update)\b)").unwrap()
+    });
+    let curl_mut_re = CURL_MUT_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\bcurl\b[^\n;|&]*(?:\s(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b|\s(?:-d|--data|--data-\w+|-F|--form|-T|--upload-file|-o|--output|-O|--remote-name)\b)",
+        )
+        .unwrap()
+    });
+    let wget_re = WGET_RE.get_or_init(|| Regex::new(r"(?i)\bwget\b").unwrap());
+    let wget_safe_re = WGET_SAFE_RE
+        .get_or_init(|| Regex::new(r"(?i)\bwget\b[^\n;|&]*(?:-O\s*-|-qO-|--help|--version)").unwrap());
+    let xargs_mut_re = XARGS_MUT_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\bxargs\b[^\n;|&]*\b(?:rm|rmdir|mv|cp|chmod|chown|sed|perl|touch|mkdir|tee|patch|ln|truncate)\b",
+        )
+        .unwrap()
+    });
+
+    let hits_universal_mut = |q: &str| {
+        mut_unix_re.is_match(q)
+            || find_mut_re.is_match(q)
+            || tar_mut_re.is_match(q)
+            || curl_mut_re.is_match(q)
+            || (wget_re.is_match(q) && !wget_safe_re.is_match(q))
+            || xargs_mut_re.is_match(q)
+    };
+    if hits_universal_mut(eph_stripped_quote) || inner_eph_quotes.iter().any(|q| hits_universal_mut(q)) {
+        return true;
+    }
+
+    if !strict_readonly {
+        return false;
+    }
+
+    // Ràng buộc chặt cho vai trò chỉ đọc thuần (`researcher`, `reviewer`, `panel`):
+    // chặn lệnh con cogain-fast/script có ghi đĩa/DB/remote, build runner và đệ quy omp/panel.
+    static STRICT_MUT_RE: OnceLock<Regex> = OnceLock::new();
+    static AGENT_ROLE_RE: OnceLock<Regex> = OnceLock::new();
+    static AGENT_ROLE_SAFE_RE: OnceLock<Regex> = OnceLock::new();
+    static INSTALL_WIRING_RE: OnceLock<Regex> = OnceLock::new();
+    static INSTALL_WIRING_SAFE_RE: OnceLock<Regex> = OnceLock::new();
+    static OMP_CMD_RE: OnceLock<Regex> = OnceLock::new();
+    static OMP_SAFE_RE: OnceLock<Regex> = OnceLock::new();
+
+    let strict_mut_re = STRICT_MUT_RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:",
+            r"\bcogain-fast(?:\.sh)?\s+(?:pg-dev-exec|gitlab-tag|friction|prune-state|sync-kit|treehouse|csharp-docs-sync|local-pre-commit|sys-watcher|sh-accel|panel|lsp-daemon)\b",
+            r"|\bcogain-fast(?:\.sh)?\s+(?:codemod\s+apply|gitlab-mr\s+(?:submit|merge)|ocelot-keys\s+add|feedback\s+(?:add|triage)|spec\s+(?:init|install-tlc)|lsp-cli\s+(?:restart|stop))\b",
+            r"|\bcogain-fast(?:\.sh)?\s+validate-system\b[^\n;|&]*--write-catalog\b",
+            r"|\bcogain-fast(?:\.sh)?\s+append-error\b[^\n;|&]*--apply\b",
+            r"|\bcogain-fast(?:\.sh)?\s+docs-sync\b[^\n;|&]*(?:--write|--apply|--fix|\bupdate\b)",
+            r"|\bcogain-lsp\s+(?:restart|stop)\b",
+            r"|(?:ensure-rust-tools|warm-build-cache|fast-build|ci-parity)\.sh\b",
+            r"|\bdotnet\s+(?:build|restore|clean|publish|run|watch|format|ef|add|remove|new|pack|nuget|tool)\b",
+            r"|\bcargo\s+(?:build|run|install|clean|fix|fmt|add|remove|publish|update|test|check|clippy)\b",
+            r"|\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|add|remove|rm|uninstall|ci|update|upgrade|publish)\b",
+            r"|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build|dev|start|format|lint:fix)\b",
+            r")",
+        ))
+        .unwrap()
+    });
+    let agent_role_re = AGENT_ROLE_RE.get_or_init(|| Regex::new(r"(?i)\bagent-role\.sh\b").unwrap());
+    let agent_role_safe_re =
+        AGENT_ROLE_SAFE_RE.get_or_init(|| Regex::new(r"(?i)\bagent-role\.sh\s+(?:status|--help|-h)\b").unwrap());
+    let install_wiring_re =
+        INSTALL_WIRING_RE.get_or_init(|| Regex::new(r"(?i)\binstall-harness-wiring\.sh\b").unwrap());
+    let install_wiring_safe_re = INSTALL_WIRING_SAFE_RE
+        .get_or_init(|| Regex::new(r"(?i)\binstall-harness-wiring\.sh\s+(?:--check|--help|-h)\b").unwrap());
+    let omp_cmd_re = OMP_CMD_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[;&|(`])\s*(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*omp\b").unwrap()
+    });
+    let omp_safe_re = OMP_SAFE_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:^|[;&|(`])\s*(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*omp\s+(?:--help|-h|--version|models\b|config\s+(?:list|get|path)\b)",
+        )
+        .unwrap()
+    });
+
+    let hits_strict_mut = |q: &str| {
+        if strict_mut_re.is_match(q) {
+            return true;
+        }
+        let clauses = split_shell_clauses(q).unwrap_or_else(|_| vec![q.to_string()]);
+        clauses.iter().any(|c| {
+            (agent_role_re.is_match(c) && !agent_role_safe_re.is_match(c))
+                || (install_wiring_re.is_match(c) && !install_wiring_safe_re.is_match(c))
+                || (omp_cmd_re.is_match(c) && !omp_safe_re.is_match(c))
+        })
+    };
+
+    hits_strict_mut(eph_stripped_quote) || inner_eph_quotes.iter().any(|q| hits_strict_mut(q))
 }
 
 fn command_has_any_write_hint(low_cmd: &str) -> bool {
@@ -2496,10 +2685,11 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         }
     }
 
-    // Unwrap quoted shell -c "..." so R1 inspects actual shell sub-commands without triggering on rg/grep literals
-    let shell_c_inner: Vec<String> = extract_shell_c_bodies(&eph_stripped_body)
-        .into_iter()
-        .map(|s| strip_quotes_for_command_match(&s))
+    // Unwrap quoted shell -c "..." so R1/R4 inspect actual shell sub-commands without triggering on rg/grep literals
+    let raw_shell_c = extract_shell_c_bodies(&eph_stripped_body);
+    let shell_c_inner: Vec<String> = raw_shell_c
+        .iter()
+        .map(|s| strip_quotes_for_command_match(s))
         .collect();
 
     // R1 test-runner BEFORE R2 test-write-shell (narrow pure unit/arch tests allowed for coding specialists/implementer, NEVER readonly gate roles)
@@ -2667,22 +2857,14 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         if resolved.role == "verifier" && is_verifier_e2e_shell_command(raw_command, &eph_stripped_body) {
             return GuardDecision::allow();
         }
-        let allow_stash = resolved.role == "verifier";
-        let has_inline_write = resolved.role != "maintainer"
-            && Regex::new(
-                r#"(?i)\b(?:python[23]?|node|perl|ruby)\b[^\n]*(?:open\s*\([^)]*,\s*['"][wa]['"]|writeFile|\.write\s*\(|unlink|rmtree|rename\s*\()"#,
-            )
-            .map(|r| r.is_match(&eph_stripped_body))
-            .unwrap_or(false);
-        let is_bad = has_shell_redirection_outside_quotes(&body_stripped)
-            || check_git_mutation(&eph_stripped_quote, allow_stash)
-            || has_inline_write
-            || smart_regex_is_match(
-                r"(?:^|[;&|(`])\s*(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:rm|rmdir|mv|cp|chmod|chown|sed\s+-i|perl\s+-i|truncate|mktemp|dd|touch|mkdir|tee)\b",
-                &eph_stripped_quote,
-                true,
-            );
-        if is_bad {
+        if is_readonly_shell_violation(
+            resolved.role.as_str(),
+            &body_stripped,
+            &eph_stripped_body,
+            &eph_stripped_quote,
+            &raw_shell_c,
+            &shell_c_inner,
+        ) {
             return GuardDecision::deny(
                 "R4-gate-readonly-shell",
                 format!(
@@ -3443,5 +3625,124 @@ mod tests {
             "tool_name": "Edit",
             "tool_input": { "file_path": "backend/src/BuildingBlocks/Infrastructure/Foo.cs", "old_content": "a", "new_content": too_long }
         }), &be_opts).blocked);
+    }
+
+    #[test]
+    fn readonly_shell_property_matrix_blocks_all_discovered_escapes_and_allows_local_fast_tools() {
+        let root = resolve_target_root(None).unwrap();
+        let reviewer_opts = GuardOptions {
+            root: Some(root.clone()),
+            sandbox: true,
+            env_role: Some("reviewer".to_string()),
+            state_role: Some("maintainer".to_string()),
+            check_fs: false,
+            ..Default::default()
+        };
+        let researcher_opts = GuardOptions {
+            env_role: Some("researcher".to_string()),
+            ..reviewer_opts.clone()
+        };
+        let verifier_opts = GuardOptions {
+            env_role: Some("verifier".to_string()),
+            ..reviewer_opts.clone()
+        };
+
+        let must_deny_strict = [
+            "cogain-fast pg-dev-exec --file /tmp/x.sql",
+            "cogain-fast codemod apply --id foo",
+            "cogain-fast gitlab-mr submit --branch x",
+            "cogain-fast gitlab-tag --yes",
+            "cogain-fast ocelot-keys add --service HRM --key A --value B",
+            "cogain-fast validate-system --write-catalog",
+            "cogain-fast panel --prompt recursive",
+            "cogain-fast feedback add --source user-decision --invariant x",
+            "cogain-fast friction add --category x",
+            "cogain-lsp restart",
+            "cogain-lsp stop",
+            "bash .agent/scripts/agent-role.sh maintainer",
+            "bash .agent/scripts/install-harness-wiring.sh",
+            "dotnet build backend/CogainSolution.sln",
+            "bash backend/fast-build.sh HRM",
+            "cargo build --manifest-path .agent/tools/cogain-fast/Cargo.toml",
+            "pnpm install",
+            "find . -name '*.tmp' -delete",
+            "patch -p1 < /tmp/x.patch",
+            "ln -s /tmp/a /tmp/b",
+            "curl -X POST http://localhost:5000/api/test",
+            "git -C . clean -fd",
+            "git add .",
+            "bash -c 'touch /tmp/x'",
+            "sh -c 'rm -rf ./tmp_test'",
+            "eval 'touch /tmp/x'",
+            "bash -c \"sh -c 'touch /tmp/x'\"",
+            "bash -c 'echo bad > backend/src/foo.cs'",
+            "COGAIN_AGENT_ROLE=implementer touch /tmp/x",
+            "COGAIN_AGENT_ROLE=test-author dotnet test",
+            "omp -p 'nested'",
+        ];
+        for cmd in must_deny_strict {
+            for (label, opts) in [("reviewer", &reviewer_opts), ("researcher", &researcher_opts)] {
+                let d = evaluate_boundary_payload(
+                    &json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }),
+                    opts,
+                );
+                assert!(d.blocked, "role={label} MUST block mutating command: {cmd}");
+                assert_eq!(
+                    d.rule_id.as_deref(),
+                    Some("R4-gate-readonly-shell"),
+                    "role={label} wrong rule for `{cmd}`: {:?}",
+                    d.rule_id
+                );
+            }
+        }
+
+        let must_allow_local_fast = [
+            "git status --short && git diff --stat && git log -n 10 --oneline",
+            "git -c color.ui=false diff HEAD~1",
+            "cogain-fast inventory --mode callers --symbol BaseService",
+            "cogain-fast why backend/src/Services/HR/LeaveService.cs:10",
+            "cogain-fast arch-graph --json",
+            "cogain-fast query-key-graph --json",
+            "cogain-fast inspect-hooks",
+            "cogain-fast check-parity --help",
+            "cogain-fast ui-audit --strict --confirmed-only",
+            "cogain-fast pg-readonly tables",
+            "cogain-fast validate-system",
+            "cogain-fast codemod preview --id foo",
+            "cogain-fast ocelot-keys list --service HRM",
+            "cogain-lsp status",
+            "cogain-lsp symbols BaseService",
+            "cogain-lsp references frontend/bizdoc/src/a.tsx 10 4",
+            "cogain-lsp check frontend/bizdoc/src/a.tsx",
+            "bash .agent/scripts/agent-role.sh status",
+            "bash .agent/scripts/install-harness-wiring.sh --check",
+            "rg -n \"cogain-fast pg-dev-exec\" .agent/tools/cogain-fast/src/",
+            "rg -n \"dotnet build\" .agent/workflows/",
+        ];
+        for cmd in must_allow_local_fast {
+            let d = evaluate_boundary_payload(
+                &json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }),
+                &reviewer_opts,
+            );
+            assert!(
+                !d.blocked,
+                "reviewer MUST allow local fast readonly command `{cmd}`, got {:?}: {:?}",
+                d.rule_id, d.reason
+            );
+        }
+
+        // Verifier vẫn giữ quyền build/stash hợp lệ nhưng vẫn bị chặn bash -c mutate & inline role escalation
+        assert!(!evaluate_boundary_payload(
+            &json!({ "tool_name": "Bash", "tool_input": { "command": "dotnet build backend/CogainSolution.sln && git stash push" } }),
+            &verifier_opts,
+        ).blocked);
+        assert_eq!(evaluate_boundary_payload(
+            &json!({ "tool_name": "Bash", "tool_input": { "command": "bash -c 'rm -rf ./x'" } }),
+            &verifier_opts,
+        ).rule_id.as_deref(), Some("R4-gate-readonly-shell"));
+        assert_eq!(evaluate_boundary_payload(
+            &json!({ "tool_name": "Bash", "tool_input": { "command": "COGAIN_AGENT_ROLE=implementer touch /tmp/x" } }),
+            &verifier_opts,
+        ).rule_id.as_deref(), Some("R4-gate-readonly-shell"));
     }
 }
