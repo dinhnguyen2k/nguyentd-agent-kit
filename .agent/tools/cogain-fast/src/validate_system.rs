@@ -4188,6 +4188,91 @@ fn write_catalog_file(
     fs::write(&out_path, lines.join("\n")).map_err(|e| e.to_string())
 }
 
+fn validate_ast_ratchets_and_agy_tools(ctx: &mut ValidatorCtx) {
+    // 1. Kiểm chứng thực thi đột biến Red -> Green cho toàn bộ luật trong ast-ratchets.json
+    match crate::transforms::load_ratchet_suite(&ctx.root) {
+        Err(e) => ctx.errors.push(format!(".agent/contracts/ast-ratchets.json: {e}")),
+        Ok(suite) => {
+            if suite.rules.len() < 20 {
+                ctx.errors.push(format!(
+                    ".agent/contracts/ast-ratchets.json: yêu cầu >= 20 luật bất biến lịch sử, hiện có {}",
+                    suite.rules.len()
+                ));
+            }
+            let mut seen_ids = HashSet::new();
+            for rule in &suite.rules {
+                if !seen_ids.insert(rule.id.clone()) {
+                    ctx.errors.push(format!(
+                        ".agent/contracts/ast-ratchets.json: trùng rule id '{}'",
+                        rule.id
+                    ));
+                }
+                if rule.source_ref.trim().is_empty() {
+                    ctx.errors.push(format!(
+                        ".agent/contracts/ast-ratchets.json: rule '{}' thiếu source_ref",
+                        rule.id
+                    ));
+                }
+                if crate::transforms::evaluate_ratchet_on_text(rule, &rule.red_snippet) {
+                    ctx.errors.push(format!(
+                        ".agent/contracts/ast-ratchets.json: rule '{}' KHÔNG bắt được red_snippet (phản ví dụ lọt cổng)",
+                        rule.id
+                    ));
+                }
+                if !crate::transforms::evaluate_ratchet_on_text(rule, &rule.green_snippet) {
+                    ctx.errors.push(format!(
+                        ".agent/contracts/ast-ratchets.json: rule '{}' chặn nhầm green_snippet",
+                        rule.id
+                    ));
+                }
+            }
+        }
+    }
+
+    // 2. INV-01: Mọi AGY coding specialist có write_paths trong agent-registry.json bắt buộc khai báo edit_file + write_file + run_command trong tools:
+    let reg_path = ctx.root.join(".agent/contracts/agent-registry.json");
+    if let Ok(raw) = fs::read_to_string(&reg_path) {
+        if let Ok(reg) = serde_json::from_str::<Value>(&raw) {
+            if let Some(agents_map) = reg.get("agents").and_then(|v| v.as_object()) {
+                for (agent_name, cfg) in agents_map {
+                    let agy_header = ctx
+                        .root
+                        .join(".agent/harness/agy/agents")
+                        .join(format!("{agent_name}.md"));
+                    if !agy_header.is_file() {
+                        continue;
+                    }
+                    let Ok(hdr) = fs::read_to_string(&agy_header) else {
+                        continue;
+                    };
+                    let has_writes = cfg
+                        .get("write_paths")
+                        .and_then(|v| v.as_array())
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false);
+                    if has_writes {
+                        for req_tool in ["read_file", "edit_file", "write_file", "run_command"] {
+                            if !hdr.contains(req_tool) {
+                                ctx.errors.push(format!(
+                                    ".agent/harness/agy/agents/{agent_name}.md: INV-01 vi phạm - coding specialist thiếu tool '{req_tool}' trong frontmatter tools:"
+                                ));
+                            }
+                        }
+                    } else {
+                        for forbidden_tool in ["edit_file", "write_file"] {
+                            if hdr.contains(forbidden_tool) {
+                                ctx.errors.push(format!(
+                                    ".agent/harness/agy/agents/{agent_name}.md: INV-01 vi phạm - read-only specialist không được khai báo '{forbidden_tool}'"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn validate_repo_internal(
     root: &Path,
     write_catalog: bool,
@@ -4215,6 +4300,7 @@ fn validate_repo_internal(
     validate_skill_hygiene_syntax_cli_registry_and_harness_drift(&mut ctx);
     validate_codemod_fixtures(&mut ctx);
     validate_cli_security_gates(&mut ctx);
+    validate_ast_ratchets_and_agy_tools(&mut ctx);
 
     if write_catalog {
         if let Err(e) = write_catalog_file(&ctx.root, &ctx.skills, governance.as_ref()) {

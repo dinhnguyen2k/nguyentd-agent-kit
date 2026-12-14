@@ -50,8 +50,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(out)
 }
 
-/// Vị trí `{` và `}` của object CacheKeys ở cấp gốc; bỏ qua chuỗi và comment.
-fn find_cache_keys_span(text: &str) -> Option<(usize, usize)> {
+/// Vị trí `{` và `}` của object `section` ở cấp gốc; bỏ qua chuỗi và comment.
+/// Dùng chung cho các lane R5 chỉ được chạm đúng một mục cố định của appsettings.
+pub(crate) fn find_root_object_span(text: &str, section: &str) -> Option<(usize, usize)> {
     let b = text.as_bytes();
     let (mut i, mut depth, mut start, mut last_str): (usize, i32, Option<usize>, Option<(usize, usize)>) = (0, 0, None, None);
     while i < b.len() {
@@ -79,7 +80,7 @@ fn find_cache_keys_span(text: &str) -> Option<(usize, usize)> {
             }
             b'{' | b'[' => {
                 if b[i] == b'{' && depth == 1 && start.is_none() {
-                    let is_key = last_str.is_some_and(|(s, e)| &text[s..e] == "CacheKeys" && text[e + 1..i].trim() == ":");
+                    let is_key = last_str.is_some_and(|(s, e)| &text[s..e] == section && text[e + 1..i].trim() == ":");
                     if is_key {
                         start = Some(i);
                     }
@@ -103,13 +104,13 @@ fn find_cache_keys_span(text: &str) -> Option<(usize, usize)> {
 
 fn load(path: &Path) -> Result<(String, usize, usize, Map<String, Value>), String> {
     let text = fs::read_to_string(path).map_err(|e| format!("không đọc được appsettings của service: {e}"))?;
-    let (s, e) = find_cache_keys_span(&text).ok_or("không tìm thấy mục CacheKeys ở cấp gốc")?;
+    let (s, e) = find_root_object_span(&text, "CacheKeys").ok_or("không tìm thấy mục CacheKeys ở cấp gốc")?;
     let obj: Map<String, Value> = serde_json::from_str(&text[s..=e])
         .map_err(|e| format!("CacheKeys không phải JSON thuần (có comment/trailing comma?): {e}"))?;
     Ok((text, s, e, obj))
 }
 
-fn settings_path(root: &Path, service: &str) -> Result<PathBuf, String> {
+pub(crate) fn settings_path(root: &Path, service: &str) -> Result<PathBuf, String> {
     if !Regex::new(r"^[A-Za-z][A-Za-z0-9]*$").unwrap().is_match(service) {
         return Err(format!("--service không hợp lệ '{service}'"));
     }
@@ -117,7 +118,7 @@ fn settings_path(root: &Path, service: &str) -> Result<PathBuf, String> {
     if p.is_file() { Ok(p) } else { Err(format!("không có backend/src/Services/{service}/{service}.API/appsettings.json")) }
 }
 
-fn insert_entry(text: &str, s: usize, e: usize, key: &str, value: &str) -> String {
+pub(crate) fn insert_entry(text: &str, s: usize, e: usize, key: &str, value: &str) -> String {
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let line_indent = |pos: usize| -> &str {
         let ls = text[..pos].rfind('\n').map_or(0, |p| p + 1);
@@ -178,7 +179,7 @@ fn execute(a: Args) -> Result<(), (String, i32)> {
                 return Err(fail(format!("CacheKeys của {service}.API đã có khóa '{key}'")));
             }
             let updated = insert_entry(&text, s, e, &key, &value);
-            let (us, ue) = find_cache_keys_span(&updated).ok_or_else(|| fail("lỗi nội bộ: mất CacheKeys sau khi chèn".into()))?;
+            let (us, ue) = find_root_object_span(&updated, "CacheKeys").ok_or_else(|| fail("lỗi nội bộ: mất CacheKeys sau khi chèn".into()))?;
             let check: Map<String, Value> = serde_json::from_str(&updated[us..=ue]).map_err(|e| fail(format!("lỗi nội bộ: CacheKeys sau khi chèn không hợp lệ: {e}")))?;
             if check.get(&key).and_then(Value::as_str) != Some(value.as_str()) || check.len() != obj.len() + 1 {
                 return Err(fail("lỗi nội bộ: kiểm tra sau khi chèn không khớp".into()));
@@ -217,7 +218,7 @@ mod tests {
 
     #[test]
     fn appends_to_root_cache_keys_only() {
-        let (s, e) = find_cache_keys_span(SAMPLE).unwrap();
+        let (s, e) = find_root_object_span(SAMPLE, "CacheKeys").unwrap();
         let out = insert_entry(SAMPLE, s, e, "DeliveryAcceptanceReport", "DAR");
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["CacheKeys"]["DeliveryAcceptanceReport"], "DAR");
@@ -228,9 +229,9 @@ mod tests {
     #[test]
     fn handles_empty_object_and_comments() {
         let text = "{\n  // \"CacheKeys\": {}\n  \"CacheKeys\": {}\n}";
-        let (s, e) = find_cache_keys_span(text).unwrap();
+        let (s, e) = find_root_object_span(text, "CacheKeys").unwrap();
         let out = insert_entry(text, s, e, "Job", "JOB");
-        let (s2, e2) = find_cache_keys_span(&out).unwrap();
+        let (s2, e2) = find_root_object_span(&out, "CacheKeys").unwrap();
         let m: Map<String, Value> = serde_json::from_str(&out[s2..=e2]).unwrap();
         assert_eq!(m["Job"], "JOB");
     }

@@ -1,14 +1,12 @@
 use crate::common::{resolve_target_root, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK};
-use serde_json::json;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const SHARED_PATHS: &[&str] = &[
     "AGENTS.md",
@@ -26,6 +24,7 @@ const SHARED_PATHS: &[&str] = &[
     ".agent/harness/README.md",
     ".agent/contracts/agent-registry.json",
     ".agent/contracts/archetype-exemplars.json",
+    ".agent/contracts/ast-ratchets.json",
     ".agent/contracts/cli-registry.json",
     ".agent/contracts/context-budget.json",
     ".agent/contracts/task-manifest.schema.json",
@@ -62,202 +61,6 @@ const PRIVATE_STATE: &[&str] = &[
     ".agent/scratch",
     ".agent/task-manifests",
 ];
-
-fn print_sys_watcher_help() {
-    println!(
-        "System Stats Watcher for WezTerm Status Bar (đọc /proc/stat & /proc/meminfo).
-
-Cách dùng:
-  cogain-fast sys-watcher [--once] [--daemon] [--interval <sec>] [--out <path>] [-h|--help]
-
-Tùy chọn:
-  --once             Đo 1 mẫu nhanh rồi in JSON ra stdout và ghi ~/.sys_stats.json (mặc định nếu không --daemon)
-  --daemon           Chạy ngầm nền liên tục
-  --interval <sec>   Chu kỳ đo (mặc định 2.0s; với --once không truyền --interval dùng 0.15s)
-  --out <path>       Đường dẫn tệp xuất thay thế ~/.sys_stats.json
-  Env COGAIN_WIN_STATS_DIR: thư mục tùy chọn để đồng bộ thêm .sys_stats.json"
-    );
-}
-
-fn read_cpu_times() -> Option<(u64, u64)> {
-    let raw = fs::read_to_string("/proc/stat").ok()?;
-    let line = raw.lines().next()?;
-    if !line.starts_with("cpu ") {
-        return None;
-    }
-    let vals: Vec<u64> = line
-        .split_whitespace()
-        .skip(1)
-        .filter_map(|s| s.parse::<u64>().ok())
-        .collect();
-    if vals.len() < 5 {
-        return None;
-    }
-    let idle = vals[3] + vals[4];
-    let total: u64 = vals.iter().sum();
-    Some((idle, total))
-}
-
-fn read_mem_stats() -> (f64, f64, u64) {
-    let Ok(raw) = fs::read_to_string("/proc/meminfo") else {
-        return (0.0, 0.0, 0);
-    };
-    let mut map = HashMap::new();
-    for line in raw.lines() {
-        if let Some((k, v)) = line.split_once(':') {
-            if let Some(kb) = v.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
-                map.insert(k.trim().to_string(), kb);
-            }
-        }
-    }
-    let total_kb = *map.get("MemTotal").unwrap_or(&0);
-    let avail_kb = *map.get("MemAvailable").unwrap_or(&0);
-    let used_kb = total_kb.saturating_sub(avail_kb);
-    let used_gb = ((used_kb as f64 / 1024.0 / 1024.0) * 10.0).round() / 10.0;
-    let total_gb = (total_kb as f64 / 1024.0 / 1024.0).round();
-    let pct = if total_kb > 0 {
-        ((used_kb as f64 / total_kb as f64) * 100.0).round() as u64
-    } else {
-        0
-    };
-    (used_gb, total_gb, pct)
-}
-
-fn read_top_process() -> (String, f64) {
-    let Ok(out) = Command::new("ps")
-        .args(["-eo", "comm,%cpu", "--sort=-%cpu"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return (String::new(), 0.0);
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines().skip(1) {
-        let mut it = line.split_whitespace();
-        let Some(proc_name) = it.next() else {
-            continue;
-        };
-        let Some(cpu_str) = it.next() else {
-            continue;
-        };
-        if matches!(proc_name, "ps" | "cogain-fast") {
-            continue;
-        }
-        let cpu = cpu_str.parse::<f64>().unwrap_or(0.0);
-        return (proc_name.to_string(), cpu);
-    }
-    (String::new(), 0.0)
-}
-
-fn write_stats_payload(payload: &str, custom_out: Option<&Path>) {
-    if let Some(out) = custom_out {
-        let _ = fs::write(out, payload);
-        return;
-    }
-    if let Ok(home) = env::var("HOME") {
-        let _ = fs::write(PathBuf::from(&home).join(".sys_stats.json"), payload);
-    }
-    if let Ok(win_dir) = env::var("COGAIN_WIN_STATS_DIR") {
-        if !win_dir.is_empty() && Path::new(&win_dir).is_dir() {
-            let _ = fs::write(PathBuf::from(win_dir).join(".sys_stats.json"), payload);
-        }
-    }
-}
-
-pub fn run_sys_watcher(args: &[String]) -> i32 {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        print_sys_watcher_help();
-        return EXIT_OK;
-    }
-    let mut daemon = false;
-    let mut once = false;
-    let mut interval_sec: Option<f64> = None;
-    let mut out_path: Option<PathBuf> = None;
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--daemon" => daemon = true,
-            "--once" => once = true,
-            "--interval" if i + 1 < args.len() => {
-                i += 1;
-                let v: f64 = args[i].parse().unwrap_or(0.0);
-                if v <= 0.0 {
-                    eprintln!("✖ --interval không hợp lệ: {}", args[i]);
-                    return EXIT_INVALID_ARGS;
-                }
-                interval_sec = Some(v);
-            }
-            "--out" if i + 1 < args.len() => {
-                i += 1;
-                out_path = Some(PathBuf::from(&args[i]));
-            }
-            other => {
-                eprintln!("✖ Tham số không hợp lệ: {other}");
-                return EXIT_INVALID_ARGS;
-            }
-        }
-        i += 1;
-    }
-
-    if daemon && !once && env::var("COGAIN_SYS_WATCHER_DETACHED").ok().as_deref() != Some("1") {
-        if let Ok(exe) = env::current_exe() {
-            let mut cmd = Command::new(exe);
-            cmd.arg("sys-watcher")
-                .args(args)
-                .env("COGAIN_SYS_WATCHER_DETACHED", "1")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if cmd.spawn().is_ok() {
-                return EXIT_OK;
-            }
-        }
-    }
-
-    let wait_secs = interval_sec.unwrap_or_else(|| if daemon { 2.0 } else { 0.15 });
-    let mut prev_cpu = read_cpu_times();
-
-    loop {
-        thread::sleep(Duration::from_secs_f64(wait_secs));
-        let curr_cpu = read_cpu_times();
-        let mut cpu_pct = 0i64;
-        if let (Some((pi, pt)), Some((ci, ct))) = (prev_cpu, curr_cpu) {
-            let total_d = ct.saturating_sub(pt);
-            let idle_d = ci.saturating_sub(pi);
-            if total_d > 0 {
-                let busy = (1.0 - (idle_d as f64 / total_d as f64)) * 100.0;
-                cpu_pct = busy.round().clamp(0.0, 100.0) as i64;
-            }
-        }
-        prev_cpu = curr_cpu;
-
-        let (mem_used_gb, mem_total_gb, mem_pct) = read_mem_stats();
-        let (top_proc, top_cpu) = read_top_process();
-        let updated_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-
-        let val = json!({
-            "cpu_pct": cpu_pct,
-            "mem_used_gb": mem_used_gb,
-            "mem_total_gb": mem_total_gb,
-            "mem_pct": mem_pct,
-            "top_proc": top_proc,
-            "top_cpu": top_cpu,
-            "updated_at": updated_at,
-        });
-        let compact = serde_json::to_string(&val).unwrap_or_default();
-        write_stats_payload(&compact, out_path.as_deref());
-
-        if !daemon || once {
-            println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
-            break;
-        }
-    }
-    EXIT_OK
-}
 
 fn print_treehouse_help() {
     println!(

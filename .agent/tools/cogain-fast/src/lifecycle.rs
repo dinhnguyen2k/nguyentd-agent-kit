@@ -1084,6 +1084,9 @@ fn classify_single_clause_scope(clause: &str) -> Option<String> {
         return None;
     }
     if cmd == "cogain-fast" || cmd == "cogain-fast.sh" {
+        if rest.first().map(|s| s.as_str()) == Some("verify") {
+            return Some("verify:all".to_string());
+        }
         if rest.first().map(|s| s.as_str()) == Some("check-i18n") {
             let mut target: Option<String> = None;
             let mut j = 1usize;
@@ -1224,7 +1227,8 @@ pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command:
         || command.contains("fast-check.sh")
         || command.contains("dotnet build")
         || command.contains("fast-build.sh")
-        || command.contains("ci-parity.sh"))
+        || command.contains("ci-parity.sh")
+        || (command.contains("cogain-fast") && command.contains("verify")))
     {
         return;
     }
@@ -1267,7 +1271,11 @@ pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command:
             continue;
         }
         let joined = tokens.join(" ");
-        if joined.contains("ci-parity.sh") {
+        if joined.contains("ci-parity.sh")
+            || (joined.contains("cogain-fast")
+                && joined.contains(" verify")
+                && !joined.contains("--ratchets-only"))
+        {
             clear_all = true;
             break;
         }
@@ -1341,6 +1349,26 @@ pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command:
     }
 }
 
+pub fn bind_session_parent(root: &Path, child_session_id: &str, parent_session_id: &str) {
+    let child_sid = normalized_sid(child_session_id);
+    let parent_sid = normalized_sid(parent_session_id);
+    if child_sid == parent_sid || child_sid == "default" {
+        return;
+    }
+    let parent_val = read_single_session(root, &parent_sid);
+    let root_sid = parent_val
+        .get("rootSessionId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&parent_sid)
+        .to_string();
+    let mut child_val = read_single_session(root, &child_sid);
+    let sess = ensure_session_obj(&mut child_val, &child_sid);
+    sess.insert("parentSessionId".to_string(), json!(parent_sid));
+    sess.insert("rootSessionId".to_string(), json!(root_sid));
+    write_single_session(root, &child_sid, &child_val);
+}
+
 pub fn detect_recent_other_sessions(
     root: &Path,
     current_session_id: &str,
@@ -1359,10 +1387,36 @@ pub fn detect_recent_other_sessions(
         return None;
     }
 
+    let cur_root = sessions
+        .get(&sid)
+        .and_then(|s| s.get("rootSessionId"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(sid.as_str())
+        .to_string();
+    let cur_parent = sessions
+        .get(&sid)
+        .and_then(|s| s.get("parentSessionId"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
     let now = now_ms();
     let mut active_lines: Vec<String> = Vec::new();
     for (other_id, sess) in &sessions {
         if other_id == &sid {
+            continue;
+        }
+        let other_root = sess
+            .get("rootSessionId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(other_id.as_str());
+        let other_parent = sess
+            .get("parentSessionId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if other_root == cur_root || other_parent == sid || (!cur_parent.is_empty() && other_id == &cur_parent) {
             continue;
         }
         let updated = sess.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0) as u128;
@@ -1452,6 +1506,77 @@ pub fn record_session_dispatch(
     write_single_session(root, session_id, &val);
 }
 
+fn detect_repeated_correction_key(prompt: &str) -> Option<String> {
+    let lower = prompt.to_lowercase();
+    let triggers = [
+        "đã nhắc",
+        "nhắc lần",
+        "lần thứ hai",
+        "lần thứ 2",
+        "sửa bạn lần thứ hai",
+        "sửa lần 2",
+        "phiên trước đã",
+        "lại dính lỗi",
+        "lặp lại lỗi",
+    ];
+    if !triggers.iter().any(|t| lower.contains(t)) {
+        return None;
+    }
+    let slug: String = lower
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ' || *c == '-')
+        .collect::<String>()
+        .split_whitespace()
+        .take(5)
+        .collect::<Vec<_>>()
+        .join("-");
+    Some(if slug.is_empty() {
+        "auto-repeated-user-correction".to_string()
+    } else {
+        format!("auto-{slug}")
+    })
+}
+
+pub fn auto_capture_repeated_user_correction(
+    root: &Path,
+    session_id: &str,
+    prompt: &str,
+) -> Option<String> {
+    let trimmed = prompt.trim();
+    if trimmed.len() < 12 || trimmed.len() > 2000 {
+        return None;
+    }
+    let rk = detect_repeated_correction_key(trimmed)?;
+    let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
+    if !fb_path.exists() {
+        return None;
+    }
+    let raw = fs::read_to_string(&fb_path).unwrap_or_default();
+    let snippet: String = trimmed.chars().take(240).collect();
+    if raw.contains(&snippet) {
+        return None;
+    }
+    let _ = crate::error_log::run_feedback(&[
+        "add".to_string(),
+        "--source".to_string(),
+        "user-correction".to_string(),
+        "--symptom".to_string(),
+        snippet.clone(),
+        "--invariant".to_string(),
+        rk.clone(),
+        "--repeated".to_string(),
+        "--event-ref".to_string(),
+        format!("session:{session_id}"),
+        "--root".to_string(),
+        root.to_string_lossy().to_string(),
+    ]);
+    let notice = format!(
+        "[AUTO-RATCHET] Đã tự động ghi nhận lời sửa lặp lại (key='{rk}', repeated=true) vào FEEDBACK.jsonl. Bắt buộc đóng bằng cơ chế tự động L0-L3 (ast-ratchets.json / guard / test), cấm đóng bằng văn bản (.md)."
+    );
+    enqueue_session_notices(root, session_id, std::slice::from_ref(&notice));
+    Some(rk)
+}
+
 pub fn reset_session_turn_counters(root: &Path, session_id: &str, user_prompt: Option<&str>) {
     let mut val = read_single_session(root, session_id);
     let sess = ensure_session_obj(&mut val, session_id);
@@ -1462,6 +1587,9 @@ pub fn reset_session_turn_counters(root: &Path, session_id: &str, user_prompt: O
         sess.insert("userPrompt".to_string(), json!(p));
     }
     write_single_session(root, session_id, &val);
+    if let Some(p) = user_prompt {
+        let _ = auto_capture_repeated_user_correction(root, session_id, p);
+    }
 }
 
 pub fn update_session_todo_state(root: &Path, session_id: &str, open_count: usize) {
@@ -2723,6 +2851,42 @@ mod tests {
 
         server.join().unwrap();
         assert_eq!(cs_calls.load(Ordering::SeqCst), 5, "OPEN csharp breaker must skip 6th csharp call");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn auto_capture_second_correction_writes_repeated_feedback_and_verify_clears_dirty() {
+        let root = temp_lifecycle_root("auto-ratchet");
+        let fb_dir = root.join(".planning/errors");
+        fs::create_dir_all(&fb_dir).unwrap();
+        let fb_file = fb_dir.join("FEEDBACK.jsonl");
+        fs::write(&fb_file, "").unwrap();
+
+        reset_session_turn_counters(
+            &root,
+            "s-ratchet",
+            Some("Tôi đã nhắc lần thứ hai không được dùng .uuid() trong Zod 4!"),
+        );
+        let written = fs::read_to_string(&fb_file).unwrap();
+        assert!(
+            written.contains("\"repeated\":true") && written.contains("\"user-correction\""),
+            "2nd user correction must auto-append repeated=true record: {written}"
+        );
+        let drained = drain_session_notices(&root, "s-ratchet");
+        assert!(
+            drained.iter().any(|n| n.contains("[AUTO-RATCHET]")),
+            "session must receive [AUTO-RATCHET] notice: {drained:?}"
+        );
+
+        assert_eq!(
+            classify_check_scope("cogain-fast verify"),
+            Some("verify:all".to_string())
+        );
+        record_session_edit(&root, "s-ratchet", "frontend/hrm/src/a.tsx");
+        record_session_check_outcome(&root, "s-ratchet", "cogain-fast verify", CheckOutcome::Passed);
+        let sess = read_single_session(&root, "s-ratchet");
+        assert_eq!(sess["dirtyFiles"], json!([]));
+
         let _ = fs::remove_dir_all(&root);
     }
 }

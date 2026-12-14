@@ -421,10 +421,51 @@ fn read_feedback_records(path: &Path) -> Result<(Vec<Value>, usize), String> {
     Ok((items, malformed))
 }
 
-fn verify_control_ref_exists(root: &Path, control_type: &str, control_ref: &str) -> Result<(), String> {
+fn verify_control_ref_exists(
+    root: &Path,
+    eff_layer: &str,
+    control_type: &str,
+    control_ref: &str,
+) -> Result<(), String> {
     let trimmed = control_ref.trim();
     if trimmed.is_empty() {
         return Err("--control-ref không được rỗng khi control.type != 'none'".to_string());
+    }
+    let is_mechanical_layer = matches!(eff_layer, "L0" | "L1" | "L2" | "L3");
+    let (rel_part, frag_opt) = trimmed
+        .split_once('#')
+        .map(|(a, b)| (a.trim_start_matches('/'), Some(b.trim())))
+        .unwrap_or((trimmed.trim_start_matches('/'), None));
+    let rel_lower = rel_part.to_ascii_lowercase();
+    if is_mechanical_layer
+        && (rel_lower.ends_with(".md")
+            || rel_lower.ends_with(".markdown")
+            || rel_lower.ends_with(".txt"))
+    {
+        return Err(format!(
+            "Chính sách Zero-Prose ({eff_layer}): CẤM trỏ --control-ref '{trimmed}' vào tệp văn bản (.md/.txt). Bắt buộc trỏ vào mã nguồn thực thi, test hoặc .agent/contracts/ast-ratchets.json#<id>."
+        ));
+    }
+    if rel_lower.ends_with("ast-ratchets.json") {
+        let suite = crate::transforms::load_ratchet_suite(root)?;
+        if let Some(rule_id) = frag_opt.filter(|s| !s.is_empty()) {
+            let Some(rule) = suite.rules.iter().find(|r| r.id == rule_id) else {
+                return Err(format!(
+                    "Không tìm thấy rule '{rule_id}' trong .agent/contracts/ast-ratchets.json"
+                ));
+            };
+            if crate::transforms::evaluate_ratchet_on_text(rule, &rule.red_snippet) {
+                return Err(format!(
+                    "Rule '{rule_id}' trong ast-ratchets.json KHÔNG bắt được red_snippet (phản ví dụ lọt cổng)."
+                ));
+            }
+            if !crate::transforms::evaluate_ratchet_on_text(rule, &rule.green_snippet) {
+                return Err(format!(
+                    "Rule '{rule_id}' trong ast-ratchets.json chặn nhầm green_snippet."
+                ));
+            }
+        }
+        return Ok(());
     }
     if control_type == "r10" {
         if matches!(
@@ -890,7 +931,7 @@ pub fn run_feedback(args: &[String]) -> i32 {
                     }
                     if ct != "none" {
                         let cref = rec.get("control").and_then(|c| c.get("ref")).and_then(|v| v.as_str()).unwrap_or("");
-                        if let Err(err) = verify_control_ref_exists(&root, ct, cref) {
+                        if let Err(err) = verify_control_ref_exists(&root, eff_layer, ct, cref) {
                             return feedback_error(want_json, "invalid_args", &err, EXIT_INVALID_ARGS);
                         }
                     }
@@ -1202,7 +1243,8 @@ mod tests {
         let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let tmp = std::env::temp_dir().join(format!("cogain-fb-test-{uniq}"));
         fs::create_dir_all(tmp.join(".agent/contracts")).unwrap();
-        fs::write(tmp.join(".agent/contracts/test-control.txt"), "ok").unwrap();
+        fs::write(tmp.join(".agent/contracts/test-control.txt"), "prose").unwrap();
+        fs::write(tmp.join(".agent/contracts/test-control.ts"), "export const fmt = () => {};\n").unwrap();
         let root_str = tmp.to_string_lossy().to_string();
 
         assert_eq!(
@@ -1252,7 +1294,7 @@ mod tests {
             EXIT_INVALID_ARGS
         );
 
-        // Accept done when acceptance & existing control.ref provided
+        // Reject done on L1 when control.ref points to prose (.txt/.md)
         assert_eq!(
             run_feedback(&s(&[
                 "triage",
@@ -1261,6 +1303,21 @@ mod tests {
                 "--layer", "L1",
                 "--control-type", "abstraction",
                 "--control-ref", ".agent/contracts/test-control.txt",
+                "--acceptance", "cargo test",
+                "--root", &root_str,
+            ])),
+            EXIT_INVALID_ARGS
+        );
+
+        // Accept done when acceptance & executable control.ref (.ts) provided
+        assert_eq!(
+            run_feedback(&s(&[
+                "triage",
+                "--id", &fb_id,
+                "--status", "done",
+                "--layer", "L1",
+                "--control-type", "abstraction",
+                "--control-ref", ".agent/contracts/test-control.ts",
                 "--acceptance", "cargo test",
                 "--root", &root_str,
             ])),
@@ -1363,7 +1420,11 @@ mod tests {
             ])),
             EXIT_INVALID_ARGS
         );
-        // Đóng ở L2 mà thiếu --proof chứng minh hiệu lực vẫn phải bị chặn
+        let exec_ctrl = tmp.join("tests/child_snapshot.rs");
+        fs::create_dir_all(exec_ctrl.parent().unwrap()).unwrap();
+        fs::write(&exec_ctrl, "#[test] fn child_snapshot_guard() {}\n").unwrap();
+
+        // Đóng ở L2 mà trỏ --control-ref vào tệp văn bản (.md) PHẢI BỊ CHẶN kể cả khi có --proof (Zero-Prose L0-L3)
         assert_eq!(
             run_feedback(&s(&[
                 "triage",
@@ -1372,12 +1433,13 @@ mod tests {
                 "--layer", "L2",
                 "--control-type", "property-test",
                 "--control-ref", "OPINION.md",
+                "--proof", "Văn bản không được phép đóng L2",
                 "--acceptance", "dotnet test --filter ChildSnapshot",
                 "--root", &root_str,
             ])),
             EXIT_INVALID_ARGS
         );
-        // Hạ xuống L2 property-test kèm --proof chứng minh hiệu lực phải được chấp nhận
+        // Đóng ở L2 trỏ vào tệp thực thi nhưng thiếu --proof chứng minh hiệu lực vẫn phải bị chặn
         assert_eq!(
             run_feedback(&s(&[
                 "triage",
@@ -1385,7 +1447,21 @@ mod tests {
                 "--status", "done",
                 "--layer", "L2",
                 "--control-type", "property-test",
-                "--control-ref", "OPINION.md",
+                "--control-ref", "tests/child_snapshot.rs",
+                "--acceptance", "dotnet test --filter ChildSnapshot",
+                "--root", &root_str,
+            ])),
+            EXIT_INVALID_ARGS
+        );
+        // Hạ xuống L2 property-test trỏ vào mã kiểm thử thật kèm --proof phải được chấp nhận
+        assert_eq!(
+            run_feedback(&s(&[
+                "triage",
+                "--id", &first_id,
+                "--status", "done",
+                "--layer", "L2",
+                "--control-type", "property-test",
+                "--control-ref", "tests/child_snapshot.rs",
                 "--proof", "Đưa lỗi tách bảng con quay lại làm ChildSnapshot test fail ngay",
                 "--acceptance", "dotnet test --filter ChildSnapshot",
                 "--root", &root_str,
@@ -1432,7 +1508,7 @@ mod tests {
                 "--status", "done",
                 "--layer", "L0",
                 "--control-type", "elimination",
-                "--control-ref", "OPINION.md",
+                "--control-ref", "tests/child_snapshot.rs",
                 "--proof", "Đã xóa formatter trùng lặp, caller chỉ dùng toCodeNameOption",
                 "--acceptance", "removed duplicate formatter",
                 "--root", &root_str,

@@ -15,7 +15,7 @@ advisors:
   - name: Pre-handoff
     model: "@advisor"
     reviewMode: agent-end
-    syncBacklog: strict
+    syncBacklog: "off"
     instructions: |
       Trước khi worker bàn giao, đối chiếu assignment contract ở chế độ BLOCKER-ONLY (dữ liệu/nghiệp vụ sai, lọt phân quyền, phá contract hoặc code đoán giả tạo); KHÔNG kiểm trùng lỗi type/syntax/i18n (do Warm LSP + fast-check.sh + cogain-fast check-i18n phụ trách).
       Với lượt sửa nhỏ rủi ro thấp (<= 3 tệp, không chạm DB tx/migration/phân quyền/shared contract), im lặng cho qua ngay để không làm chậm vòng lặp.

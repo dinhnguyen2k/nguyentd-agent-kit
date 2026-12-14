@@ -988,7 +988,27 @@ fn parse_agy_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
     Some(m)
 }
 
-fn parse_omp_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&str>, since_secs: Option<i64>) -> Option<ParsedSessionMetrics> {
+fn collect_omp_jsonl_files(dir: &Path, is_top_level: bool, out: &mut Vec<(PathBuf, bool)>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.is_dir() {
+            collect_omp_jsonl_files(&p, false, out);
+        } else if p.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+            out.push((p, is_top_level));
+        }
+    }
+}
+
+fn parse_omp_transcript(
+    path: &Path,
+    is_top_level: bool,
+    tz_offset_secs: i64,
+    date_filter: Option<&str>,
+    since_secs: Option<i64>,
+) -> Option<ParsedSessionMetrics> {
     let session_id = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1000,7 +1020,7 @@ fn parse_omp_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
     let mut m = ParsedSessionMetrics {
         session_id,
         harness: "omp".to_string(),
-        is_top_level: true,
+        is_top_level,
         validation_status: "not-run".to_string(),
         ..Default::default()
     };
@@ -1056,7 +1076,7 @@ fn parse_omp_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
             continue;
         };
         let role = msg.get("role").and_then(|x| x.as_str()).unwrap_or("");
-        if role == "user" {
+        if role == "user" && is_top_level {
             m.user_inputs += 1;
             if m.user_inputs > 1 {
                 let text = msg
@@ -1125,7 +1145,7 @@ fn parse_omp_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
         }
     }
 
-    if !date_matched || m.first_ts == 0 || m.user_inputs == 0 {
+    if !date_matched || m.first_ts == 0 || (m.is_top_level && m.user_inputs == 0) {
         return None;
     }
     Some(m)
@@ -1338,7 +1358,7 @@ fn parse_claude_transcript(
         }
     }
 
-    if !date_matched || m.first_ts == 0 || m.user_inputs == 0 {
+    if !date_matched || m.first_ts == 0 || (m.is_top_level && m.user_inputs == 0) {
         return None;
     }
     Some(m)
@@ -1488,7 +1508,7 @@ Cách dùng:
         .collect();
 
     let mut agy_files = Vec::new();
-    let mut omp_files = Vec::new();
+    let mut omp_files: Vec<(PathBuf, bool)> = Vec::new();
     let mut claude_files = Vec::new();
 
     if !home.is_empty() && (harness_filter == "all" || harness_filter == "agy") {
@@ -1513,14 +1533,7 @@ Cách dùng:
                     if workspace_only && !omp_allowed_slugs.contains(&dname) {
                         continue;
                     }
-                    if let Ok(prd) = fs::read_dir(proj.path()) {
-                        for f in prd.flatten() {
-                            let p = f.path();
-                            if p.extension().and_then(|s| s.to_str()) == Some("jsonl") {
-                                omp_files.push(p);
-                            }
-                        }
-                    }
+                    collect_omp_jsonl_files(&proj.path(), true, &mut omp_files);
                 }
             }
         }
@@ -1553,7 +1566,7 @@ Cách dùng:
         .collect();
     let omp_sessions: Vec<ParsedSessionMetrics> = omp_files
         .par_iter()
-        .filter_map(|p| parse_omp_transcript(p, tz_offset_secs, date_filter.as_deref(), since_secs))
+        .filter_map(|(p, is_top)| parse_omp_transcript(p, *is_top, tz_offset_secs, date_filter.as_deref(), since_secs))
         .collect();
     let claude_sessions: Vec<ParsedSessionMetrics> = claude_files
         .par_iter()
@@ -1911,5 +1924,49 @@ mod tests {
             assert_eq!(classify_friction_motif(sample), ("over-engineering-pushback", "L4"), "sample={sample}");
         }
         assert_eq!(classify_friction_motif("đổi tên cột tiêu đề giúp mình"), ("user-correction-turn", "L4"));
+    }
+
+    #[test]
+    fn parse_omp_recursive_children_and_advisors_without_inflating_user_inputs() {
+        let dir = TempBenchDir::new("omp-recursive").unwrap();
+        let top = dir.path().join("sess1.jsonl");
+        let sub_dir = dir.path().join("sess1");
+        let adv_dir = sub_dir.join("BeWorker");
+        fs::create_dir_all(&adv_dir).unwrap();
+        let sub_f = sub_dir.join("BeWorker.jsonl");
+        let adv_f = adv_dir.join("__advisor.1.jsonl");
+
+        let top_lines = concat!(
+            r#"{"type":"message","timestamp":"2026-12-14T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Implement feature"}]}}"#, "\n",
+            r#"{"type":"message","timestamp":"2026-12-14T10:00:10Z","message":{"role":"assistant","usage":{"input":100,"cacheRead":1000,"output":50},"content":[{"type":"toolCall","name":"task"}]}}"#, "\n"
+        );
+        let sub_lines = concat!(
+            r#"{"type":"message","timestamp":"2026-12-14T10:00:15Z","message":{"role":"user","content":[{"type":"text","text":"sao không chạy lsp? task prompt should NOT count as human friction"}]}}"#, "\n",
+            r#"{"type":"message","timestamp":"2026-12-14T10:00:25Z","message":{"role":"assistant","usage":{"input":200,"cacheRead":5000,"output":80},"content":[{"type":"toolCall","name":"read"}]}}"#, "\n"
+        );
+        let adv_lines = concat!(
+            r#"{"type":"message","timestamp":"2026-12-14T10:00:30Z","message":{"role":"assistant","usage":{"input":50,"cacheRead":500,"output":20},"content":[]}}"#, "\n"
+        );
+        fs::write(&top, top_lines).unwrap();
+        fs::write(&sub_f, sub_lines).unwrap();
+        fs::write(&adv_f, adv_lines).unwrap();
+
+        let mut discovered = Vec::new();
+        collect_omp_jsonl_files(dir.path(), true, &mut discovered);
+        assert_eq!(discovered.len(), 3, "must discover top + subagent + advisor");
+
+        let parsed: Vec<ParsedSessionMetrics> = discovered
+            .into_iter()
+            .filter_map(|(p, is_top)| parse_omp_transcript(&p, is_top, 7 * 3600, Some("2026-12-14"), None))
+            .collect();
+        assert_eq!(parsed.len(), 3, "advisor with 0 user msgs must not be dropped");
+        let top_cnt = parsed.iter().filter(|s| s.is_top_level).count();
+        let child_cnt = parsed.iter().filter(|s| !s.is_top_level).count();
+        assert_eq!(top_cnt, 1);
+        assert_eq!(child_cnt, 2);
+        let human_inputs: u64 = parsed.iter().filter(|s| s.is_top_level).map(|s| s.user_inputs).sum();
+        let total_cache: u64 = parsed.iter().map(|s| s.cache_read_tokens).sum();
+        assert_eq!(human_inputs, 1, "subagent task prompt must not inflate human userInputs");
+        assert_eq!(total_cache, 6500, "all child + advisor cache_read tokens must be counted");
     }
 }

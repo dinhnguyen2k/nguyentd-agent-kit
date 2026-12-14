@@ -1,4 +1,4 @@
-use crate::{common, i18n_locale, i18n_source, staged_backend, staged_frontend};
+use crate::{common, i18n_locale, i18n_source};
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -10,16 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::rc::Rc;
 
-pub(crate) struct StagedPath {
-    pub(crate) status: String,
-    pub(crate) path: String,
-}
-
-/// Phạm vi diff của kiểm tra quy ước: Git index hoặc thay đổi mới so với một ref gốc (`--base`).
-#[derive(Clone, Copy)]
-pub(crate) enum DiffRange<'a> {
-    Staged,
-    Base(&'a str),
+struct StagedPath {
+    status: String,
+    path: String,
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -32,11 +25,7 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn staged_paths(root: &Path) -> Result<Vec<StagedPath>, String> {
-    diff_paths(root, &["--cached", "--diff-filter=ACMRD"])
-}
-
-fn diff_paths(root: &Path, args: &[&str]) -> Result<Vec<StagedPath>, String> {
-    let raw = git(root, &[&["diff", "--name-status", "-z"], args].concat())?;
+    let raw = git(root, &["diff", "--cached", "--name-status", "-z", "--diff-filter=ACMRD"])?;
     let mut fields = raw.split_terminator('\0');
     let mut entries = Vec::new();
     while let Some(status) = fields.next() {
@@ -379,16 +368,67 @@ fn pre_commit(args: &[String]) -> Result<bool, String> {
         }
     }
     let entries = staged_paths(&root)?;
+    let staged = || entries.iter().filter(|entry| entry.status != "D").map(|entry| entry.path.as_str());
+    // Luật quy ước chạy đúng script Node của team (không port) nên không bao giờ lệch; chạy song song với phần Rust.
+    let mut jobs = Vec::new();
+    // `.husky/pre-commit`: script tự lọc phạm vi backend nên chỉ cần có tệp `.cs` được stage.
+    if staged().any(|path| path.ends_with(".cs")) {
+        jobs.push(NodeJob::spawn(&root, &root, "check-backend-conventions", "backend/scripts/check-backend-conventions.mjs", ["--staged".into()])?);
+    }
+    // `frontend/.lintstagedrc.json` `*.{ts,tsx}`: oxlint + check-staged-additions.
+    let frontend: Vec<&str> = staged()
+        .filter_map(|path| path.strip_prefix("frontend/"))
+        .filter(|path| path.ends_with(".ts") || path.ends_with(".tsx"))
+        .collect();
+    let _index_tree = if frontend.is_empty() {
+        None
+    } else {
+        let absolute = frontend.iter().map(|file| root.join("frontend").join(file).into_os_string());
+        jobs.push(NodeJob::spawn(&root, &root.join("frontend"), "check-staged-additions", "frontend/scripts/check-staged-additions.mjs", absolute)?);
+        let tree = index_tree(&root, &frontend)?;
+        let args = ["-c", ".oxlintrc.json", "--no-error-on-unmatched-pattern"].into_iter().chain(frontend.iter().copied()).map(Into::into);
+        jobs.push(NodeJob::spawn(&root, &tree.0.join("frontend"), "oxlint", "node_modules/oxlint/bin/oxlint", args)?);
+        Some(tree)
+    };
     let blobs = RefCell::new(None);
     let index = Reader::new(&root, Snapshot::Git(""), &blobs);
-    let i18n = i18n_staged(&root, &index, &entries, &blobs)?;
-    let read = |file: &str| index.read(file);
-    let backend = staged_backend::check(&root, DiffRange::Staged, &entries, &read)?;
-    let frontend = !entries.iter().any(|entry| entry.status != "D" && staged_frontend::is_candidate(&entry.path))
-        || staged_frontend::check(&root, DiffRange::Staged)?;
-    let oxlint = check_oxlint(&root, &entries)?;
-    let format = check_format(&index, &entries, format_config)?;
-    Ok(i18n && backend && frontend && oxlint && format)
+    let mut pass = i18n_staged(&root, &index, &entries, &blobs)?;
+    pass &= check_format(&index, &entries, format_config)?;
+    for job in jobs {
+        pass &= job.finish()?;
+    }
+    Ok(pass)
+}
+
+/// Tiến trình Node của team (script/công cụ) chạy nền; output được gom và in theo thứ tự cố định khi xong.
+struct NodeJob {
+    name: &'static str,
+    child: Child,
+}
+
+impl NodeJob {
+    fn spawn(
+        root: &Path, cwd: &Path, name: &'static str, script: &str, args: impl IntoIterator<Item = std::ffi::OsString>,
+    ) -> Result<Self, String> {
+        let script = root.join(script);
+        if !script.is_file() {
+            return Err(format!("Không thấy {}; chạy `pnpm install` hoặc cập nhật repo.", script.display()));
+        }
+        let child = Command::new("node").current_dir(cwd).arg(&script).args(args)
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+            .map_err(|err| format!("Không chạy được node cho {name}: {err}"))?;
+        Ok(Self { name, child })
+    }
+
+    fn finish(self) -> Result<bool, String> {
+        let output = self.child.wait_with_output().map_err(|err| format!("{}: {err}", self.name))?;
+        let mut stderr = std::io::stderr().lock();
+        let _ = stderr.write_all(&output.stdout).and_then(|_| stderr.write_all(&output.stderr));
+        if !output.status.success() {
+            let _ = writeln!(stderr, "[{}] Chặn commit ({}).", self.name, output.status);
+        }
+        Ok(output.status.success())
+    }
 }
 
 /// Cây tạm ngoài repo, tự xóa khi drop; `remove_dir_all` không đi theo symlink nên `node_modules` thật an toàn.
@@ -409,28 +449,16 @@ impl Drop for TempTree {
     }
 }
 
-/// Bước oxlint của `frontend/.lintstagedrc.json` (`*.{ts,tsx}`). lint-staged ẩn phần chưa stage rồi lint worktree;
-/// ở đây lint đúng nội dung Git index (kể cả `.oxlintrc.json`) trên cây `git checkout-index` tạm, không chạm worktree/index.
-fn check_oxlint(root: &Path, entries: &[StagedPath]) -> Result<bool, String> {
-    let files: Vec<&str> = entries.iter()
-        .filter(|entry| entry.status != "D")
-        .filter_map(|entry| entry.path.strip_prefix("frontend/"))
-        .filter(|path| path.ends_with(".ts") || path.ends_with(".tsx"))
-        .collect();
-    if files.is_empty() {
-        return Ok(true);
-    }
-    let oxlint = root.join("node_modules/oxlint/bin/oxlint");
-    if !oxlint.is_file() {
-        return Err("Thiếu node_modules/oxlint; chạy `pnpm install` ở gốc repo.".into());
-    }
+/// lint-staged ẩn phần chưa stage rồi lint worktree; oxlint không đọc stdin nên ở đây dựng cây tạm `git checkout-index`
+/// chứa đúng nội dung Git index (kể cả `frontend/.oxlintrc.json`), không chạm worktree/index như stash của lint-staged.
+fn index_tree(root: &Path, files: &[&str]) -> Result<TempTree, String> {
     let tree = TempTree::new("oxlint")?;
     let mut checkout = Command::new("git").current_dir(root)
         .args(["checkout-index", "-z", "--stdin"]).arg(format!("--prefix={}/", tree.0.display()))
         .stdin(Stdio::piped()).spawn()
         .map_err(|err| format!("Không chạy được git checkout-index: {err}"))?;
     let mut list = String::from("frontend/.oxlintrc.json\0");
-    for file in &files {
+    for file in files {
         list.push_str("frontend/");
         list.push_str(file);
         list.push('\0');
@@ -444,48 +472,26 @@ fn check_oxlint(root: &Path, entries: &[StagedPath]) -> Result<bool, String> {
     // jsPlugins (`oxlint-plugin-eslint`) được resolve từ thư mục cấu hình nên cây tạm cần thấy `node_modules` của repo.
     std::os::unix::fs::symlink(root.join("node_modules"), tree.0.join("node_modules"))
         .map_err(|err| format!("Không liên kết được node_modules vào cây tạm: {err}"))?;
-    let status = Command::new("node").current_dir(tree.0.join("frontend")).arg(&oxlint)
-        .args(["-c", ".oxlintrc.json", "--no-error-on-unmatched-pattern"]).args(&files)
-        .status().map_err(|err| format!("Không chạy được oxlint qua node: {err}"))?;
-    if !status.success() {
-        eprintln!("[oxlint] Chặn commit: oxlint báo lỗi trên nội dung đã stage (cấu hình frontend/.oxlintrc.json).");
-    }
-    Ok(status.success())
+    Ok(tree)
 }
 
-fn conventions_cli(args: &[String]) -> Result<bool, String> {
-    let base = match args {
-        [] => None,
-        [flag] if flag == "--staged" => None,
-        [flag, value] if flag == "--base" => Some(value.as_str()),
-        [flag] if flag.starts_with("--base=") => Some(&flag["--base=".len()..]),
-        [flag] if matches!(flag.as_str(), "--help" | "-h") => {
-            println!("cogain-fast check-conventions [--staged | --base <ref>]\n  Quy ước backend (check-backend-conventions) + frontend (check-staged-additions) trên Git index hoặc so với <ref>.\n  SKIP_BACKEND_CONVENTION_CHECK=1 bỏ qua phần backend.");
-            return Ok(true);
-        }
-        _ => return Err(format!("Tham số không hợp lệ: {}. Dùng --staged hoặc --base <ref>.", args.join(" "))),
-    };
-    if base.is_some_and(|value| value.trim().is_empty() || value.starts_with('-')) {
-        return Err("Thiếu giá trị <ref> hợp lệ sau --base.".into());
-    }
-    let root = repo_root()?;
-    let blobs = RefCell::new(None);
-    let (range, entries, reader) = match base {
-        None => (DiffRange::Staged, staged_paths(&root)?, Reader::new(&root, Snapshot::Git(""), &blobs)),
-        Some(base) => (
-            DiffRange::Base(base),
-            diff_paths(&root, &["--diff-filter=ACMR", &format!("{base}...HEAD")])?,
-            Reader::new(&root, Snapshot::Git("HEAD"), &blobs),
-        ),
-    };
-    let read = |file: &str| reader.read(file);
-    let backend = staged_backend::check(&root, range, &entries, &read)?;
-    let frontend = staged_frontend::check(&root, range)?;
-    Ok(backend && frontend)
-}
+#[cfg(test)]
+mod temp_tree_tests {
+    use super::*;
 
-pub(crate) fn run_conventions(args: &[String]) -> i32 {
-    exit_result("check-conventions", conventions_cli(args))
+    /// Bất biến an toàn: dọn cây tạm của oxlint không bao giờ xóa đích của symlink (node_modules thật).
+    #[test]
+    fn dropping_temp_tree_never_deletes_symlink_target() {
+        let target = TempTree::new("target").unwrap();
+        fs::write(target.0.join("keep.txt"), "x").unwrap();
+        let tree = TempTree::new("tree").unwrap();
+        fs::create_dir_all(tree.0.join("frontend/a")).unwrap();
+        std::os::unix::fs::symlink(&target.0, tree.0.join("node_modules")).unwrap();
+        let path = tree.0.clone();
+        drop(tree);
+        assert!(!path.exists());
+        assert!(target.0.join("keep.txt").is_file());
+    }
 }
 
 fn exit_result(name: &str, result: Result<bool, String>) -> i32 {

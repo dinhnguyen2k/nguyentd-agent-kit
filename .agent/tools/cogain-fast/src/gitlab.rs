@@ -819,7 +819,7 @@ fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &
     };
 
     let digest = compute_local_toolchain_digest(repo_root);
-    let formal_spec = crate::formal_specs::inspect_mr_spec_drift(repo_root, &base_sha, &sha);
+    let formal_spec = crate::lean_ops::inspect_mr_spec_drift(repo_root, &base_sha, &sha);
     let stamp_path = repo_root
         .join(".agent")
         .join("scratch")

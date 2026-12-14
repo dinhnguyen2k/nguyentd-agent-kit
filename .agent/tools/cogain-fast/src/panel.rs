@@ -9,16 +9,15 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_PANEL_MODELS: &str = "anthropic/claude-opus-5-5,openai-codex/gpt-6-luna";
-const DEFAULT_PANEL_TIMEOUT_SECS: u64 = 600;
+const DEFAULT_PANEL_TIMEOUT_SECS: u64 = 120;
 const PANEL_BOUNDARY_GUARD_REL: &str = ".agent/harness/omp/hooks/pre/boundary-guard.ts";
 
 pub(crate) const PANEL_LOCAL_TOOLS_GUIDE: &str = "\
-Môi trường phản biện CHỈ ĐỌC (guard R4/R5 đang bật cứng: cấm ghi/build/test, cấm đọc .env hoặc appsettings*.json).
-Ưu tiên dùng các công cụ đọc nhanh cục bộ qua `bash` và `ast_grep` thay vì `grep` mò hoặc đọc nguyên tệp lớn:
-- Diff working tree & lịch sử: `git status --short`, `git diff`, `git diff --cached`, `git log -n 10 --oneline`
-- Warm LSP Daemon (tsgo + csharp-ls đang ấm sẵn): `cogain-lsp symbols <Query>`, `cogain-lsp definition|references|hover <file> <line> <col>`, `cogain-lsp check <files...>`
-- Kiểm kê & lịch sử Rust: `cogain-fast inventory --mode callers --symbol <Sym>` (hoặc `hotspots|mechanisms|git-author|frontend-ux-drift`), `cogain-fast why <path[:line]>`
-- Phân tích tĩnh cục bộ: `cogain-fast arch-graph`, `cogain-fast query-key-graph`, `cogain-fast inspect-hooks`, `cogain-fast check-parity`, `cogain-fast audit-archetype`, `cogain-fast ui-audit`, `cogain-fast scan-linq`
+Môi trường phản biện CHỈ ĐỌC có NGÂN SÁCH TỐI ĐA 4 LƯỢT TOOL (guard R4/R5 đang bật cứng: cấm ghi/build/test, cấm đọc .env hoặc appsettings*.json; quá ngân sách sẽ dừng cứng).
+Tuyệt đối KHÔNG đọc dò tuần tự từng tệp. Ưu tiên kết luận ngay từ ngữ cảnh đã nạp sẵn hoặc chạy đúng 1-2 lệnh tổng hợp:
+- Lát cắt AST đóng: `cogain-fast slice <target>` (<50ms), `git status --short`, `git diff`, `git log -n 10 --oneline`
+- Warm LSP Daemon: `cogain-lsp symbols <Query>`, `cogain-lsp definition|references|hover <file> <line> <col>`, `cogain-lsp check <files...>`
+- Kiểm kê & phân tích tĩnh: `cogain-fast inventory --mode callers --symbol <Sym>`, `cogain-fast arch-graph`, `cogain-fast query-key-graph`, `cogain-fast check-parity`, `cogain-fast ui-audit`
 - Tìm cấu trúc mã nguồn: dùng tool `ast_grep`; đọc đoạn hẹp bằng `read` có line range; tránh đọc lặp.";
 
 pub(crate) fn sanitize_model_slug(raw: &str) -> String {
@@ -65,7 +64,59 @@ pub(crate) fn extract_vendor_from_spec(spec: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn build_panel_overlay_yaml() -> &'static str {
-    "advisor:\n  enabled: false\nastGrep:\n  enabled: true\nlsp:\n  diagnosticsOnEdit: false\nretry:\n  modelFallback: false\n  usageAwareFallback: false\n  maxRetries: 2\n"
+    "advisor:\n  enabled: false\ntask:\n  softRequestBudget: 6\nastGrep:\n  enabled: true\nlsp:\n  diagnosticsOnEdit: false\nretry:\n  modelFallback: false\n  usageAwareFallback: false\n  maxRetries: 2\n"
+}
+
+pub(crate) fn is_secret_like_panel_path(rel: &str) -> bool {
+    let lower = rel.replace('\\', "/").to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(&lower);
+    if base.ends_with(".example.json")
+        || base.ends_with(".sample.json")
+        || base.ends_with(".template.json")
+        || base.ends_with(".env.example")
+        || base.ends_with(".env.sample")
+        || base.ends_with(".env.template")
+    {
+        return false;
+    }
+    base == ".env"
+        || base.starts_with(".env.")
+        || base == ".pgpass"
+        || (base.starts_with("appsettings") && base.ends_with(".json"))
+        || lower.contains("/secrets/")
+}
+
+pub(crate) fn embed_pre_sliced_files(root: &Path, files: &[String]) -> Result<String, String> {
+    if files.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out = String::from("\n\n## Pre-Sliced Source Context (Deterministic 0-Turn Pack)\n");
+    for raw in files {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let abs = if Path::new(trimmed).is_absolute() {
+            PathBuf::from(trimmed)
+        } else {
+            root.join(trimmed)
+        };
+        let rel = crate::common::to_posix_rel(root, &abs);
+        if rel.starts_with("..") || Path::new(&rel).is_absolute() {
+            return Err(format!("Từ chối nhúng tệp ngoài repo: {trimmed}"));
+        }
+        if is_secret_like_panel_path(&rel) {
+            return Err(format!(
+                "Chặn nhúng tệp bí mật R5 vào panel context: {rel}"
+            ));
+        }
+        let content = fs::read_to_string(&abs)
+            .map_err(|e| format!("Không đọc được tệp --files '{rel}': {e}"))?;
+        let redacted = crate::common::redact_secrets(&content);
+        let capped: String = redacted.chars().take(32_000).collect();
+        out.push_str(&format!("\n### `{rel}`\n```\n{capped}\n```\n"));
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -517,7 +568,7 @@ fn print_help() {
         "cogain-fast panel - Chạy phản biện đa mô hình sạch qua omp -p (cách ly state, tắt modelFallback)
 
 Cách dùng:
-  cogain-fast panel (--prompt <text> | --prompt-file <path>) [--models <m1,m2>] [--thinking off|low|medium|high|xhigh] [--timeout <secs>] [--allow-read-tools] [--out-dir <dir>] [--root <dir>] [--json]
+  cogain-fast panel (--prompt <text> | --prompt-file <path>) [--files <f1,f2>] [--models <m1,m2>] [--thinking off|low|medium|high|xhigh] [--timeout <secs>] [--allow-read-tools] [--out-dir <dir>] [--root <dir>] [--json]
 
 Mặc định:
   --models    {DEFAULT_PANEL_MODELS}
@@ -544,6 +595,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut timeout_secs = DEFAULT_PANEL_TIMEOUT_SECS;
     let mut out_dir_arg: Option<String> = None;
     let mut root_arg: Option<String> = None;
+    let mut embed_files: Vec<String> = Vec::new();
     let mut allow_read_tools = false;
     let mut want_json = false;
 
@@ -578,6 +630,15 @@ pub fn run(args: &[String]) -> i32 {
                 i += 1;
                 root_arg = Some(args[i].clone());
             }
+            "--files" if i + 1 < args.len() => {
+                i += 1;
+                for f in args[i].split(',') {
+                    let ft = f.trim();
+                    if !ft.is_empty() {
+                        embed_files.push(ft.to_string());
+                    }
+                }
+            }
             "--allow-read-tools" => allow_read_tools = true,
             "--json" => want_json = true,
             other => {
@@ -596,7 +657,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
 
-    let prompt = match (prompt_arg, prompt_file_arg) {
+    let mut prompt = match (prompt_arg, prompt_file_arg) {
         (Some(p), None) if !p.trim().is_empty() => p,
         (None, Some(pf)) => {
             let abs = if Path::new(&pf).is_absolute() {
@@ -621,6 +682,16 @@ pub fn run(args: &[String]) -> i32 {
             return EXIT_INVALID_ARGS;
         }
     };
+
+    if !embed_files.is_empty() {
+        match embed_pre_sliced_files(&root, &embed_files) {
+            Ok(extra) => prompt.push_str(&extra),
+            Err(err) => {
+                eprintln!("✖ {err}");
+                return EXIT_INVALID_ARGS;
+            }
+        }
+    }
 
     let models: Vec<String> = models_raw
         .split(',')
@@ -727,7 +798,12 @@ mod tests {
         assert_eq!(extract_vendor_from_spec("openai-codex/gpt-6-luna"), Some("openai"));
         assert_eq!(extract_vendor_from_spec("gemini-4-neon"), Some("google"));
         assert!(build_panel_overlay_yaml().contains("modelFallback: false"));
+        assert!(build_panel_overlay_yaml().contains("softRequestBudget: 6"));
         assert!(build_panel_overlay_yaml().contains("astGrep:\n  enabled: true"));
+        assert_eq!(DEFAULT_PANEL_TIMEOUT_SECS, 120);
+        assert!(is_secret_like_panel_path("backend/src/Services/HR/HR.API/appsettings.Development.json"));
+        assert!(is_secret_like_panel_path(".env.local"));
+        assert!(!is_secret_like_panel_path("appsettings.example.json"));
     }
 
     #[test]

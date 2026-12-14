@@ -38,8 +38,8 @@ task:
     test-author: "@task"
     seance: "@task"
   agentAdvisor:
-    backend-specialist: "on"
-    frontend-specialist: "on"
+    backend-specialist: "off"
+    frontend-specialist: "off"
     test-author: "off"
     task: "off"
     scout: "off"

@@ -23,6 +23,7 @@ const STATIC_ASSET_EXTS: &[&str] = &[
 
 const DEFAULT_PROTECTED_SELF_PATHS: &[&str] = &[
     ".agent/contracts/agent-registry.json",
+    ".agent/contracts/ast-ratchets.json",
     ".agent/contracts/guard-allowlist.json",
     ".agent/scripts/cogain-fast.sh",
     ".agent/scripts/ensure-rust-tools.sh",
@@ -31,7 +32,6 @@ const DEFAULT_PROTECTED_SELF_PATHS: &[&str] = &[
     ".agent/harness/claude/settings.json",
     ".agent/harness/codex/hooks.json",
     ".agent/harness/omp/hooks/pre/boundary-guard.ts",
-    ".agent/harness/omp/hooks/pre/dispatch-contract.ts",
     ".agent/harness/omp/hooks/pre/workflow-context.ts",
     ".agent/harness/lsp/install-warm-lsp.sh",
     ".agent/harness/lsp/run-lsp-mcp.sh",
@@ -1263,10 +1263,10 @@ fn check_r10_code_conventions(
         return Some((rule.id, rule.message, rule.mode));
     }
 
-    // Semantic R10: thống nhất bộ phân loại quy ước Service BE từ staged_backend (ADR-0006)
+    // Semantic R10: bộ phân loại đường dẫn Service BE (ADR-0006)
     if is_new_file_write {
-        match crate::staged_backend::classify_new_service_path(&norm_rel) {
-            Some(crate::staged_backend::BackendPathViolation::MicroPartialService { suffix }) => {
+        match crate::service_paths::classify_new_service_path(&norm_rel) {
+            Some(crate::service_paths::BackendPathViolation::MicroPartialService { suffix }) => {
                 if !is_allowlisted(
                     target_root,
                     registry,
@@ -1284,7 +1284,7 @@ fn check_r10_code_conventions(
                     ));
                 }
             }
-            Some(crate::staged_backend::BackendPathViolation::SeparatePrintService) => {
+            Some(crate::service_paths::BackendPathViolation::SeparatePrintService) => {
                 if !is_allowlisted(
                     target_root,
                     registry,
@@ -1774,10 +1774,12 @@ fn is_readonly_shell_violation(
     let strict_mut_re = STRICT_MUT_RE.get_or_init(|| {
         Regex::new(concat!(
             r"(?i)(?:",
-            r"\bcogain-fast(?:\.sh)?\s+(?:pg-dev-exec|gitlab-tag|friction|prune-state|sync-kit|treehouse|csharp-docs-sync|local-pre-commit|sys-watcher|sh-accel|panel|lsp-daemon)\b",
-            r"|\bcogain-fast(?:\.sh)?\s+(?:codemod\s+apply|gitlab-mr\s+(?:submit|merge)|ocelot-keys\s+add|feedback\s+(?:add|triage)|spec\s+(?:init|install-tlc)|lsp-cli\s+(?:restart|stop))\b",
+            r"\bcogain-fast(?:\.sh)?\s+(?:pg-dev-exec|gitlab-tag|friction|prune-state|sync-kit|treehouse|local-pre-commit|sh-accel|panel|lsp-daemon|ship)\b",
+            r"|\bcogain-fast(?:\.sh)?\s+(?:codemod\s+apply|gitlab-mr\s+(?:submit|merge)|ocelot-keys\s+add|service-versions\s+set|feedback\s+(?:add|triage)|spec\s+(?:init|install-tlc)|lsp-cli\s+(?:restart|stop))\b",
             r"|\bcogain-fast(?:\.sh)?\s+validate-system\b[^\n;|&]*--write-catalog\b",
             r"|\bcogain-fast(?:\.sh)?\s+append-error\b[^\n;|&]*--apply\b",
+            r"|\bcogain-fast(?:\.sh)?\s+xform\b[^\n;|&]*--apply\b",
+            r"|\bcogain-fast(?:\.sh)?\s+contract-gen\b[^\n;|&]*--out\b",
             r"|\bcogain-fast(?:\.sh)?\s+docs-sync\b[^\n;|&]*(?:--write|--apply|--fix|\bupdate\b)",
             r"|\bcogain-lsp\s+(?:restart|stop)\b",
             r"|(?:ensure-rust-tools|warm-build-cache|fast-build|ci-parity)\.sh\b",
@@ -3653,6 +3655,7 @@ mod tests {
             "cogain-fast gitlab-mr submit --branch x",
             "cogain-fast gitlab-tag --yes",
             "cogain-fast ocelot-keys add --service HRM --key A --value B",
+            "cogain-fast service-versions set --service HRM --dependency HR --version 1.3.0",
             "cogain-fast validate-system --write-catalog",
             "cogain-fast panel --prompt recursive",
             "cogain-fast feedback add --source user-decision --invariant x",
@@ -3710,6 +3713,7 @@ mod tests {
             "cogain-fast validate-system",
             "cogain-fast codemod preview --id foo",
             "cogain-fast ocelot-keys list --service HRM",
+            "cogain-fast service-versions list --service HRM",
             "cogain-lsp status",
             "cogain-lsp symbols BaseService",
             "cogain-lsp references frontend/bizdoc/src/a.tsx 10 4",

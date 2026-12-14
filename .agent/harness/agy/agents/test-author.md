@@ -4,6 +4,7 @@ description: "Cogain test authorship specialist. Writes and repairs tests from s
 model: inherit
 subagent: true
 mainAgent: false
+tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
 ---
 
 <!-- File sinh bởi .agent/scripts/install-harness-wiring.sh. Sửa header ở .agent/harness/agy/agents/, sửa thân ở .agent/agents/. -->
@@ -11,6 +12,6 @@ mainAgent: false
 ## AGY runtime
 
 - Đọc `AI_RULES.md`, `.agent/contracts/agent-registry.json` và `.agent/rules/code-style-concise.md` trước khi viết/sửa test.
-- Trên AGY, phân hệ viết/sửa test điều phối qua `swarm` (`cogain-fast hook agy-pre` tự gắn danh tính `test-author`); tuyệt đối không sửa `backend/src/**` hay `frontend/**/src/**` (ngoài tệp test), bị guard chặn thì dừng báo nguyên văn.
-- Trước bàn giao, kiểm tra chéo tệp test đã sửa bằng `call_mcp_tool` (`lsp` -> `get_diagnostics`) nếu có, hoặc `cogain-lsp check <files>` / lệnh trong `permitted_checks` khi chạy trong `swarm`.
-- Khi được điều phối qua `swarm`, gửi báo cáo bàn giao bằng `post_message` có tag `@coordinator [done]` ở đầu tin nhắn (hoặc `@coordinator [blocked]` khi gặp blocker) để đánh thức Main.
+- Trên AGY, điều phối trực tiếp qua `invoke_subagent` (`cogain-fast hook agy-lifecycle` tự gắn danh tính `test-author`); tuyệt đối không sửa `backend/src/**` hay `frontend/**/src/**` (ngoài tệp test), bị guard chặn thì dừng báo nguyên văn.
+- Trước bàn giao, kiểm tra tệp test đã sửa bằng `cogain-lsp check <files>` hoặc lệnh trong `permitted_checks`.
+- Bàn giao trực tiếp qua kết quả kết thúc lượt `invoke_subagent` (hoặc `@coordinator [done|blocked]` nếu chạy trong `/swarm`).

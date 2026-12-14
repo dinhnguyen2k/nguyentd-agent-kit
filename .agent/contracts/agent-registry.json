@@ -189,7 +189,7 @@
       "secret_source": {
         "id": "R5",
         "echo_command": false,
-        "deny_message": "Permission Denied (R5): cấm đọc trực tiếp nguồn credential bằng tool, shell hoặc eval. Dùng `cogain-fast pg-readonly` cho PostgreSQL; khai báo route Ocelot (CacheKeys) dùng `cogain-fast ocelot-keys list|add --service <Svc> [--key <Key> --value <Value> --merge]`; cần xem tên khóa cấu hình hãy đọc lớp `IOptions<T>` / `GetSection(...)` trong mã C# và thêm `-g '!appsettings*.json'` khi `rg`.",
+        "deny_message": "Permission Denied (R5): cấm đọc trực tiếp nguồn credential bằng tool, shell hoặc eval. Dùng `cogain-fast pg-readonly` cho PostgreSQL; khai báo route Ocelot (CacheKeys) dùng `cogain-fast ocelot-keys list|add --service <Svc> [--key <Key> --value <Value> --merge]`; sàn gRPC (RequiredServiceVersions) dùng `cogain-fast service-versions list|set --service <Svc> [--dependency <Dep> --version <x.y.z>]`; cần xem tên khóa cấu hình hãy đọc lớp `IOptions<T>` / `GetSection(...)` trong mã C# và thêm `-g '!appsettings*.json'` khi `rg`.",
         "patterns": [
           "(?:^|[/\\\\\\s\"'`=:(])(?:appsettings[^/\\\\\\r\\n\"'`]*\\.json(?:[^\\w.]|$)|\\.env[.\\w*-]*(?:[^\\w.-]|$)|\\.pgpass(?:[^\\w.]|$)|\\.cogain-e2e\\.env(?:[^\\w.]|$))"
         ]
@@ -582,7 +582,8 @@
     "note": "Cưỡng chế thật nằm ở enforcement.rules (R1-R7, R9-R11) và permissions trong .claude/settings.json.",
     "build_only": [
       ".agent/scripts/ci-parity.sh",
-      "frontend/fast-check.sh <app> --quick",
+      "cogain-fast verify",
+      "frontend/fast-check.sh <app1> [app2...] --quick",
       "cogain-fast check-i18n --baseline HEAD --file ...",
       "backend/fast-build.sh <Service>.API.csproj",
       "dotnet format style --verify-no-changes",
@@ -690,7 +691,8 @@
         "allow": [
           "cogain-lsp check <files>",
           "cogain-fast check-i18n --baseline HEAD --file <files>",
-          "frontend/fast-check.sh <app> --quick",
+          "cogain-fast verify",
+          "frontend/fast-check.sh <app1> [app2...] --quick",
           "vitest run <1 tệp test cùng miền>"
         ],
         "deny": [
@@ -698,7 +700,7 @@
           "playwright test"
         ]
       },
-      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files>, cogain-fast check-i18n --baseline HEAD --file <files> và frontend/fast-check.sh <app> --quick sau khi hoàn tất thay đổi (được chạy vitest run <1 tệp>, Edit test sẵn có bị gãy và Write regression test *.test.ts(x) hẹp cùng miền; cấm tạo E2E *.spec.* hay chạy toàn bộ test suite khi user chưa yêu cầu)."
+      "handoff": "Kiểm tra sạch lỗi bằng cogain-fast verify (hoặc cogain-lsp check <files>, cogain-fast check-i18n --baseline HEAD --file <files> và 1 lệnh gộp song song frontend/fast-check.sh <app1> [app2...] --quick) sau khi hoàn tất thay đổi (được chạy vitest run <1 tệp>, Edit test sẵn có bị gãy và Write regression test *.test.ts(x) hẹp cùng miền; cấm tạo E2E *.spec.* hay chạy toàn bộ test suite khi user chưa yêu cầu)."
     },
     {
       "name": "test-author",

@@ -2,15 +2,15 @@ use crate::common::{resolve_target_root, to_posix_rel, EXIT_OK};
 use crate::contracts::prepare_dispatch_assignment;
 use crate::guard::{evaluate_boundary_checks_detailed, GuardOptions};
 use crate::lifecycle::{
-    arm_session_continuation, build_changed_lines_map_from_checks, check_lsp_circuit,
-    check_subagent_stop_gate, detect_recent_other_sessions, drain_session_notices,
-    enqueue_session_notices, evaluate_main_stop_gate, format_warm_lsp_errors,
-    get_compaction_summary, inspect_plan_dir_remaining, mark_session_files_checked,
-    normalize_tool_checks, query_warm_lsp_check, record_lsp_outcome, record_main_direct_edit,
-    record_session_bg_task, record_session_check_outcome, record_session_dispatch,
-    record_session_edit, record_session_slice_completed, record_session_swarm_active,
-    record_session_ui_evidence, reset_session_turn_counters, run_post_edit_tsx_ux_check,
-    safe_session_filename, update_session_todo_state, CheckOutcome,
+    arm_session_continuation, bind_session_parent, build_changed_lines_map_from_checks,
+    check_lsp_circuit, check_subagent_stop_gate, detect_recent_other_sessions,
+    drain_session_notices, enqueue_session_notices, evaluate_main_stop_gate,
+    format_warm_lsp_errors, get_compaction_summary, inspect_plan_dir_remaining,
+    mark_session_files_checked, normalize_tool_checks, query_warm_lsp_check, record_lsp_outcome,
+    record_main_direct_edit, record_session_bg_task, record_session_check_outcome,
+    record_session_dispatch, record_session_edit, record_session_slice_completed,
+    record_session_swarm_active, record_session_ui_evidence, reset_session_turn_counters,
+    run_post_edit_tsx_ux_check, safe_session_filename, update_session_todo_state, CheckOutcome,
 };
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -274,7 +274,15 @@ fn resolve_role_from_transcript_path(transcript: &Path) -> Option<(String, Optio
             }
             // Fallback for invoke_subagent system prompt when role marker appears in head lines
             if let Some(role) = infer_role_from_swarm_name("", content) {
-                if matches!(role, "verifier" | "researcher" | "reviewer") {
+                if matches!(
+                    role,
+                    "verifier"
+                        | "researcher"
+                        | "reviewer"
+                        | "backend-specialist"
+                        | "frontend-specialist"
+                        | "test-author"
+                ) {
                     return Some((role.to_string(), None));
                 }
             }
@@ -532,21 +540,20 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
             .get("conversationId")
             .and_then(|v| v.as_str())
             .unwrap_or("default");
-        if is_coding_specialist(tn) {
-            let msg = format!(
-                "[boundary-guard] Trên AGY, invoke_subagent không cấp công cụ sửa tệp/chạy lệnh cho '{tn}'. Hãy điều phối qua swarm (action: \"add\")."
-            );
-            record_hook_friction(&root, "subagent-dispatch-error", "main", "agy-invoke-coding-specialist", tn, &msg);
-            return json!({
-                "decision": "deny",
-                "reason": msg
-            });
-        }
         let prompt = args
             .get("Prompt")
             .or_else(|| args.get("prompt"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        if is_coding_specialist(tn) {
+            if let Err(reason) = check_dispatch_gate_text(&root, prompt) {
+                record_hook_friction(&root, "dispatch-gate-deny", "main", "dispatch-gate", tn, &reason);
+                return json!({
+                    "decision": "deny",
+                    "reason": format!("[boundary-guard] {reason}")
+                });
+            }
+        }
         if is_known_role(tn) {
             let (cref, _) = extract_contract_ref_and_ver(prompt);
             record_session_dispatch(&root, conv_id, tn, cref.as_deref());
@@ -1040,6 +1047,28 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
         "PostToolUse" => {
             let (tool_name, args) = extract_agy_tool(payload);
             let tool_lower = tool_name.to_ascii_lowercase();
+            if tool_lower == "invoke_subagent" {
+                let tn = args
+                    .get("TypeName")
+                    .or_else(|| args.get("typeName"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let tool_out = extract_tool_output_text(payload);
+                static CHILD_CID_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+                let cid_re = CHILD_CID_RE.get_or_init(|| {
+                    Regex::new(r#""conversationId"\s*:\s*"([A-Za-z0-9_-]{4,128})""#).unwrap()
+                });
+                if let Some(child_cid) = cid_re
+                    .captures(&tool_out)
+                    .and_then(|c| c.get(1))
+                    .map(|m| m.as_str())
+                {
+                    bind_session_parent(&root, child_cid, conv_id);
+                    if is_known_role(tn) {
+                        cache_agy_conv_role(&root, child_cid, tn, None);
+                    }
+                }
+            }
             if tool_lower == "swarm" {
                 let sw_action = args
                     .get("action")
@@ -2225,5 +2254,57 @@ mod tests {
                 "boundary-guard.ts missing required panel/R5 guard invariant token: {tok}"
             );
         }
+    }
+
+    #[test]
+    fn invoke_subagent_allows_scoped_coding_specialist_and_suppresses_sibling_warning() {
+        let root = unique_temp_repo("invoke-sub");
+        let denied = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": "parent-conv",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "backend-specialist",
+                    "Role": "HR Builder",
+                    "Prompt": "Sửa HR service giúp tôi"
+                }
+            }
+        }));
+        assert_eq!(denied["decision"].as_str(), Some("deny"), "missing allowed_paths/acceptance must deny");
+
+        let allowed = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": "parent-conv",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "backend-specialist",
+                    "Role": "HR Builder",
+                    "Prompt": "allowed_paths: backend/src/Services/HR/**\nacceptance: fast-build HR.API.csproj pass"
+                }
+            }
+        }));
+        assert_eq!(allowed["decision"].as_str(), Some("allow"), "scoped coding specialist must allow via invoke_subagent: {allowed}");
+
+        // PostToolUse binds child role and parentSessionId
+        let _ = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "PostToolUse",
+            "cwd": root.to_string_lossy(),
+            "conversationId": "parent-conv",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": { "TypeName": "test-author", "Prompt": "allowed_paths: backend/tests/**\nacceptance: pass" }
+            },
+            "toolResult": "{\"conversationId\":\"child-ta-001\"}"
+        }));
+        assert_eq!(
+            resolve_agy_conversation_role(&root, "child-ta-001").as_deref(),
+            Some("test-author")
+        );
+        crate::lifecycle::record_session_edit(&root, "child-ta-001", "backend/tests/SampleTests.cs");
+        let false_warn = crate::lifecycle::detect_recent_other_sessions(&root, "parent-conv", 20 * 60 * 1000, false);
+        assert!(false_warn.is_none(), "child session must not trigger concurrent-session-warning on parent: {false_warn:?}");
+        let _ = fs::remove_dir_all(&root);
     }
 }
