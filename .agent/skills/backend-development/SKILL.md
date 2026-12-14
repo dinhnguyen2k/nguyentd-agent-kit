@@ -19,7 +19,7 @@ metadata:
 | ClosedXML, import/export, Excel template | `[skill:cogain-excel-import-export]` |
 | `AggregateShape`, child collections, `BuildIncomingGraph` | `[skill:cogain-child-sync]` |
 | PostgreSQL schema/index/query plan/read-only DB probe | `[skill:postgresql]` |
-| Measured C# or LINQ performance | `[skill:performance-profiling]` |
+| API/luồng mới nạp danh sách lớn, gọi gRPC liên dịch vụ, xuất file/batch; hoặc đo hiệu năng | `[skill:performance-profiling]` |
 | API shape, `.proto` compatibility, GET probe, enum parity | `[skill:api-patterns]` |
 | Unit/integration test strategy | `[skill:testing-patterns]` |
 | Recurring repo failure / cross-service architecture | `[skill:cogain-agent-gotchas]` |

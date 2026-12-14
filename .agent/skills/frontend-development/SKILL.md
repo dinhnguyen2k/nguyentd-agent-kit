@@ -23,6 +23,7 @@ metadata:
 | Component state ownership, `useEffect`, URL search | `[skill:cogain-react-state-effects]` |
 | AST bulk refactor (`isFetching`, `zod-guid`, `lucide`, `sortKey`) | `[skill:codemod]` |
 | Browser probe, CDP perf, UI evidence gate | `[skill:playwright-skill]` |
+| Màn/luồng mới tải danh sách lớn, nhiều request nối tiếp, xử lý client nặng; hoặc đo hiệu năng | `[skill:performance-profiling]` |
 
 ## UI & Verification Discipline
 - Before coding a new complex layout or major redesign: check [UX Design Brief](references/ux-design-brief.md) and [Cogain UI Guide](references/cogain-ui-guide.md) + `cogain-fast ui` (`ui-ux` MCP). For routine CRUD/Dialog/Sheet screens with an existing archetype, follow `.agent/contracts/archetype-exemplars.json` directly and organize files by cohesion/co-location (`.agent/rules/solution-complexity.md`, no mechanical micro-file splitting). Never copy UX debt (`loading={*.isFetching}` on `CustomTable`/`ReportDetailTable`, hardcoded Tailwind colors, deprecated `async-combobox`/`ui/radio`/`filter-field`/`action-confirm`, or manual header buttons outside `useWorkItemActions`) from legacy screens.

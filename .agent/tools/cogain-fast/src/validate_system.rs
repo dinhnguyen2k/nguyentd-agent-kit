@@ -789,11 +789,139 @@ fn validate_evals_and_rules(ctx: &mut ValidatorCtx) {
     }
 }
 
+fn parse_yaml_string_list(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    let has_comma = inner.contains(',');
+    let iter: Box<dyn Iterator<Item = &str>> = if has_comma {
+        Box::new(inner.split(','))
+    } else {
+        Box::new(inner.split_whitespace())
+    };
+    iter.map(|s| strip_outer_quotes(s.trim()).to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn strip_frontmatter_body(content: &str) -> Option<&str> {
+    let normalized_start = if content.starts_with("---\r\n") {
+        5
+    } else if content.starts_with("---\n") {
+        4
+    } else {
+        return None;
+    };
+    let rest = &content[normalized_start..];
+    let mut offset = 0usize;
+    for line in rest.split_inclusive('\n') {
+        let bare = line.trim_end_matches(['\r', '\n']);
+        if bare.starts_with("---") && bare[3..].chars().all(|c| c.is_whitespace()) {
+            return Some(&rest[offset + line.len()..]);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+fn validate_core_rule_wiring(ctx: &mut ValidatorCtx) {
+    // INV-AI-01: Cấm nạp trùng AI_RULES.md ở OMP (không được tồn tại .omp/RULES.md hay .agent/harness/omp/RULES.md)
+    for dup_rules in [".omp/RULES.md", ".agent/harness/omp/RULES.md"] {
+        let p = ctx.root.join(dup_rules);
+        if p.exists() || fs::symlink_metadata(&p).is_ok() {
+            ctx.errors.push(format!(
+                "{dup_rules}: vi phạm INV-AI-01 (nạp trùng AI_RULES.md với AGENTS.md trên OMP); chạy install-harness-wiring.sh để gỡ bỏ."
+            ));
+        }
+    }
+
+    // INV-01 & INV-02: subagent-core-rules.md bắt buộc tồn tại, đọc được, parse YAML agents: hợp lệ (không chứa main), phủ đủ subagent OMP và đồng bộ AI_RULES.md
+    let subagent_rules = ctx.root.join(".agent/harness/omp/rules/subagent-core-rules.md");
+    let raw = match fs::read_to_string(&subagent_rules) {
+        Ok(s) => s,
+        Err(e) => {
+            ctx.errors.push(format!(
+                ".agent/harness/omp/rules/subagent-core-rules.md: thiếu hoặc không đọc được ({e}); chạy bash .agent/scripts/install-harness-wiring.sh để sinh lại."
+            ));
+            return;
+        }
+    };
+    let (meta_opt, _) = parse_frontmatter(&raw);
+    let Some(meta) = meta_opt else {
+        ctx.errors.push(
+            ".agent/harness/omp/rules/subagent-core-rules.md: thiếu YAML frontmatter hợp lệ."
+                .to_string(),
+        );
+        return;
+    };
+    let declared_agents: Vec<String> = meta
+        .get("agents")
+        .map(|v| parse_yaml_string_list(v))
+        .unwrap_or_default();
+    if declared_agents.is_empty() {
+        ctx.errors.push(
+            ".agent/harness/omp/rules/subagent-core-rules.md: thiếu danh sách `agents:` trong frontmatter."
+                .to_string(),
+        );
+    } else if declared_agents
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("main"))
+    {
+        ctx.errors.push(
+            ".agent/harness/omp/rules/subagent-core-rules.md: frontmatter `agents:` cấm chứa `main` (gây nạp trùng AI_RULES.md ở Main)."
+                .to_string(),
+        );
+    }
+
+    let omp_agents_dir = ctx.root.join(".agent/harness/omp/agents");
+    if omp_agents_dir.is_dir() {
+        let declared_set: HashSet<&str> = declared_agents.iter().map(|s| s.as_str()).collect();
+        let expected_agents: Vec<String> = walk_matching(&omp_agents_dir, &|p| has_ext(p, ".md"))
+            .into_iter()
+            .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(String::from))
+            .filter(|name| !name.eq_ignore_ascii_case("main"))
+            .collect();
+        let missing: Vec<String> = expected_agents
+            .into_iter()
+            .filter(|a| !declared_set.contains(a.as_str()))
+            .collect();
+        if !missing.is_empty() {
+            ctx.errors.push(format!(
+                ".agent/harness/omp/rules/subagent-core-rules.md: `agents:` bỏ sót subagent OMP [{}]; chạy install-harness-wiring.sh để đồng bộ.",
+                missing.join(", ")
+            ));
+        }
+    }
+
+    let ai_rules_path = ctx.root.join("AI_RULES.md");
+    if let Ok(ai_rules_raw) = fs::read_to_string(&ai_rules_path) {
+        let body = strip_frontmatter_body(&raw).unwrap_or("");
+        if body.replace("\r\n", "\n").trim() != ai_rules_raw.replace("\r\n", "\n").trim() {
+            ctx.errors.push(
+                ".agent/harness/omp/rules/subagent-core-rules.md: nội dung lệch AI_RULES.md; chạy bash .agent/scripts/install-harness-wiring.sh để đồng bộ."
+                    .to_string(),
+            );
+        }
+    }
+}
+
 fn validate_harness_links(ctx: &mut ValidatorCtx) {
     if ctx.is_standalone_kit {
         return;
     }
+    // INV-03: Kiểm tra nguồn luật cốt lõi tách biệt hoàn toàn với canonicalize(skill_root).
+    validate_core_rule_wiring(ctx);
+
     let Ok(canon_skill_root) = fs::canonicalize(&ctx.skill_root) else {
+        ctx.errors.push(
+            ".agent/skills: không resolve được thư mục skill chuẩn khi kiểm tra symlink harness."
+                .to_string(),
+        );
         return;
     };
     for link in [".agents/skills", ".codex/skills", ".claude/skills"] {
@@ -839,6 +967,34 @@ fn validate_agent_registry(ctx: &mut ValidatorCtx) {
                 .to_string(),
         );
         return;
+    }
+
+    // INV-AI-02: Mọi mã R10-<id> trích dẫn trong .agent/rules/ hoặc .agent/agents/ phải khớp đúng ID thật trong agent-registry.json
+    if let Some(checks) = registry
+        .pointer("/enforcement/rules/code_conventions/checks")
+        .and_then(|v| v.as_array())
+    {
+        let valid_r10: HashSet<String> = checks
+            .iter()
+            .filter_map(|c| c.get("id").and_then(|s| s.as_str()).map(String::from))
+            .collect();
+        static R10_REF_RE: OnceLock<Regex> = OnceLock::new();
+        let r10_re = R10_REF_RE.get_or_init(|| Regex::new(r"\bR10-([a-z0-9-]+)\b").unwrap());
+        let mut scan_files = walk_matching(&ctx.root.join(".agent/rules"), &|p| has_ext(p, ".md"));
+        scan_files.extend(walk_matching(&ctx.agent_root, &|p| has_ext(p, ".md")));
+        for f in scan_files {
+            if let Ok(txt) = fs::read_to_string(&f) {
+                let label = ctx.rel(&f);
+                for cap in r10_re.captures_iter(&txt) {
+                    let id = &cap[1];
+                    if !valid_r10.contains(id) {
+                        ctx.errors.push(format!(
+                            "{label}: vi phạm INV-AI-02 - tham chiếu 'R10-{id}' không tồn tại trong agent-registry.json"
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     let mut registered = HashSet::new();
@@ -2962,14 +3118,20 @@ fn validate_ui_evidence_fixtures(ctx: &mut ValidatorCtx) {
 }
 
 fn validate_ui_ux_engine(ctx: &mut ValidatorCtx) {
-    let plan_path = ctx.root.join(".agent/workflows/plan.md");
-    if plan_path.exists() {
-        if let Ok(md) = fs::metadata(&plan_path) {
-            if md.len() > 24576 {
-                ctx.errors.push(format!(
-                    ".agent/workflows/plan.md ({} bytes) vượt trần 24576 bytes; giữ gọn để đọc trọn vẹn không bị cắt.",
-                    md.len()
-                ));
+    for (rel, max_bytes) in [
+        (".agent/workflows/plan.md", 8192u64),
+        (".agent/workflows/orchestrate.md", 8192u64),
+        (".agent/harness/omp/WATCHDOG.md", 4096u64),
+    ] {
+        let p = ctx.root.join(rel);
+        if p.exists() {
+            if let Ok(md) = fs::metadata(&p) {
+                if md.len() > max_bytes {
+                    ctx.errors.push(format!(
+                        "{rel} ({} bytes) vượt trần {max_bytes} bytes; giữ gọn theo chuẩn Reasoning Kernel.",
+                        md.len()
+                    ));
+                }
             }
         }
     }
@@ -4213,5 +4375,105 @@ pub fn run(args: &[String]) -> i32 {
         EXIT_OK
     } else {
         EXIT_FAIL
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup_wiring_repo(tag: &str) -> TempDirGuard {
+        let guard = TempDirGuard::new(&format!("cogain-val-{tag}-")).unwrap();
+        let root = guard.path();
+        fs::create_dir_all(root.join(".agent/harness/omp/rules")).unwrap();
+        fs::create_dir_all(root.join(".agent/harness/omp/agents")).unwrap();
+        fs::write(root.join("AI_RULES.md"), "# AI_RULES\nRule body.\n").unwrap();
+        fs::write(root.join(".agent/harness/omp/agents/backend-specialist.md"), "---\nname: backend-specialist\n---\n").unwrap();
+        fs::write(root.join(".agent/harness/omp/agents/reviewer.md"), "---\nname: reviewer\n---\n").unwrap();
+        guard
+    }
+
+    #[test]
+    fn core_rule_wiring_catches_missing_file_main_bypass_drift_and_skill_root_decoupling() {
+        // INV-01 + INV-03: thiếu subagent-core-rules.md phải fail kể cả khi skill_root không tồn tại
+        let g1 = setup_wiring_repo("missing");
+        let mut ctx1 = ValidatorCtx::new(g1.path());
+        validate_harness_links(&mut ctx1);
+        assert!(
+            ctx1.errors.iter().any(|e| e.contains("subagent-core-rules.md")),
+            "missing subagent-core-rules.md must fail even when .agent/skills is missing: {:?}",
+            ctx1.errors
+        );
+
+        // INV-02: agents: [main, backend-specialist, reviewer] không được lọt
+        let g2 = setup_wiring_repo("main-in-list");
+        fs::write(
+            g2.path().join(".agent/harness/omp/rules/subagent-core-rules.md"),
+            "---\ndescription: test\nalwaysApply: true\nagents: [main, backend-specialist, reviewer]\n---\n\n# AI_RULES\nRule body.\n",
+        )
+        .unwrap();
+        let mut ctx2 = ValidatorCtx::new(g2.path());
+        validate_core_rule_wiring(&mut ctx2);
+        assert!(
+            ctx2.errors.iter().any(|e| e.contains("cấm chứa `main`")),
+            "agents: [main, ...] must be rejected: {:?}",
+            ctx2.errors
+        );
+
+        // INV-02: comment chứa `agents:` nhưng thiếu field thật phải fail
+        let g3 = setup_wiring_repo("comment-bypass");
+        fs::write(
+            g3.path().join(".agent/harness/omp/rules/subagent-core-rules.md"),
+            "---\ndescription: test\n# agents: [backend-specialist, reviewer]\nalwaysApply: true\n---\n\n# AI_RULES\nRule body.\n",
+        )
+        .unwrap();
+        let mut ctx3 = ValidatorCtx::new(g3.path());
+        validate_core_rule_wiring(&mut ctx3);
+        assert!(
+            ctx3.errors.iter().any(|e| e.contains("thiếu danh sách `agents:`")),
+            "commented agents: must be rejected: {:?}",
+            ctx3.errors
+        );
+
+        // Bỏ sót subagent đang có trong .agent/harness/omp/agents/ phải fail
+        let g4 = setup_wiring_repo("missing-agent");
+        fs::write(
+            g4.path().join(".agent/harness/omp/rules/subagent-core-rules.md"),
+            "---\ndescription: test\nalwaysApply: true\nagents: [backend-specialist]\n---\n\n# AI_RULES\nRule body.\n",
+        )
+        .unwrap();
+        let mut ctx4 = ValidatorCtx::new(g4.path());
+        validate_core_rule_wiring(&mut ctx4);
+        assert!(
+            ctx4.errors.iter().any(|e| e.contains("bỏ sót subagent OMP [reviewer]")),
+            "missing subagent coverage must fail: {:?}",
+            ctx4.errors
+        );
+
+        // Nội dung lệch AI_RULES.md phải fail
+        let g5 = setup_wiring_repo("body-drift");
+        fs::write(
+            g5.path().join(".agent/harness/omp/rules/subagent-core-rules.md"),
+            "---\ndescription: test\nalwaysApply: true\nagents: [backend-specialist, reviewer]\n---\n\n# STALE BODY\n",
+        )
+        .unwrap();
+        let mut ctx5 = ValidatorCtx::new(g5.path());
+        validate_core_rule_wiring(&mut ctx5);
+        assert!(
+            ctx5.errors.iter().any(|e| e.contains("nội dung lệch AI_RULES.md")),
+            "drifted body must fail: {:?}",
+            ctx5.errors
+        );
+
+        // Trạng thái chuẩn phải pass 0 lỗi
+        let g6 = setup_wiring_repo("valid");
+        fs::write(
+            g6.path().join(".agent/harness/omp/rules/subagent-core-rules.md"),
+            "---\ndescription: test\nalwaysApply: true\nagents: [backend-specialist, reviewer]\n---\n\n# AI_RULES\nRule body.\n",
+        )
+        .unwrap();
+        let mut ctx6 = ValidatorCtx::new(g6.path());
+        validate_core_rule_wiring(&mut ctx6);
+        assert!(ctx6.errors.is_empty(), "valid wiring must pass: {:?}", ctx6.errors);
     }
 }

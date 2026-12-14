@@ -7,12 +7,10 @@ Chỉ đọc mục được router `.agent/rules/frontend.md` chỉ định trư
 - Mỗi khai báo `import` bắt buộc một dòng, kể cả `import type` và nhiều symbol.
 - Bắt buộc reuse `frontend/shared/components/` và `frontend/shared/ui/`; không dựng UI inline thay component shared, không dùng component deprecated (`async-combobox`, `@shared/ui/radio`, `filter-field`, `action-confirm` cũ).
 - Đọc props/contract shared trước khi dùng; thiếu capability thì báo Main, không tự tạo implementation riêng.
-- Không dùng `font-mono` (ngoài `CodeWithCopy`); radius khối con phải nhỏ hơn khối cha.
-- `frontend/shared/ui/**` cấm import ngược `@shared/components/` (giữ phân lớp nguyên thủy -> tổ hợp).
-- Cấm ép kiểu `as unknown as`, `@ts-ignore`, tắt `eslint-disable react-hooks/exhaustive-deps`, `useEffectEvent` (React 19.1.1), thẻ `<select>` thô (dùng `Select`/`CustomSelect`/`LazyCombobox`) và `import * as ... from 'lucide-react'` (`R10`).
+- Radius khối con phải nhỏ hơn khối cha; quy ước tĩnh `R10` và quyền `R1-R11` do `.agent/contracts/agent-registry.json` + `cogain-fast guard` cưỡng chế tự động.
 - Quyền dùng `@shared/permission` và `useHasPermission`; `X-Employee-Id` do interceptor gán.
 - Text dùng locale key đủ `vi`/`en`, không hardcode hoặc fallback text; nhãn nghiệp vụ tiếng Việt tự nhiên, không rò tên kỹ thuật nội bộ.
-- Cấm tự chạy toàn bộ test suite (`vitest`/`playwright test`, `R1`); kiểm type/i18n/build sau khi hoàn tất thay đổi bằng `cogain-lsp check`, `cogain-fast check-i18n --baseline HEAD --file <files>`, và `bash frontend/fast-check.sh <app> --quick` (hoặc `<app>`). Được chạy `vitest run <1 tệp>` hẹp cho pure helper/hook và `Edit` tệp test sẵn có cùng miền bị chính thay đổi làm gãy; tạo mới bộ test do `test-author` sở hữu (`R2`).
+- Trước bàn giao: chạy `cogain-lsp check`, `cogain-fast check-i18n --baseline HEAD --file <files>` và `bash frontend/fast-check.sh <app> --quick` (quyền test chi tiết theo `AI_RULES.md` §2 và `agent-registry.json`).
 - Co-location và ranh giới tách tệp ([solution-complexity.md](../solution-complexity.md)):
   - Ưu tiên giữ chung tệp theo tính gắn kết cho cùng một màn hình/form (thường gọn trong 2-8 tệp tùy độ lớn); **CẤM** tách tệp vụn máy móc để né ngưỡng số dòng.
   - Chỉ tách tệp con khi có lý do thực tế: (1) tái sử dụng cùng lý do thay đổi (`>= 2` nơi), (2) cô lập phạm vi render/subscription nặng (`useWatch` bảng con/lịch) hoặc vòng đời độc lập, (3) cô lập đồ thị import/ranh giới đóng gói (vd tách `.schema.ts` cho `validateSearch` của route để không kéo trang nặng vào gói khởi động), hoặc (4) tệp trộn nhiều trách nhiệm độc lập (ngưỡng `> 10-12 useState` chỉ là tín hiệu rà soát, không phải thước đo duy nhất).

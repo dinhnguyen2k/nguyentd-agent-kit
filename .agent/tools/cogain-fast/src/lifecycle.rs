@@ -1,5 +1,5 @@
 use crate::common::{
-    append_with_rotation, resolve_target_root, sha256_hex, to_posix_rel, EXIT_FAIL, EXIT_OK,
+    append_with_rotation, resolve_target_root, to_posix_rel, EXIT_FAIL, EXIT_OK,
     EXIT_POLICY_DENY,
 };
 use crate::guard::evaluate_boundary_checks;
@@ -557,6 +557,7 @@ fn default_session_value(sid: &str) -> Value {
         "updatedAt": now_ms() as u64,
         "dirtyFiles": [],
         "editedFiles": [],
+        "editRevision": 0,
         "concurrentWarned": false,
         "frontendEdited": false,
         "backendEdited": false,
@@ -710,6 +711,14 @@ pub fn record_session_edit(root: &Path, session_id: &str, file_path: &str) {
             }
         }
     }
+    let prev_rev = sess
+        .get("editRevision")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    sess.insert(
+        "editRevision".to_string(),
+        json!(prev_rev.saturating_add(1)),
+    );
     write_single_session(root, session_id, &val);
 }
 
@@ -819,55 +828,333 @@ pub fn get_main_direct_stats(root: &Path, session_id: &str) -> (Vec<String>, u64
     (files, lines)
 }
 
-pub fn classify_check_family(command: &str) -> Option<&'static str> {
-    if command.contains("cogain-lsp") || command.contains("lsp-cli") {
-        Some("lsp")
-    } else if command.contains("fast-check.sh") {
-        Some("fe-check")
-    } else if command.contains("fast-build.sh") || command.contains("dotnet build") {
-        Some("be-build")
-    } else if command.contains("ci-parity.sh") {
-        Some("ci-parity")
-    } else if command.contains("cogain-fast check-i18n") {
-        Some("i18n")
-    } else if command.contains("cargo test") || command.contains("cargo build") {
-        Some("cargo")
-    } else {
-        None
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Passed,
+    Failed,
+    Unknown,
 }
 
-fn compute_session_edit_fingerprint(root: &Path, family: &str, sess: &Value) -> String {
-    let mut parts = vec![family.to_string()];
-    if let Some(arr) = sess.get("editedFiles").and_then(|v| v.as_array()) {
-        for rel in arr.iter().filter_map(|v| v.as_str()).take(30) {
-            let mtime = fs::metadata(root.join(rel))
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            parts.push(format!("{rel}:{mtime}"));
+fn split_shell_clauses(command: &str) -> Vec<String> {
+    let mut clauses = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let chars: Vec<char> = command.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if ch == '\\' && !in_single {
+            cur.push(ch);
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            cur.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            cur.push(ch);
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            if ch == ';' || ch == '\n' {
+                let t = cur.trim();
+                if !t.is_empty() {
+                    clauses.push(t.to_string());
+                }
+                cur.clear();
+                i += 1;
+                continue;
+            }
+            if (ch == '&' && chars.get(i + 1) == Some(&'&'))
+                || (ch == '|' && chars.get(i + 1) == Some(&'|'))
+            {
+                let t = cur.trim();
+                if !t.is_empty() {
+                    clauses.push(t.to_string());
+                }
+                cur.clear();
+                i += 2;
+                continue;
+            }
+            if ch == '|' {
+                let t = cur.trim();
+                if !t.is_empty() {
+                    clauses.push(t.to_string());
+                }
+                cur.clear();
+                i += 1;
+                continue;
+            }
+        }
+        cur.push(ch);
+        i += 1;
+    }
+    let t = cur.trim();
+    if !t.is_empty() {
+        clauses.push(t.to_string());
+    }
+    clauses
+}
+
+fn path_basename(raw: &str) -> String {
+    let norm = normalize_slash(raw);
+    norm.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(&norm)
+        .to_string()
+}
+
+fn classify_single_clause_scope(clause: &str) -> Option<String> {
+    let raw_tokens: Vec<String> = clause
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == '`').to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if raw_tokens.is_empty() {
+        return None;
+    }
+    // Bỏ tiền tố gán biến môi trường và wrapper thực thi (`env`, `bash`, `sh`, `timeout <n>`)
+    let mut idx = 0usize;
+    let mut pkg_dir: Option<String> = None;
+    while idx < raw_tokens.len() {
+        let tok = raw_tokens[idx].as_str();
+        if tok.contains('=') && !tok.starts_with('-') && !tok.contains('/') {
+            idx += 1;
+            continue;
+        }
+        let base = path_basename(tok);
+        if matches!(base.as_str(), "env" | "bash" | "sh" | "npx" | "pnpx" | "bunx") {
+            idx += 1;
+            continue;
+        }
+        if base == "timeout" {
+            idx += 1;
+            if idx < raw_tokens.len() && raw_tokens[idx].starts_with('-') {
+                idx += 1;
+            }
+            if idx < raw_tokens.len() {
+                idx += 1;
+            }
+            continue;
+        }
+        if matches!(base.as_str(), "pnpm" | "npm" | "yarn") {
+            idx += 1;
+            while idx < raw_tokens.len() {
+                let flag = raw_tokens[idx].as_str();
+                if matches!(flag, "--dir" | "-C" | "--prefix" | "--filter") && idx + 1 < raw_tokens.len() {
+                    pkg_dir = Some(path_basename(&raw_tokens[idx + 1]));
+                    idx += 2;
+                    continue;
+                }
+                if matches!(flag, "exec" | "dlx" | "run") {
+                    idx += 1;
+                    continue;
+                }
+                break;
+            }
+            continue;
+        }
+        break;
+    }
+    if idx >= raw_tokens.len() {
+        return None;
+    }
+    let cmd = path_basename(&raw_tokens[idx]);
+    let rest = &raw_tokens[idx + 1..];
+
+    if cmd == "dotnet" {
+        let sub = rest.first().map(|s| s.as_str()).unwrap_or("");
+        if sub == "test" || sub == "build" {
+            let kind = if sub == "test" { "dotnet-test" } else { "dotnet-build" };
+            let mut target: Option<String> = None;
+            let mut filter_target: Option<String> = None;
+            let mut j = 1usize;
+            while j < rest.len() {
+                let t = rest[j].as_str();
+                if (t == "--filter" || t == "-f") && j + 1 < rest.len() {
+                    filter_target = Some(rest[j + 1].clone());
+                    j += 2;
+                    continue;
+                }
+                if t.starts_with('-') {
+                    j += 1;
+                    continue;
+                }
+                if t.ends_with(".csproj") || t.ends_with(".sln") || t.ends_with(".slnf") {
+                    target = Some(path_basename(t));
+                    break;
+                }
+                if target.is_none() {
+                    target = Some(path_basename(t));
+                }
+                j += 1;
+            }
+            let scope_target = target.or(filter_target).unwrap_or_else(|| "default".to_string());
+            return Some(format!("{kind}:{scope_target}"));
+        }
+        return None;
+    }
+    if cmd == "fast-build.sh" {
+        let target = rest
+            .iter()
+            .find(|t| !t.starts_with('-'))
+            .map(|t| path_basename(t))
+            .unwrap_or_else(|| "default".to_string());
+        return Some(format!("dotnet-build:{target}"));
+    }
+    if cmd == "cargo" {
+        let sub = rest.first().map(|s| s.as_str()).unwrap_or("");
+        if matches!(sub, "test" | "build" | "check") {
+            let kind = if sub == "test" { "cargo-test" } else { "cargo-build" };
+            let mut target: Option<String> = None;
+            let mut j = 1usize;
+            while j < rest.len() {
+                let t = rest[j].as_str();
+                if matches!(t, "-p" | "--package" | "--test" | "--bin") && j + 1 < rest.len() {
+                    target = Some(rest[j + 1].clone());
+                    break;
+                }
+                if t == "--manifest-path" && j + 1 < rest.len() {
+                    let norm = normalize_slash(&rest[j + 1]);
+                    let parent = norm.rsplit('/').nth(1).unwrap_or("manifest");
+                    target = Some(parent.to_string());
+                    j += 2;
+                    continue;
+                }
+                j += 1;
+            }
+            let scope_target = target.unwrap_or_else(|| "default".to_string());
+            return Some(format!("{kind}:{scope_target}"));
+        }
+        return None;
+    }
+    if cmd == "vitest" {
+        let test_file = rest
+            .iter()
+            .find(|t| {
+                let l = t.to_ascii_lowercase();
+                !t.starts_with('-') && (l.contains(".test.") || l.contains(".spec."))
+            })
+            .map(|t| path_basename(t));
+        let target = test_file.or(pkg_dir).unwrap_or_else(|| "default".to_string());
+        return Some(format!("vitest:{target}"));
+    }
+    if cmd == "fast-check.sh" {
+        let target = if rest.iter().any(|t| t == "--all") {
+            "all".to_string()
+        } else {
+            rest.iter()
+                .find(|t| !t.starts_with('-'))
+                .map(|t| path_basename(t))
+                .unwrap_or_else(|| "default".to_string())
+        };
+        return Some(format!("fe-check:{target}"));
+    }
+    if cmd == "cogain-lsp" || cmd == "lsp-cli" {
+        if rest.first().map(|s| s.as_str()) == Some("check") {
+            let mut files: Vec<String> = rest[1..]
+                .iter()
+                .filter(|t| !t.starts_with('-'))
+                .map(|t| path_basename(t))
+                .collect();
+            files.sort();
+            files.dedup();
+            let target = if files.is_empty() {
+                "default".to_string()
+            } else {
+                files.into_iter().take(3).collect::<Vec<_>>().join(",")
+            };
+            return Some(format!("lsp:{target}"));
+        }
+        return None;
+    }
+    if cmd == "cogain-fast" || cmd == "cogain-fast.sh" {
+        if rest.first().map(|s| s.as_str()) == Some("check-i18n") {
+            let mut target: Option<String> = None;
+            let mut j = 1usize;
+            while j < rest.len() {
+                if rest[j] == "--file" && j + 1 < rest.len() {
+                    target = Some(path_basename(&rest[j + 1]));
+                    break;
+                }
+                j += 1;
+            }
+            let scope_target = target.unwrap_or_else(|| "default".to_string());
+            return Some(format!("i18n:{scope_target}"));
+        }
+        return None;
+    }
+    if cmd == "ci-parity.sh" {
+        return Some("ci-parity:all".to_string());
+    }
+    None
+}
+
+pub fn classify_check_scopes(command: &str) -> Vec<String> {
+    let mut scopes = Vec::new();
+    for clause in split_shell_clauses(command) {
+        if let Some(scope) = classify_single_clause_scope(&clause) {
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
         }
     }
-    sha256_hex(parts.join("|").as_bytes())
-        .chars()
-        .take(12)
-        .collect()
+    scopes
+}
+
+#[cfg(test)]
+pub fn classify_check_scope(command: &str) -> Option<String> {
+    let scopes = classify_check_scopes(command);
+    match scopes.len() {
+        0 => None,
+        1 => Some(scopes[0].clone()),
+        _ => Some(format!("multi:{}", scopes.join("+"))),
+    }
 }
 
 pub fn record_session_check_outcome(
     root: &Path,
     session_id: &str,
     command: &str,
-    failed: bool,
+    outcome: CheckOutcome,
 ) -> Option<String> {
-    let family = classify_check_family(command)?;
-    if !failed {
+    // INV: Trạng thái Unknown tuyệt đối không được xóa lịch sử lỗi hoặc đánh dấu file đã kiểm.
+    if outcome == CheckOutcome::Unknown {
+        return None;
+    }
+    let scopes = classify_check_scopes(command);
+    if scopes.is_empty() {
+        return None;
+    }
+    let composite_key = if scopes.len() == 1 {
+        scopes[0].clone()
+    } else {
+        format!("multi:{}", scopes.join("+"))
+    };
+
+    if outcome == CheckOutcome::Passed {
         let mut val = read_single_session(root, session_id);
         let sess = ensure_session_obj(&mut val, session_id);
         if let Some(cf) = sess.get_mut("checkFailures").and_then(|v| v.as_object_mut()) {
-            cf.remove(family);
+            for sc in &scopes {
+                cf.remove(sc);
+            }
+            cf.remove(&composite_key);
         }
         write_single_session(root, session_id, &val);
         mark_session_checked_from_command(root, session_id, command);
@@ -875,7 +1162,10 @@ pub fn record_session_check_outcome(
     }
 
     let mut val = read_single_session(root, session_id);
-    let fp = compute_session_edit_fingerprint(root, family, &val);
+    let current_rev = val
+        .get("editRevision")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     let sess = ensure_session_obj(&mut val, session_id);
     let mut count = 1u64;
     let mut is_new_attempt = true;
@@ -885,25 +1175,25 @@ pub fn record_session_check_outcome(
             .or_insert_with(|| json!({}))
             .as_object_mut();
         if let Some(map) = cf_map {
-            let prev_entry = map.get(family);
+            let prev_entry = map.get(&composite_key);
             let prev = prev_entry
                 .and_then(|v| v.get("count"))
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
-            let prev_fp = prev_entry
-                .and_then(|v| v.get("lastFingerprint"))
-                .and_then(|v| v.as_str());
-            if prev == 0 || prev_fp != Some(fp.as_str()) {
+            let prev_rev = prev_entry
+                .and_then(|v| v.get("lastEditRevision"))
+                .and_then(|v| v.as_u64());
+            if prev == 0 || prev_rev != Some(current_rev) {
                 count = prev + 1;
             } else {
                 count = prev;
                 is_new_attempt = false;
             }
             map.insert(
-                family.to_string(),
+                composite_key.clone(),
                 json!({
                     "count": count,
-                    "lastFingerprint": fp,
+                    "lastEditRevision": current_rev,
                     "updatedAt": now_ms() as u64,
                 }),
             );
@@ -921,7 +1211,7 @@ pub fn record_session_check_outcome(
 
     if should_fire {
         Some(format!(
-            "[PREMISE-CHECK] Lệnh kiểm tra nhóm '{family}' đã thất bại sau {count} lần sửa khác nhau; hãy dừng vá triệu chứng, dùng `cogain-fast why` và kiểm tra lại giả thuyết gốc trước khi sửa tiếp."
+            "[PREMISE-CHECK] Kiểm tra '{composite_key}' tiếp tục thất bại sau {count} lượt chỉnh sửa khác nhau. Phân biệt lỗi môi trường với phản ví dụ của giải pháp và kiểm lại giả thuyết gốc (có thể dùng `cogain-fast why`) trước khi sửa tiếp."
         ))
     } else {
         None
@@ -1272,17 +1562,73 @@ pub fn record_session_bg_task(root: &Path, session_id: &str, task_id: &str, acti
 
 pub fn get_compaction_summary(root: &Path, session_id: &str) -> String {
     let sess = read_single_session(root, session_id);
-    let dirty = sess
+    let dirty_list: Vec<String> = sess
         .get("dirtyFiles")
         .and_then(|v| v.as_array())
-        .map(|a| a.len())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let dispatches_arr = sess.get("dispatchedAgents").and_then(|v| v.as_array());
+    let dispatches = dispatches_arr.map(|a| a.len()).unwrap_or(0);
+    let mut parts = vec![format!(
+        "[cogain-lifecycle] dirtyFiles={}, dispatches={}",
+        dirty_list.len(),
+        dispatches
+    )];
+    if !dirty_list.is_empty() {
+        let sample: Vec<&str> = dirty_list.iter().take(5).map(|s| s.as_str()).collect();
+        parts.push(format!("unchecked=[{}]", sample.join(", ")));
+    }
+    if let Some(cf) = sess.get("checkFailures").and_then(|v| v.as_object()) {
+        let mut failing: Vec<String> = cf
+            .iter()
+            .map(|(k, v)| {
+                let c = v.get("count").and_then(|n| n.as_u64()).unwrap_or(1);
+                format!("{k}(x{c})")
+            })
+            .collect();
+        failing.sort();
+        if !failing.is_empty() {
+            parts.push(format!("failingChecks=[{}]", failing.join(", ")));
+        }
+    }
+    if let Some(arr) = dispatches_arr {
+        let mut contracts: Vec<String> = Vec::new();
+        for item in arr.iter().rev() {
+            if let Some(cref) = item
+                .get("contractRef")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                if !contracts.iter().any(|x| x == cref) {
+                    contracts.push(cref.to_string());
+                    if contracts.len() >= 4 {
+                        break;
+                    }
+                }
+            }
+        }
+        if !contracts.is_empty() {
+            parts.push(format!("contracts=[{}]", contracts.join(", ")));
+        }
+    }
+    let todo_open = sess
+        .get("todoOpenCount")
+        .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    let dispatches = sess
-        .get("dispatchedAgents")
-        .and_then(|v| v.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-    format!("[cogain-lifecycle] dirtyFiles={dirty}, dispatches={dispatches}")
+    if todo_open > 0 {
+        parts.push(format!("todoOpen={todo_open}"));
+    }
+    if let Some(swarm) = sess.get("activeSwarmWorkers").and_then(|v| v.as_array()) {
+        let names: Vec<&str> = swarm.iter().filter_map(|v| v.as_str()).collect();
+        if !names.is_empty() {
+            parts.push(format!("activeSwarm=[{}]", names.join(", ")));
+        }
+    }
+    parts.join(" | ")
 }
 
 pub fn inspect_plan_dir_remaining(
@@ -2171,7 +2517,7 @@ mod tests {
     }
 
     #[test]
-    fn premise_trigger_fires_after_two_distinct_failures_and_ignores_same_fingerprint() {
+    fn premise_trigger_uses_edit_revision_isolates_kind_target_and_ignores_unknown() {
         let root = temp_lifecycle_root("premise");
         let cmd = "bash frontend/fast-check.sh bizdoc --quick";
         let f_rel = "frontend/bizdoc/src/sample.tsx";
@@ -2180,21 +2526,53 @@ mod tests {
         record_session_edit(&root, "p1", f_rel);
 
         // Lần fail 1: count = 1, chưa nổ
-        assert!(record_session_check_outcome(&root, "p1", cmd, true).is_none());
-        // Lặp lại cùng lệnh khi chưa sửa file (cùng fingerprint): không tăng giả, không nổ
-        assert!(record_session_check_outcome(&root, "p1", cmd, true).is_none());
-        assert!(record_session_check_outcome(&root, "p1", cmd, true).is_none());
+        assert!(record_session_check_outcome(&root, "p1", cmd, CheckOutcome::Failed).is_none());
+        // Lặp lại cùng lệnh khi chưa sửa tiếp (cùng editRevision): không tăng giả, không nổ
+        assert!(record_session_check_outcome(&root, "p1", cmd, CheckOutcome::Failed).is_none());
+        // Trạng thái Unknown tuyệt đối không được xóa lịch sử lỗi hay đánh dấu file đã kiểm
+        assert!(record_session_check_outcome(&root, "p1", cmd, CheckOutcome::Unknown).is_none());
+        let sess_after_unknown = read_single_session(&root, "p1");
+        assert!(sess_after_unknown["checkFailures"].get("fe-check:bizdoc").is_some());
+        assert_eq!(sess_after_unknown["dirtyFiles"].as_array().unwrap().len(), 1);
 
-        // Sửa file sang nội dung mới và đổi mtime -> fingerprint khác -> lần fail 2 nổ [PREMISE-CHECK]
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        fs::write(root.join(f_rel), "export const v = 2;\n").unwrap();
-        let notice = record_session_check_outcome(&root, "p1", cmd, true);
+        // Sửa tiếp ngay trong cùng 1ms (không phụ thuộc mtime 1s hay giới hạn 30 tệp) -> editRevision tăng -> fail 2 nổ [PREMISE-CHECK]
+        for idx in 0..35 {
+            record_session_edit(&root, "p1", &format!("frontend/bizdoc/src/f{idx}.tsx"));
+        }
+        let notice = record_session_check_outcome(&root, "p1", cmd, CheckOutcome::Failed);
         assert!(notice.is_some());
-        assert!(notice.unwrap().contains("[PREMISE-CHECK]"));
+        let ntxt = notice.unwrap();
+        assert!(ntxt.contains("[PREMISE-CHECK]"));
+        assert!(ntxt.contains("fe-check:bizdoc"));
 
-        // Chạy xanh thì reset bộ đếm
-        assert!(record_session_check_outcome(&root, "p1", cmd, false).is_none());
-        assert!(record_session_check_outcome(&root, "p1", cmd, true).is_none());
+        // INV-05: cargo test fail không được bị xóa bởi cargo build PASS
+        assert!(record_session_check_outcome(&root, "p1", "cargo test -p cogain-fast", CheckOutcome::Failed).is_none());
+        assert!(record_session_check_outcome(&root, "p1", "cargo build -p cogain-fast", CheckOutcome::Passed).is_none());
+        let sess_cargo = read_single_session(&root, "p1");
+        assert!(sess_cargo["checkFailures"].get("cargo-test:cogain-fast").is_some());
+
+        // INV-05: dotnet build ServiceA fail + edit + dotnet build ServiceB fail không bắn [PREMISE-CHECK] nhầm
+        assert!(record_session_check_outcome(&root, "p1", "dotnet build backend/src/Services/A/A.API.csproj", CheckOutcome::Failed).is_none());
+        record_session_edit(&root, "p1", "backend/src/Services/B/B.cs");
+        assert!(record_session_check_outcome(&root, "p1", "dotnet build backend/src/Services/B/B.API.csproj", CheckOutcome::Failed).is_none());
+
+        // INV-07: echo "dotnet build" không bị nhận nhầm là lệnh check; lệnh ghép dùng key multi:
+        assert!(classify_check_scopes(r#"echo "dotnet build""#).is_empty());
+        assert_eq!(
+            classify_check_scope("dotnet build A.csproj && dotnet test A.UnitTests.csproj"),
+            Some("multi:dotnet-build:A.csproj+dotnet-test:A.UnitTests.csproj".to_string())
+        );
+
+        // INV-10: compaction summary giữ nghĩa vụ mở (unchecked, failingChecks, contracts)
+        record_session_dispatch(&root, "p1", "backend-specialist", Some(".agent/planning/2026-12-14-demo/TASK-01.md"));
+        let summary = get_compaction_summary(&root, "p1");
+        assert!(summary.contains("failingChecks=["));
+        assert!(summary.contains("cargo-test:cogain-fast"));
+        assert!(summary.contains("contracts=[.agent/planning/2026-12-14-demo/TASK-01.md]"));
+
+        // Chạy xanh đúng scope thì reset bộ đếm của riêng scope đó
+        assert!(record_session_check_outcome(&root, "p1", cmd, CheckOutcome::Passed).is_none());
+        assert!(record_session_check_outcome(&root, "p1", cmd, CheckOutcome::Failed).is_none());
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -29,6 +29,8 @@ Bản đồ định tuyến chi tiết: [references/hook-map.md](references/hook
 | Wrap Create/Update trong WorkItem/Tx | `ExecuteCreateWriteAsync` / `ExecuteUpdateWriteAsync` (`write.PersistAsync()`) |
 | Post-save / Delete / Excel | `AfterCreateAsync`, `AfterUpdateAsync` / `GetEntityForDeleteAsync`, `BeforeDelete*Async` / `[skill:cogain-excel-import-export]` |
 
+**Read-path parity**: DTO có trường map/tính từ navigation (vd loại phiếu cha dùng cho policy) phải nạp navigation đó ở mọi read path trả DTO; Include trong `BeforeApplyAutoFilter*Async` không phủ GetById, nên bổ sung qua `BeforeGetByIdAsync` hoặc gán tường minh trước khi tính policy.
+
 ## 3. Hard Boundaries
 - Không override orchestration chính hoặc chèn nhánh entity riêng vào `BaseService`.
 - Không gọi `ReconcileCollections*` (dùng `AggregateShape`); không tự viết kiểm trùng mã khi đã dùng `[CodeGeneration]` + `CodeReservationScope`.

@@ -361,9 +361,9 @@ fn print_feedback_help() {
         "Cogain Feedback CLI (Rust, .planning/errors/FEEDBACK.jsonl)
 
 Cách dùng:
-  cogain-fast feedback add --source <manual-test|review|merge-gate|guard-fp|prod|user-decision> --symptom <text> [--path <p>]... [--archetype <a>] [--expected <text>] [--recurrence-key <k>] [--escaped|--no-escaped] [--errors-ref <r>] [--event-ref <r>] [--root <dir>] [--json]
-  cogain-fast feedback triage --id <FB-ID> --status <triaged|approved|done|wontfix> [--layer <L1|L2|L3|L4|task-local>] [--layer-reason <text>] [--control-type <abstraction|exemplar|cleanup|r10|test-case|ui-gate|skill|opinion|rule|none>] [--control-ref <ref>] [--acceptance <check>]... [--recurrence-key <k>] [--root <dir>] [--json]
-  cogain-fast feedback list [--source <src>] [--status <open|triaged|approved|done|wontfix|all>] [--layer <L1|L2|L3|L4|task-local>] [--root <dir>] [--json]
+  cogain-fast feedback add --source <manual-test|review|merge-gate|guard-fp|prod|user-decision|user-correction> --symptom <text> [--path <p>]... [--archetype <a>] [--expected <text>] [--invariant <k> | --recurrence-key <k>] [--repeated] [--escaped|--no-escaped] [--errors-ref <r>] [--event-ref <r>] [--root <dir>] [--json]
+  cogain-fast feedback triage --id <FB-ID> --status <triaged|approved|done|wontfix> [--layer <L0|L1|L2|L3|L4|task-local>] [--layer-reason <text>] [--control-type <elimination|design|abstraction|property-test|architecture-test|test-case|r10|ui-gate|cleanup|exemplar|skill|opinion|rule|none>] [--control-ref <ref>] [--proof <text>] [--acceptance <check>]... [--invariant <k> | --recurrence-key <k>] [--repeated] [--root <dir>] [--json]
+  cogain-fast feedback list [--source <src>] [--status <open|triaged|approved|done|wontfix|all>] [--layer <L0|L1|L2|L3|L4|task-local>] [--root <dir>] [--json]
   cogain-fast feedback stats [--root <dir>] [--json]"
     );
 }
@@ -530,6 +530,7 @@ pub fn run_feedback(args: &[String]) -> i32 {
     let mut paths: Vec<String> = Vec::new();
     let mut archetype: Option<String> = None;
     let mut recurrence_key: Option<String> = None;
+    let mut repeated_opt: Option<bool> = None;
     let mut escaped_opt: Option<bool> = None;
     let mut errors_ref: Option<String> = None;
     let mut event_ref: Option<String> = None;
@@ -539,6 +540,7 @@ pub fn run_feedback(args: &[String]) -> i32 {
     let mut layer_reason: Option<String> = None;
     let mut control_type: Option<String> = None;
     let mut control_ref: Option<String> = None;
+    let mut effectiveness_proof: Option<String> = None;
     let mut acceptance: Vec<String> = Vec::new();
     let mut root_arg: Option<String> = None;
 
@@ -546,6 +548,7 @@ pub fn run_feedback(args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "--json" => {}
+            "--repeated" => repeated_opt = Some(true),
             "--escaped" => escaped_opt = Some(true),
             "--no-escaped" => escaped_opt = Some(false),
             "--source" if i + 1 < args.len() => {
@@ -573,7 +576,7 @@ pub fn run_feedback(args: &[String]) -> i32 {
                 i += 1;
                 archetype = Some(args[i].clone());
             }
-            "--recurrence-key" if i + 1 < args.len() => {
+            "--recurrence-key" | "--invariant" if i + 1 < args.len() => {
                 i += 1;
                 recurrence_key = Some(args[i].clone());
             }
@@ -608,6 +611,10 @@ pub fn run_feedback(args: &[String]) -> i32 {
             "--control-ref" if i + 1 < args.len() => {
                 i += 1;
                 control_ref = Some(args[i].clone());
+            }
+            "--proof" | "--effectiveness-proof" if i + 1 < args.len() => {
+                i += 1;
+                effectiveness_proof = Some(args[i].clone());
             }
             "--acceptance" if i + 1 < args.len() => {
                 i += 1;
@@ -645,12 +652,12 @@ pub fn run_feedback(args: &[String]) -> i32 {
     match sub {
         "add" => {
             let src = match source {
-                Some(s) if matches!(s.as_str(), "manual-test" | "review" | "merge-gate" | "guard-fp" | "prod" | "user-decision") => s,
+                Some(s) if matches!(s.as_str(), "manual-test" | "review" | "merge-gate" | "guard-fp" | "prod" | "user-decision" | "user-correction") => s,
                 _ => {
                     return feedback_error(
                         want_json,
                         "invalid_args",
-                        "Subcommand 'add' yêu cầu --source manual-test|review|merge-gate|guard-fp|prod|user-decision",
+                        "Subcommand 'add' yêu cầu --source manual-test|review|merge-gate|guard-fp|prod|user-decision|user-correction",
                         EXIT_INVALID_ARGS,
                     );
                 }
@@ -678,6 +685,23 @@ pub fn run_feedback(args: &[String]) -> i32 {
                 + 1;
             let new_id = format!("{prefix}{next_num:02}");
             let escaped = escaped_opt.unwrap_or(!matches!(src.as_str(), "guard-fp" | "user-decision"));
+            let norm_rk = recurrence_key
+                .as_deref()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            // Path B: nếu đã có bản ghi trước cùng khóa invariant -> tự động đánh dấu repeated=true ngay lúc add.
+            let prior_ids: Vec<String> = match norm_rk.as_deref() {
+                Some(rk) => records
+                    .iter()
+                    .filter(|r| r.get("recurrence_key").and_then(|v| v.as_str()) == Some(rk))
+                    .filter_map(|r| r.get("id").and_then(|v| v.as_str()).map(String::from))
+                    .collect(),
+                None => Vec::new(),
+            };
+            let auto_repeated = !prior_ids.is_empty();
+            // Path A (--repeated từ lời nhắc của user) hoặc Path B (trùng khóa invariant trước đó)
+            let is_repeated = repeated_opt.unwrap_or(false) || auto_repeated;
 
             let rec = json!({
                 "v": 1,
@@ -695,7 +719,8 @@ pub fn run_feedback(args: &[String]) -> i32 {
                 "layer_reason": Value::Null,
                 "control": Value::Null,
                 "acceptance": [],
-                "recurrence_key": recurrence_key,
+                "recurrence_key": norm_rk,
+                "repeated": is_repeated,
                 "status": "open",
                 "closed_at": Value::Null,
                 "errors_ref": errors_ref,
@@ -712,12 +737,21 @@ pub fn run_feedback(args: &[String]) -> i32 {
                     serde_json::to_string_pretty(&json!({
                         "schema_version": SCHEMA_VERSION,
                         "status": "added",
+                        "auto_repeated": auto_repeated,
+                        "prior_ids": prior_ids,
                         "record": rec
                     }))
                     .unwrap()
                 );
             } else {
                 println!("✔ Đã ghi feedback {} -> {}", rec["id"].as_str().unwrap(), fb_path.display());
+                if is_repeated {
+                    eprintln!(
+                        "! [REPEATED] '{}' đã lặp lại (prior={:?}) -> CẤM đóng ở L4; bắt buộc hạ L0-L3 kèm --proof chứng minh hiệu lực.",
+                        rec["recurrence_key"].as_str().unwrap_or(rec["id"].as_str().unwrap_or("?")),
+                        prior_ids
+                    );
+                }
             }
             EXIT_OK
         }
@@ -738,11 +772,11 @@ pub fn run_feedback(args: &[String]) -> i32 {
                 }
             };
             if let Some(ref l) = layer_arg {
-                if !matches!(l.as_str(), "L1" | "L2" | "L3" | "L4" | "task-local") {
+                if !matches!(l.as_str(), "L0" | "L1" | "L2" | "L3" | "L4" | "task-local") {
                     return feedback_error(
                         want_json,
                         "invalid_args",
-                        "--layer chỉ nhận L1|L2|L3|L4|task-local",
+                        "--layer chỉ nhận L0|L1|L2|L3|L4|task-local",
                         EXIT_INVALID_ARGS,
                     );
                 }
@@ -750,12 +784,12 @@ pub fn run_feedback(args: &[String]) -> i32 {
             if let Some(ref ct) = control_type {
                 if !matches!(
                     ct.as_str(),
-                    "abstraction" | "exemplar" | "cleanup" | "r10" | "test-case" | "ui-gate" | "skill" | "opinion" | "rule" | "none"
+                    "elimination" | "design" | "abstraction" | "property-test" | "architecture-test" | "test-case" | "r10" | "ui-gate" | "cleanup" | "exemplar" | "skill" | "opinion" | "rule" | "none"
                 ) {
                     return feedback_error(
                         want_json,
                         "invalid_args",
-                        "--control-type không hợp lệ (abstraction|exemplar|cleanup|r10|test-case|ui-gate|skill|opinion|rule|none)",
+                        "--control-type không hợp lệ (elimination|design|abstraction|property-test|architecture-test|test-case|r10|ui-gate|cleanup|exemplar|skill|opinion|rule|none)",
                         EXIT_INVALID_ARGS,
                     );
                 }
@@ -779,6 +813,9 @@ pub fn run_feedback(args: &[String]) -> i32 {
             if let Some(rk) = recurrence_key {
                 rec["recurrence_key"] = Value::String(rk);
             }
+            if let Some(rep) = repeated_opt {
+                rec["repeated"] = Value::Bool(rep);
+            }
             if !acceptance.is_empty() {
                 let mut existing: Vec<String> = rec
                     .get("acceptance")
@@ -792,7 +829,7 @@ pub fn run_feedback(args: &[String]) -> i32 {
                 }
                 rec["acceptance"] = Value::Array(existing.into_iter().map(Value::String).collect());
             }
-            if control_type.is_some() || control_ref.is_some() {
+            if control_type.is_some() || control_ref.is_some() || effectiveness_proof.is_some() {
                 let cur_ct = rec
                     .get("control")
                     .and_then(|c| c.get("type"))
@@ -804,9 +841,22 @@ pub fn run_feedback(args: &[String]) -> i32 {
                     .and_then(|c| c.get("ref"))
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
+                let cur_proof = rec
+                    .get("control")
+                    .and_then(|c| c.get("effectiveness_proof"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
                 let ct = control_type.unwrap_or(cur_ct);
                 let cref = control_ref.or(cur_ref);
-                rec["control"] = json!({ "type": ct, "ref": cref });
+                let proof = effectiveness_proof
+                    .map(|p| redact_secrets(p.trim()))
+                    .filter(|p| !p.is_empty())
+                    .or(cur_proof);
+                let mut ctrl_obj = json!({ "type": ct, "ref": cref });
+                if let Some(pf) = proof {
+                    ctrl_obj["effectiveness_proof"] = Value::String(pf);
+                }
+                rec["control"] = ctrl_obj;
             }
 
             let eff_layer = rec.get("layer").and_then(|v| v.as_str()).unwrap_or("");
@@ -842,6 +892,62 @@ pub fn run_feedback(args: &[String]) -> i32 {
                         let cref = rec.get("control").and_then(|c| c.get("ref")).and_then(|v| v.as_str()).unwrap_or("");
                         if let Err(err) = verify_control_ref_exists(&root, ct, cref) {
                             return feedback_error(want_json, "invalid_args", &err, EXIT_INVALID_ARGS);
+                        }
+                    }
+                    // Chính sách lần sửa thứ 2 (INV-AI-07): lỗi lặp >= 2 lần hoặc có cờ repeated=true CẤM đóng bằng L4/văn bản.
+                    let eff_rk = rec.get("recurrence_key").and_then(|v| v.as_str()).unwrap_or("");
+                    let rk_count = if eff_rk.is_empty() {
+                        0
+                    } else {
+                        records
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, r)| {
+                                let k = if *i == idx {
+                                    eff_rk
+                                } else {
+                                    r.get("recurrence_key").and_then(|v| v.as_str()).unwrap_or("")
+                                };
+                                k == eff_rk
+                            })
+                            .count()
+                    };
+                    let is_repeated = rec.get("repeated").and_then(|v| v.as_bool()).unwrap_or(false) || rk_count >= 2;
+                    let is_prose_only = eff_layer == "L4"
+                        || matches!(ct, "skill" | "rule" | "opinion" | "exemplar" | "none");
+                    if is_repeated && is_prose_only {
+                        return feedback_error(
+                            want_json,
+                            "invalid_args",
+                            &format!(
+                                "Chính sách lần sửa thứ 2: '{}' đã lặp lại (count={}, repeated={}), CẤM đóng ở L4/văn bản (control.type={}). Bắt buộc hạ xuống L0 (elimination), L1 (design/abstraction), L2 (property-test/architecture-test/test-case) hoặc L3 (r10/ui-gate).",
+                                if eff_rk.is_empty() { target_id.as_str() } else { eff_rk },
+                                rk_count,
+                                rec.get("repeated").and_then(|v| v.as_bool()).unwrap_or(false),
+                                ct
+                            ),
+                            EXIT_INVALID_ARGS,
+                        );
+                    }
+                    if is_repeated {
+                        let proof_ok = rec
+                            .get("control")
+                            .and_then(|c| c.get("effectiveness_proof"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().chars().count() >= 8)
+                            .unwrap_or(false);
+                        if !proof_ok {
+                            return feedback_error(
+                                want_json,
+                                "invalid_args",
+                                &format!(
+                                    "Chính sách lần sửa thứ 2: '{}' đã lặp lại, đóng ở {} yêu cầu --proof <bằng chứng hiệu lực> (>= 8 ký tự) nêu rõ nếu đưa lỗi cũ quay lại thì cơ chế '{}' sẽ chặn/fail như thế nào.",
+                                    if eff_rk.is_empty() { target_id.as_str() } else { eff_rk },
+                                    eff_layer,
+                                    ct
+                                ),
+                                EXIT_INVALID_ARGS,
+                            );
                         }
                     }
                 }
@@ -952,6 +1058,12 @@ pub fn compute_feedback_stats(records: &[Value], malformed: usize) -> Value {
     let mut by_source: BTreeMap<String, u64> = BTreeMap::new();
     let mut by_layer: BTreeMap<String, u64> = BTreeMap::new();
     let mut escaped_count = 0u64;
+    let mut executable_done_count = 0u64;
+    let mut prose_done_count = 0u64;
+    let mut repeated_total = 0u64;
+    let mut repeated_open_count = 0u64;
+    let mut repeated_proven_done_count = 0u64;
+    let mut user_corrections_open = 0u64;
     let mut user_decisions_open = 0u64;
     let mut user_decision_key_counts: BTreeMap<String, u64> = BTreeMap::new();
     let mut done_closed: BTreeMap<String, (String, String)> = BTreeMap::new();
@@ -966,13 +1078,45 @@ pub fn compute_feedback_stats(records: &[Value], malformed: usize) -> Value {
                 *user_decision_key_counts.entry(rk.to_string()).or_insert(0) += 1;
             }
         }
+        if src == "user-correction" && !matches!(st.as_str(), "done" | "wontfix") {
+            user_corrections_open += 1;
+        }
+        let is_rep = r.get("repeated").and_then(|v| v.as_bool()).unwrap_or(false);
+        if is_rep {
+            repeated_total += 1;
+            if !matches!(st.as_str(), "done" | "wontfix") {
+                repeated_open_count += 1;
+            } else if st == "done" {
+                let ct = r.get("control").and_then(|c| c.get("type")).and_then(|v| v.as_str()).unwrap_or("");
+                let has_proof = r
+                    .get("control")
+                    .and_then(|c| c.get("effectiveness_proof"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().chars().count() >= 8)
+                    .unwrap_or(false);
+                let is_exec = matches!(lay.as_str(), "L0" | "L1" | "L2" | "L3")
+                    && !matches!(ct, "skill" | "rule" | "opinion" | "exemplar" | "none" | "");
+                if is_exec && has_proof {
+                    repeated_proven_done_count += 1;
+                }
+            }
+        }
         *by_status.entry(st.clone()).or_insert(0) += 1;
         *by_source.entry(src).or_insert(0) += 1;
-        *by_layer.entry(lay).or_insert(0) += 1;
+        *by_layer.entry(lay.clone()).or_insert(0) += 1;
         if r.get("escaped").and_then(|v| v.as_bool()).unwrap_or(false) {
             escaped_count += 1;
         }
         if st == "done" {
+            let ct = r.get("control").and_then(|c| c.get("type")).and_then(|v| v.as_str()).unwrap_or("");
+            let is_prose = lay == "L4" || matches!(ct, "skill" | "rule" | "opinion" | "exemplar" | "none" | "");
+            if lay != "task-local" {
+                if is_prose {
+                    prose_done_count += 1;
+                } else {
+                    executable_done_count += 1;
+                }
+            }
             if let (Some(rk), Some(ca), Some(id)) = (
                 r.get("recurrence_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
                 r.get("closed_at").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
@@ -1023,6 +1167,12 @@ pub fn compute_feedback_stats(records: &[Value], malformed: usize) -> Value {
         "by_status": by_status,
         "by_source": by_source,
         "by_layer": by_layer,
+        "executable_done_count": executable_done_count,
+        "prose_done_count": prose_done_count,
+        "repeated_total": repeated_total,
+        "repeated_open_count": repeated_open_count,
+        "repeated_proven_done_count": repeated_proven_done_count,
+        "user_corrections_open": user_corrections_open,
         "repeat_after_done": repeat_after_done,
         "repeat_after_done_keys": repeat_keys,
         "user_decisions_open": user_decisions_open,
@@ -1190,11 +1340,16 @@ mod tests {
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0]["escaped"], Value::Bool(false));
 
+        // Path B: bản ghi thứ 2 cùng --recurrence-key phải tự động mang repeated=true
+        assert_eq!(loaded[0]["repeated"], Value::Bool(false));
+        assert_eq!(loaded[1]["repeated"], Value::Bool(true));
+
         let stats = compute_feedback_stats(&loaded, malformed);
         assert_eq!(stats["user_decisions_open"], json!(2));
         assert_eq!(stats["promotable_user_decision_keys"], json!(["rk-child-snapshot"]));
 
         let first_id = loaded[0]["id"].as_str().unwrap().to_string();
+        // Vì cùng recurrence_key xuất hiện >= 2 lần, đóng bằng L4/opinion phải bị chặn theo chính sách lần sửa thứ 2
         assert_eq!(
             run_feedback(&s(&[
                 "triage",
@@ -1206,8 +1361,89 @@ mod tests {
                 "--acceptance", "check OPINION.md",
                 "--root", &root_str,
             ])),
+            EXIT_INVALID_ARGS
+        );
+        // Đóng ở L2 mà thiếu --proof chứng minh hiệu lực vẫn phải bị chặn
+        assert_eq!(
+            run_feedback(&s(&[
+                "triage",
+                "--id", &first_id,
+                "--status", "done",
+                "--layer", "L2",
+                "--control-type", "property-test",
+                "--control-ref", "OPINION.md",
+                "--acceptance", "dotnet test --filter ChildSnapshot",
+                "--root", &root_str,
+            ])),
+            EXIT_INVALID_ARGS
+        );
+        // Hạ xuống L2 property-test kèm --proof chứng minh hiệu lực phải được chấp nhận
+        assert_eq!(
+            run_feedback(&s(&[
+                "triage",
+                "--id", &first_id,
+                "--status", "done",
+                "--layer", "L2",
+                "--control-type", "property-test",
+                "--control-ref", "OPINION.md",
+                "--proof", "Đưa lỗi tách bảng con quay lại làm ChildSnapshot test fail ngay",
+                "--acceptance", "dotnet test --filter ChildSnapshot",
+                "--root", &root_str,
+            ])),
             EXIT_OK
         );
+
+        // Path A: user nói "tôi đã nhắc rồi" (dù chưa có record trước đó) -> --source user-correction --invariant <k> --repeated
+        assert_eq!(
+            run_feedback(&s(&[
+                "add",
+                "--source", "user-correction",
+                "--symptom", "AI tiếp tục ghép mã với tên thay vì dùng helper chuẩn",
+                "--invariant", "fe-code-name-format",
+                "--repeated",
+                "--root", &root_str,
+            ])),
+            EXIT_OK
+        );
+        let (loaded2, _) = read_feedback_records(&fb_file).unwrap();
+        let rep_rec = loaded2.last().unwrap();
+        assert_eq!(rep_rec["escaped"], Value::Bool(true));
+        assert_eq!(rep_rec["repeated"], Value::Bool(true));
+        assert_eq!(rep_rec["recurrence_key"], json!("fe-code-name-format"));
+        let rep_id = rep_rec["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            run_feedback(&s(&[
+                "triage",
+                "--id", &rep_id,
+                "--status", "done",
+                "--layer", "L4",
+                "--control-type", "skill",
+                "--control-ref", "OPINION.md",
+                "--proof", "skill prose không được phép dùng cho lỗi lặp",
+                "--acceptance", "updated skill",
+                "--root", &root_str,
+            ])),
+            EXIT_INVALID_ARGS
+        );
+        assert_eq!(
+            run_feedback(&s(&[
+                "triage",
+                "--id", &rep_id,
+                "--status", "done",
+                "--layer", "L0",
+                "--control-type", "elimination",
+                "--control-ref", "OPINION.md",
+                "--proof", "Đã xóa formatter trùng lặp, caller chỉ dùng toCodeNameOption",
+                "--acceptance", "removed duplicate formatter",
+                "--root", &root_str,
+            ])),
+            EXIT_OK
+        );
+
+        let (loaded3, _) = read_feedback_records(&fb_file).unwrap();
+        let stats3 = compute_feedback_stats(&loaded3, 0);
+        assert_eq!(stats3["repeated_total"], json!(2));
+        assert_eq!(stats3["repeated_proven_done_count"], json!(1));
 
         let _ = fs::remove_dir_all(&tmp);
     }

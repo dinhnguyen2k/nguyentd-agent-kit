@@ -2733,16 +2733,45 @@
       }
     },
     {
-      "expected_decision": "deny",
-      "expected_rule": "R2-test-write",
-      "id": "R2-invalid-specialist-create-new-test",
+      "expected_decision": "allow",
+      "id": "R2-valid-specialist-create-narrow-unit-regression-test",
       "options": {
         "agentName": "backend-specialist"
       },
       "payload": {
         "tool_input": {
-          "file_path": "backend/tests/HR.UnitTests/BrandNewTests.cs",
-          "new_content": "class BrandNewTests {}"
+          "file_path": "backend/tests/HR.UnitTests/BrandNewRegressionTests.cs",
+          "new_content": "class BrandNewRegressionTests {}"
+        },
+        "tool_name": "Write"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
+      "id": "R2-invalid-specialist-create-integration-test",
+      "options": {
+        "agentName": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "backend/tests/ServiceDesk.IntegrationTests/BrandNewIntTests.cs",
+          "new_content": "class BrandNewIntTests {}"
+        },
+        "tool_name": "Write"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
+      "id": "R2-invalid-specialist-create-test-csproj",
+      "options": {
+        "agentName": "backend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "backend/tests/CRM.UnitTests/CRM.UnitTests.csproj",
+          "new_content": "<Project Sdk=\"Microsoft.NET.Sdk\" />"
         },
         "tool_name": "Write"
       }
@@ -2938,9 +2967,8 @@
       }
     },
     {
-      "expected_decision": "deny",
-      "expected_rule": "R2-test-write",
-      "id": "R2-invalid-fe-specialist-create-new-test",
+      "expected_decision": "allow",
+      "id": "R2-valid-fe-specialist-create-narrow-unit-test",
       "options": {
         "agentName": "frontend-specialist"
       },
@@ -2948,6 +2976,21 @@
         "tool_input": {
           "file_path": "frontend/bizdoc/src/test/brand-new.test.ts",
           "new_content": "import { it } from 'vitest'; it('x', () => {});"
+        },
+        "tool_name": "Write"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
+      "id": "R2-invalid-fe-specialist-create-e2e-spec",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": "frontend/bizdoc/e2e/brand-new.spec.ts",
+          "new_content": "import { test } from '@playwright/test';"
         },
         "tool_name": "Write"
       }

@@ -1,6 +1,6 @@
 ---
 name: frontend-specialist
-description: Worker frontend Cogain cho frontend/**. Thi hành contract đã chốt, chỉ viết code production, không sửa test.
+description: Worker frontend Cogain cho frontend/**. Viết code production và regression test Vitest hẹp cùng miền; bộ test E2E/suite mới thuộc test-author.
 model: "@task"
 advisor: true
 spawns: ""

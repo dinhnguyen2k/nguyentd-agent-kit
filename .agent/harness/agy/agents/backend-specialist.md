@@ -1,6 +1,6 @@
 ---
 name: backend-specialist
-description: "Worker backend Cogain cho backend/** (.NET 8, EF Core, PostgreSQL, gRPC, API). Chỉ viết code production, không sửa test."
+description: "Worker backend Cogain cho backend/** (.NET 8, EF Core, PostgreSQL, gRPC, API). Viết code production và regression test hẹp không DB cùng miền."
 model: inherit
 subagent: true
 mainAgent: false

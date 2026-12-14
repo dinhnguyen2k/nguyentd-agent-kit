@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "version": 3,
   "invariants": {
-    "test_authorship_separation": "Creating new test suites belongs to `test-author` only (`R2`). Coding specialists and Main (under small-edit threshold) may run filtered non-DB unit/architecture tests (`dotnet test --filter` on `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 file>`) and `Edit` an existing in-domain test file broken by the current change without weakening assertions. Enforced at runtime by `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`, rules R1/R2).",
+    "test_authorship_separation": "Creating new test projects/IntegrationTests/E2E specs belongs to `test-author` only (`R2`). Coding specialists and Main (under small-edit threshold) may run filtered non-DB unit/architecture tests (`dotnet test --filter` on `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 file>`), `Edit` existing in-domain tests broken by the current change, and `Write` narrow regression tests inside existing `*UnitTests` / `Architecture.Tests` / `frontend/<app>/*.test.ts(x)` trees without weakening assertions. Enforced at runtime by `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`, rules R1/R2).",
     "execution_role_separation": "Agent được phép và nên chạy kiểm tra biên dịch/kiểu/i18n phạm vi hẹp sau khi hoàn tất sửa mã (frontend/fast-check.sh <app> --quick hoặc <app>, cogain-fast check-i18n --baseline HEAD --file ..., backend/fast-build.sh <Svc>.API.csproj, hoặc .agent/scripts/ci-parity.sh cuối đợt). Full test suites/`IntegrationTests`/Playwright vẫn chỉ dành cho verifier/test-author qua luật R1; lệnh DB phá huỷ (R6), ghi DB ngoài dev (R11) và migration thủ công/update-db (R7/R9) vẫn bị chặn."
   },
   "test_paths": [
@@ -62,8 +62,8 @@
         "enforcement": "hook (cứng)"
       },
       "omp": {
-        "wiring": ".agent/harness/omp/ (RULES.md, WATCHDOG.md, WATCHDOG.yml, config.yml, rules/, hooks/, agents/)",
-        "symlink": ".omp/RULES.md -> ../AI_RULES.md; .omp/{WATCHDOG.md,WATCHDOG.yml,config.yml,lsp.json,rules,hooks} -> ../.agent/harness/omp/*; .omp/agents/*.md là file sinh (header OMP + thân .agent/agents/)",
+        "wiring": ".agent/harness/omp/ (WATCHDOG.md, WATCHDOG.yml, config.yml, rules/, hooks/, agents/)",
+        "symlink": ".omp/{WATCHDOG.md,WATCHDOG.yml,config.yml,lsp.json,rules,hooks} -> ../.agent/harness/omp/*; .omp/agents/*.md và .agent/harness/omp/rules/subagent-core-rules.md là file sinh từ AI_RULES.md (không symlink .omp/RULES.md để tránh nạp trùng 2 lần ở Main)",
         "enforcement": "hook (cứng R1-R7, R9-R11): tool_call gọi cogain-fast hook omp-guard (kể cả nội dung + của apply_patch); role subagent lấy từ ctx.agent.name"
       },
       "codex": {
@@ -658,7 +658,7 @@
           "add-migration"
         ]
       },
-      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files> và backend/fast-build.sh <Service>.API.csproj sau khi hoàn tất thay đổi (được chạy unit/architecture test lọc không DB và Edit test sẵn có bị gãy; cấm chạy full suite/IntegrationTests khi user chưa yêu cầu)."
+      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files> và backend/fast-build.sh <Service>.API.csproj sau khi hoàn tất thay đổi (được chạy unit/architecture test lọc không DB, Edit test sẵn có bị gãy và Write regression test hẹp trong *UnitTests* / Architecture.Tests sẵn có; cấm tạo project mới hay chạy full suite/IntegrationTests khi user chưa yêu cầu)."
     },
     {
       "name": "frontend-specialist",
@@ -698,7 +698,7 @@
           "playwright test"
         ]
       },
-      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files>, cogain-fast check-i18n --baseline HEAD --file <files> và frontend/fast-check.sh <app> --quick sau khi hoàn tất thay đổi (được chạy vitest run <1 tệp> và Edit test sẵn có bị gãy; cấm chạy toàn bộ test suite khi user chưa yêu cầu)."
+      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files>, cogain-fast check-i18n --baseline HEAD --file <files> và frontend/fast-check.sh <app> --quick sau khi hoàn tất thay đổi (được chạy vitest run <1 tệp>, Edit test sẵn có bị gãy và Write regression test *.test.ts(x) hẹp cùng miền; cấm tạo E2E *.spec.* hay chạy toàn bộ test suite khi user chưa yêu cầu)."
     },
     {
       "name": "test-author",

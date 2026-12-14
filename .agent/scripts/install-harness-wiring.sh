@@ -213,11 +213,40 @@ if [[ -f "$AGY_MCP_CONFIG_FILE" ]] && command -v jq >/dev/null 2>&1; then
 fi
 
 echo "== omp =="
-if [[ -e ".agent/harness/omp/RULES.md" && ! -L ".agent/harness/omp/RULES.md" ]] && (( ! CHECK_ONLY )); then
-  rm -f ".agent/harness/omp/RULES.md"
+for stale_omp_rules in ".agent/harness/omp/RULES.md" ".omp/RULES.md"; do
+  if [[ -e "$stale_omp_rules" || -L "$stale_omp_rules" ]]; then
+    if (( CHECK_ONLY )); then
+      echo "  STALE   $stale_omp_rules (gây nạp trùng AI_RULES.md với AGENTS.md; dùng .agent/harness/omp/rules/subagent-core-rules.md cho subagent)"
+      fail=1
+    else
+      rm -f "$stale_omp_rules"
+      echo "  removed $stale_omp_rules"
+    fi
+  fi
+done
+OMP_SUBAGENTS_CSV="$(
+  for f in .agent/harness/omp/agents/*.md; do
+    [[ -f "$f" ]] || continue
+    aname="$(basename "$f" .md)"
+    [[ "$aname" == "main" ]] && continue
+    printf '%s\n' "$aname"
+  done | LC_ALL=C sort | paste -sd ',' - | sed 's/,/, /g'
+)"
+if [[ -z "$OMP_SUBAGENTS_CSV" ]]; then
+  echo "  ERROR   Không tìm thấy subagent nào trong .agent/harness/omp/agents/*.md"
+  fail=1
 fi
-link ".agent/harness/omp/RULES.md" "../../../AI_RULES.md"
-link ".omp/RULES.md"               "../AI_RULES.md"
+SUBAGENT_CORE_RULE_CONTENT="$(cat <<SUBAGENT_HDR
+---
+description: "Luật cốt lõi AI_RULES.md nạp duy nhất 1 lần cho subagent OMP (subagent không đọc AGENTS.md; file sinh tự động từ AI_RULES.md và .agent/harness/omp/agents/*.md bởi install-harness-wiring.sh)."
+alwaysApply: true
+agents: [${OMP_SUBAGENTS_CSV}]
+---
+
+SUBAGENT_HDR
+printf '\n'
+cat "AI_RULES.md")"
+render ".agent/harness/omp/rules/subagent-core-rules.md" "$SUBAGENT_CORE_RULE_CONTENT"
 link ".omp/WATCHDOG.md"            "../.agent/harness/omp/WATCHDOG.md"
 link ".omp/WATCHDOG.yml"           "../.agent/harness/omp/WATCHDOG.yml"
 link ".omp/config.yml"             "../.agent/harness/omp/config.yml"

@@ -1,43 +1,43 @@
 ---
 name: upgrade-agent
-description: Quy trình 6 bước chuẩn cho Phiên Nâng Cấp Hệ Thống Agent Riêng, chuyển hóa ma sát thực chiến thành guard/exemplar và tỉa gọn tài liệu.
+description: Quy trình chuẩn cho Phiên Bảo Trì Hệ Thống Agent, chuyển hóa lỗi lặp thành thuộc tính kiểm thử hoặc cơ chế tự động theo thang L0-L4 và giữ hệ thống gọn.
 ---
 
-# /upgrade-agent - Chu Trình Chống Outmeta
+# /upgrade-agent - Chu Trình Dọn Nợ & Tự Miễn Dịch
 
 $ARGUMENTS
 
-Chỉ chạy trong **Phiên Nâng Cấp Hệ Thống Agent Riêng** khi người dùng yêu cầu nâng cấp `.agent/`, rule, skill hoặc harness.
-Phiên làm tính năng thường (Luồng 1) KHÔNG sửa `.agent/**`; mọi ma sát gặp phải chỉ ghi vào `.agent/reports/agent-friction.jsonl` để xử lý tập trung ở phiên này.
+Chỉ chạy trong **Phiên Bảo Trì Hệ Thống Agent** khi user yêu cầu nâng cấp `.agent/`, rule, skill hoặc harness. Phiên làm tính năng thường không sửa `.agent/**` mà ghi ma sát vào `.agent/reports/agent-friction.jsonl` và phản hồi qua `cogain-fast feedback add`.
 
-Phân tách phạm vi thực thi bắt buộc:
-- **Chế độ kiểm toán chỉ đọc (audit)**: chỉ đọc và phân tích; KHÔNG đổi role, KHÔNG chạy `--snapshot`, KHÔNG `--write-catalog`, KHÔNG dọn log/state hay sửa tệp.
-- **Chế độ nâng cấp cục bộ trong repo (mặc định khi user duyệt sửa rule/skill/tool)**: chỉ sửa đúng hạng mục được duyệt trong repo và chạy kiểm định cục bộ (`validate-system`, `bench-static`, `cargo test`); KHÔNG tự động chạy `prune-state`, `install-harness-wiring.sh`, `sync-kit` ra ngoài repo hay đổi role khi chưa được yêu cầu rõ.
-- **Thao tác ngoài phạm vi repo gốc (`prune-state`, `install-harness-wiring.sh`, `treehouse`, `sync-kit` sang `~/nguyentd-agent-kit`, đổi/xóa role)**: là các bước tách biệt, chỉ chạy từ checkout chính khi người dùng duyệt đích danh; tuyệt đối không chạy từ workspace cô lập của `agent-updater`.
+## Phạm Vi Thực Thi
+- **Audit chỉ đọc**: chỉ đọc và đo; không đổi role, không `--snapshot`, không `--write-catalog`, không sửa tệp.
+- **Nâng cấp cục bộ trong repo** (khi user duyệt): chỉ sửa hạng mục được duyệt và chạy kiểm định cục bộ (`cogain-fast validate-system`, `cogain-fast bench-static`, `cargo test`); không tự ý chạy `prune-state`, `sync-kit` ra ngoài repo hay đổi role nếu chưa được yêu cầu rõ.
+- **Ngoài phạm vi repo gốc** (`prune-state`, `treehouse`, `sync-kit` sang `~/nguyentd-agent-kit`): chỉ chạy từ checkout chính khi user duyệt đích danh.
 
-## Quy Trình 6 Bước Chuẩn
+## Quy Trình 5 Bước
 
-1. **Mở quyền `maintainer` (tạm thời trong phiên bảo trì)**:
-   - Người dùng mở cổng: `.agent/scripts/agent-role.sh maintainer` (hoặc cấp quyền `maintainer` cho phiên nâng cấp).
-2. **Chụp baseline trước khi dọn rác & kiểm toán độ trôi 3 chiều**:
-   - Chạy `cogain-fast summarize-friction --snapshot` (tính replay FP rate, burst `guard-deny` lặp và lưu `.agent/reports/learning-baseline/<YYYY-MM-DD>.json`), `cogain-fast session-bench --workspace --mine --json` (khai thác mẫu ma sát lặp ở `>= 2` phiên trên đúng workspace trong 6 tháng gần nhất), `cogain-fast feedback stats` (đo hàng đợi `.planning/errors/FEEDBACK.jsonl` và `repeat_after_done`), và `cogain-fast feedback list --source user-decision --status open` (rà các quyết định user đã ghi nhận ở Luồng 1) **trước khi dọn log**.
-   - Chạy `cogain-fast prune-state --days 10` để dọn sạch phân tích, plan và log quá 10 ngày (giữ nguyên `.planning/codebase/`, `.planning/errors/`, `.agent/reports/learning-baseline/` và bản xoay `.1`).
-   - Rà soát độ trôi giữa **Code thực tế ↔ Tài liệu/Rule/Skill ↔ Khuôn mẫu** (`.agent/contracts/archetype-exemplars.json`): xử lý allowlist đã/sắp hết hạn `expires_at`, rule bị nghi chặn nhầm và tài liệu lỗi thời.
-   - Báo cáo ma sát gồm cả log lịch sử: đối chiếu ngày, mã hiện tại và mẫu hồi quy trước khi sửa luật.
-   - Với ca đọc bị báo là ghi, xác định harness, tên công cụ và đối số đã khử bí mật để kiểm tra lớp ánh xạ; riêng đường dẫn trong log `DENY` không đủ căn cứ để nới quyền.
-3. **Chuyển xuống Code theo thang L1 -> L2 -> L3 -> L4 & Tỉa bớt Chữ**:
-   - Áp dụng đúng thứ tự ưu tiên cho feedback lặp: `L1` (tạo shared abstraction/exemplar chuẩn và dọn nợ) -> `L2` (đo prevalence và gợi ý L1 qua `cogain-fast rule-propose`, thêm R10 ở `mode=warn|shadow` kèm `screen`) -> `L3` (bổ sung test/ui-gate) -> `L4` (cập nhật skill/rule). Không nhồi prompt cho lỗi tĩnh lặp.
-   - Chọn runtime theo nút cổ chai: guard/hook/CLI -> `cogain-fast` (Rust release binary qua `ensure-rust-tools.sh`, 0 Python mới), Playwright/TS Compiler -> Node.js (`.cjs`/`.mjs`). Không nhân đôi nguồn luật ngoài `agent-registry.json` & `guard.rs`/`contracts.rs`.
-   - Đưa các lỗi tĩnh đã có chuẩn L1 xuống `R10` trong `.agent/contracts/agent-registry.json` và `.agent/tools/cogain-fast/src/guard.rs`, dùng `cogain-fast feedback triage ... --status done` kèm `--acceptance` và `--control-ref` đã xác minh tồn tại.
-   - **Lọc & Kết tinh Quyết định User (`--source user-decision`) theo 3 tầng**: chỉ thăng hạng khi lặp `>= 2` lần (cùng `recurrence_key` xuất hiện trong `promotable_user_decision_keys`) hoặc là nguyên lý kiến trúc tổng quát; quyết định cục bộ cho riêng 1 màn hình/MR đóng ngay `--status wontfix --layer task-local`. Kết tinh đúng đích (không nhồi vào `AI_RULES.md`): nguyên tắc ưu tiên/phân xử -> `OPINION.md` (`--control-type opinion --control-ref OPINION.md`), mẫu code/UI -> `.agent/contracts/archetype-exemplars.json` (`--control-type exemplar`) hoặc `R10`/`ui_audit.rs`, ranh giới miền -> `.agent/rules/references/{backend,frontend}.md` (`--control-type rule`).
-   - Bắt buộc bổ sung cặp mẫu đúng (`valid`) và mẫu sai (`invalid`) vào `.agent/evals/guard-fixtures.json` rồi kiểm nhanh bằng `--sandbox`.
-   - Khi cách ly/gỡ skill hoặc sửa rule/workflow: cập nhật đồng bộ `skill-governance.json`, `cli-registry.json`, `context-budget.json`, `evals/cases/*.json`, `workflows/README.md`, `harness/README.md`. Không sửa tay `.agent/SKILLS.md` hay `CHANGELOG.md`.
-   - **Đối chiếu bản đồ `Rule <-> Enforcer`**: mọi luật cấm tĩnh mới hoặc hiện có phải ánh xạ tới đúng rule `R10` trong `agent-registry.json`/`guard.rs` hoặc kiểm tra trong `validate_system.rs`, không để luật tĩnh nằm trơ dạng văn xuôi.
-   - Tỉa gọn prose trùng lặp trong `SKILL.md` / `rules/` / `agents/`, bảo đảm dưới ngưỡng `.agent/contracts/context-budget.json`.
-4. **Kiểm tra toàn hệ thống & đồng bộ catalog**:
-   - Chạy `cogain-fast validate-system --write-catalog` (xác nhận `0 error(s)`, kiểm đủ `guard-fixtures.json`, `allowlist`, `archetype-exemplars.json` và `context-budget.json`).
-5. **Đồng bộ wiring harness, worktree & kho Agent Kit (chỉ chạy từ checkout chính khi user yêu cầu)**:
-   - Chạy `bash .agent/scripts/install-harness-wiring.sh` và `COGAIN_AGENT_ROLE=maintainer cogain-fast treehouse --all` (khi có Treehouse worktree).
-   - Chạy `cogain-fast sync-kit` để tự động lọc khử riêng tư, đồng bộ sang `~/nguyentd-agent-kit` và kiểm định độc lập trên kho kit (chỉ thêm `--commit "<thông điệp>"` / `push` khi người dùng yêu cầu).
-6. **Đóng quyền `maintainer` & mở phiên mới (checkout chính)**:
-   - Chạy `.agent/scripts/agent-role.sh clear` để quay về `implementer` và mở phiên làm việc mới để harness nạp hook/profile mới.
+1. **Mở quyền `maintainer` & Khóa Baseline**:
+   - Xác nhận cổng `.agent/scripts/agent-role.sh maintainer`.
+   - Đo baseline trước khi sửa: `cogain-fast summarize-friction`, `cogain-fast feedback stats`, `cogain-fast report-context`, `omp render-system | wc -c` (kiểm `INV-AI-01`: mỗi nguồn luật chỉ xuất hiện 1 lần), và `cogain-fast validate-system`.
+   - Rà độ trôi: allowlist hết hạn `expires_at`, rule chặn nhầm, quyết định trùng sở hữu giữa tài liệu và `agent-registry.json`.
+
+2. **Chuyển Hóa Lỗi Theo Thang `L0 -> L4` & Khóa Lần Sửa Thứ 2**:
+   - Thứ tự xử lý nguyên nhân gốc (không nhồi prompt cho lỗi có thể loại bỏ hoặc kiểm thử tự động):
+     - **L0 (Eliminate)**: Xóa công việc thừa, trạng thái trùng, hook/nhánh gây phát sinh lỗi.
+     - **L1 (Design / Type)**: Sửa API, kiểu dữ liệu hoặc lớp nền (`BaseService`, `@shared`) để trạng thái sai không biểu diễn được.
+     - **L2 (Executable Test)**: Thêm unit/property (`[Theory]`, `it.each`), component hoặc `Architecture.Tests` ngay trong ứng dụng thật; kiểm định theo **Red - Green - Mutation** (fail trên lỗi gốc, pass sau sửa, fail trên biến thể sai nhưng pass trên dữ liệu biên hợp lệ).
+     - **L3 (Static Analyzer / Guard)**: Chỉ thêm kiểm tĩnh (`R10`, `ui-audit`, analyzer) khi L0-L2 chưa đủ; bổ sung đủ cặp `valid`/`invalid` vào `.agent/evals/guard-fixtures.json`.
+     - **L4 (Prose / Skill)**: Chỉ dành cho phần bắt buộc cần phán đoán. **Cấm đóng ở `L4` với lỗi lặp lần thứ 2** (kể cả khi user xác nhận lặp bằng lời); bắt buộc hạ xuống `L0-L3` hoặc ghi rõ `blocked`.
+   - Quyết định user (`--source user-decision`) chỉ kết tinh khi lặp `>= 2` lần hoặc là nguyên lý kiến trúc chung; cục bộ 1 màn hình đóng `wontfix --layer task-local`.
+   - Mọi luật tĩnh mới hoặc hiện có chỉ có **1 nguồn sự thật** tại `agent-registry.json` + `guard.rs`, không chép tay danh sách sang router/skill.
+
+3. **Tỉa Gọn Tài Liệu & Cắt Trùng Lặp**:
+   - Áp phép thử cắt bỏ cho chính `.agent/`: tài liệu, quy trình hoặc công cụ nào không còn nghĩa vụ độc lập thì xóa/gộp; giữ dưới ngưỡng `.agent/contracts/context-budget.json` và không chuyển tải văn xuôi sang JSON/Rust.
+   - Không sửa tay `.agent/SKILLS.md` hay `CHANGELOG.md`.
+
+4. **Kiểm Định Toàn Hệ Thống**:
+   - Biên dịch lại `cogain-fast` nếu sửa Rust (`bash .agent/scripts/ensure-rust-tools.sh` + `cargo test`).
+   - Chạy `bash .agent/scripts/install-harness-wiring.sh` (hoặc `--check`), `cogain-fast validate-system --write-catalog` (`0 error(s), 0 warning(s)`), và `cogain-fast bench-static`.
+
+5. **Đóng Quyền & Mở Phiên Mới**:
+   - Chạy `.agent/scripts/agent-role.sh clear` khi kết thúc bảo trì (theo xác nhận user) để quay về `implementer` và mở phiên mới để harness nạp cấu hình sạch.

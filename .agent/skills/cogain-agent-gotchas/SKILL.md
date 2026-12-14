@@ -8,11 +8,7 @@ metadata:
 
 # Cogain Agent Gotchas
 
-Đọc nhóm liên quan trước khi sửa code ở các ranh giới dễ sai ngữ nghĩa; nhật ký sự cố gốc lưu tại `.planning/errors/ERRORS.md`.
-
-## Kiểm Tra Tĩnh Đã Chuyển Xuống Guard
-
-- Đã cưỡng chế tự động tại `R10` (`.agent/contracts/agent-registry.json`): cấm barrel `@shared/components|hooks|services`, `.uuid()` của Zod 4, `.catch('')` trên `SearchSchema`, `<input type="number">`, gán tay header `X-Employee-Id`, import chéo `_components`/`-components` giữa route, `eslint-disable react-hooks/exhaustive-deps`, `as unknown as`, `catch` rỗng C#, `NotImplementedException`, `using` chéo `Data`/`Repositories` giữa service, sửa tay file sinh tự động và import asset tĩnh không tồn tại.
+Đọc nhóm liên quan trước khi sửa code ở các ranh giới dễ sai ngữ nghĩa; nhật ký sự cố gốc lưu tại `.planning/errors/ERRORS.md`, còn luật cú pháp tĩnh `R10` có nguồn duy nhất tại `.agent/contracts/agent-registry.json`.
 
 ## API & AutoFilter
 

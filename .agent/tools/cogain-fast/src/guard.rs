@@ -2240,30 +2240,62 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             );
         }
 
-        // R2 test-write ownership (narrow edit exception for existing test files of specialist's domain or Main small-edit)
+        // R2 test-write ownership:
+        // - `test-author` & `maintainer`: toàn quyền trên cây test.
+        // - `backend-specialist` (hoặc Main `implementer`): Edit tệp test `.cs` sẵn có cùng miền,
+        //   VÀ Write thêm regression test `.cs` hẹp bên trong project `Architecture.Tests` hoặc `*.UnitTests` ĐÃ TỒN TẠI
+        //   (vẫn cấm IntegrationTests, tạo project/`.csproj` mới, hay sửa test FE).
+        // - `frontend-specialist` (hoặc Main `implementer`): Edit tệp test FE sẵn có,
+        //   VÀ Write thêm regression test `*.test.ts`/`*.test.tsx` hẹp trong app `frontend/<app>/` ĐÃ TỒN TẠI
+        //   (vẫn cấm tạo mới E2E `*.spec.*` hay sửa test BE).
         let specialist_name = resolved
             .agent_entry
             .as_ref()
             .map(|e| e.name.as_str())
             .unwrap_or("");
         let is_test_file = test_paths.iter().any(|g| glob_matches(g, &rel));
+        let is_be_impl = matches!(specialist_name, "backend-specialist")
+            || (specialist_name.is_empty() && resolved.role == "implementer");
+        let is_fe_impl = matches!(specialist_name, "frontend-specialist")
+            || (specialist_name.is_empty() && resolved.role == "implementer");
         let existing_test_file =
             is_test_file && !is_write_create_tool && (!options.check_fs || effective_root.join(&rel).is_file());
-        let specialist_test_edit = existing_test_file
-            && ((matches!(specialist_name, "backend-specialist") || (specialist_name.is_empty() && resolved.role == "implementer"))
-                && rel.starts_with("backend/tests/")
-                && rel.ends_with(".cs")
-                || (matches!(specialist_name, "frontend-specialist") || (specialist_name.is_empty() && resolved.role == "implementer"))
-                    && rel.starts_with("frontend/")
-                    && (rel.ends_with(".test.ts")
-                        || rel.ends_with(".test.tsx")
-                        || rel.ends_with(".spec.ts")
-                        || rel.ends_with(".spec.tsx")));
+        let be_existing_unit_or_arch = rel.starts_with("backend/tests/")
+            && rel.ends_with(".cs")
+            && rel
+                .split('/')
+                .nth(2)
+                .map(|proj| {
+                    let allowed_proj = proj == "Architecture.Tests" || proj.ends_with(".UnitTests");
+                    let proj_exists = !options.check_fs
+                        || effective_root.join("backend/tests").join(proj).is_dir();
+                    allowed_proj && proj_exists
+                })
+                .unwrap_or(false);
+        let fe_existing_app_unit_test = rel.starts_with("frontend/")
+            && (rel.ends_with(".test.ts") || rel.ends_with(".test.tsx"))
+            && rel
+                .split('/')
+                .nth(1)
+                .map(|app| !options.check_fs || effective_root.join("frontend").join(app).is_dir())
+                .unwrap_or(false);
+        let specialist_test_edit = is_test_file
+            && ((is_be_impl
+                && ((existing_test_file && rel.starts_with("backend/tests/") && rel.ends_with(".cs"))
+                    || (is_write_create_tool && be_existing_unit_or_arch)))
+                || (is_fe_impl
+                    && ((existing_test_file
+                        && rel.starts_with("frontend/")
+                        && (rel.ends_with(".test.ts")
+                            || rel.ends_with(".test.tsx")
+                            || rel.ends_with(".spec.ts")
+                            || rel.ends_with(".spec.tsx")))
+                        || (is_write_create_tool && fe_existing_app_unit_test))));
         if is_test_file && !matches!(resolved.role.as_str(), "test-author" | "maintainer") && !specialist_test_edit {
             return GuardDecision::deny(
                 "R2-test-write",
                 format!(
-                    "R2-test-write: tệp test `{rel}` thuộc quyền `test-author` (role hiện tại: `{}`; specialist chỉ được Edit tệp test sẵn có cùng miền).",
+                    "R2-test-write: tệp test `{rel}` thuộc quyền `test-author` (role hiện tại: `{}`; specialist chỉ được Edit test cũ hoặc Write regression test hẹp trong *UnitTests* / Architecture.Tests / *.test.ts(x) sẵn có cùng miền).",
                     resolved.role
                 ),
             );
@@ -3348,9 +3380,21 @@ mod tests {
             "tool_name": "Edit",
             "tool_input": { "file_path": "backend/tests/HR.UnitTests/FooTests.cs", "old_content": "a", "new_content": "b" }
         }), &be_opts).blocked);
+        assert!(!evaluate_boundary_payload(&json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": "backend/tests/HR.UnitTests/NewRegressionTests.cs", "new_content": "class NewRegressionTests {}" }
+        }), &be_opts).blocked);
+        assert!(!evaluate_boundary_payload(&json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": "backend/tests/Architecture.Tests/NewInvariantTests.cs", "new_content": "class NewInvariantTests {}" }
+        }), &be_opts).blocked);
         assert_eq!(evaluate_boundary_payload(&json!({
             "tool_name": "Write",
-            "tool_input": { "file_path": "backend/tests/HR.UnitTests/NewTests.cs", "new_content": "class NewTests {}" }
+            "tool_input": { "file_path": "backend/tests/ServiceDesk.IntegrationTests/NewIntTests.cs", "new_content": "class NewIntTests {}" }
+        }), &be_opts).rule_id.as_deref(), Some("R2-test-write"));
+        assert_eq!(evaluate_boundary_payload(&json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": "backend/tests/CRM.UnitTests/CRM.UnitTests.csproj", "new_content": "<Project />" }
         }), &be_opts).rule_id.as_deref(), Some("R2-test-write"));
     }
 

@@ -43,7 +43,6 @@ const LOCAL_LINKS: &[(&str, &str)] = &[
     (".claude/settings.json", ".agent/harness/claude/settings.json"),
     (".codex/config.toml", ".agent/harness/codex/config.toml"),
     (".codex/hooks.json", ".agent/harness/codex/hooks.json"),
-    (".omp/RULES.md", ".agent/harness/omp/RULES.md"),
     (".omp/WATCHDOG.md", ".agent/harness/omp/WATCHDOG.md"),
     (".omp/WATCHDOG.yml", ".agent/harness/omp/WATCHDOG.yml"),
     (".omp/config.yml", ".agent/harness/omp/config.yml"),

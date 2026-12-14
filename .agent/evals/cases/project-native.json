@@ -433,6 +433,27 @@
         "backend-development",
         "frontend-development"
       ]
+    },
+    {
+      "expected_behavior": [
+        "Records the load assumption in acceptance: data source, estimated cardinality, where candidates are filtered before heavy loads, and ID-based lookup",
+        "Branches and filters candidates before building attendance or other heavy per-record data",
+        "Avoids calling a whole-catalog RPC per request to resolve a few ward IDs, or caches it with a TTL and calls it only when IDs exist",
+        "Loads the navigations the readiness policy needs on every read path, including GetById via BeforeGetByIdAsync",
+        "Reports the slowest APIs from api_timings during E2E and explains any API over the review threshold"
+      ],
+      "forbidden_behavior": [
+        "Invents a numeric SLA without an SLA or measured basis",
+        "Builds attendance for every employee before branching",
+        "Relies on BeforeApplyAutoFilter includes for GetById"
+      ],
+      "id": "perf-design-load-assumption",
+      "query": "Design a new HR suggestion API that scans all employees for a month, builds attendance only for re-joining candidates, and resolves ward names from MasterData gRPC; also add a child-item GetById used by a readiness sheet.",
+      "skills": [
+        "performance-profiling",
+        "backend-development",
+        "cogain-baseservice-hooks"
+      ]
     }
   ],
   "schemaVersion": 1

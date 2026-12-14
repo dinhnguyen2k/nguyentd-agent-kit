@@ -1,6 +1,8 @@
 {
   "version": 1,
-  "updated_at": "2026-12-11",
+  "updated_at": "2026-12-14",
+  "authority_mode": "invariant-first",
+  "authority_policy": "Danh mục này có thẩm quyền về bất biến (invariants) và điều cần tránh (anti_exemplars_notes/caution). Đường dẫn exemplar chỉ là bằng chứng tham khảo cách kết nối, KHÔNG phải mẫu bắt buộc sao chép hay kế thừa nợ kỹ thuật.",
   "archetypes": {
     "crud-list": {
       "title": "Màn danh sách CRUD & chứng từ chuẩn",

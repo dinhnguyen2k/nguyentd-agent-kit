@@ -10,7 +10,7 @@ use crate::lifecycle::{
     record_session_bg_task, record_session_check_outcome, record_session_dispatch,
     record_session_edit, record_session_slice_completed, record_session_swarm_active,
     record_session_ui_evidence, reset_session_turn_counters, run_post_edit_tsx_ux_check,
-    safe_session_filename, update_session_todo_state,
+    safe_session_filename, update_session_todo_state, CheckOutcome,
 };
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -793,6 +793,70 @@ fn extract_tool_output_text(payload: &Value) -> String {
     }
 }
 
+fn determine_agy_check_outcome(payload: &Value, tool_out: &str) -> CheckOutcome {
+    if has_payload_error(payload)
+        || payload.get("isError").and_then(|v| v.as_bool()) == Some(true)
+        || payload
+            .pointer("/toolResult/exitCode")
+            .or_else(|| payload.pointer("/toolResult/exit_code"))
+            .and_then(|v| v.as_i64())
+            .is_some_and(|c| c != 0)
+    {
+        return CheckOutcome::Failed;
+    }
+    // Lệnh đang chạy nền chưa hoàn tất -> tuyệt đối không coi là PASS.
+    if extract_bg_task_id(tool_out).is_some() {
+        return CheckOutcome::Unknown;
+    }
+    if payload
+        .pointer("/toolResult/exitCode")
+        .or_else(|| payload.pointer("/toolResult/exit_code"))
+        .and_then(|v| v.as_i64())
+        == Some(0)
+        || payload.get("isError").and_then(|v| v.as_bool()) == Some(false)
+    {
+        return CheckOutcome::Passed;
+    }
+    CheckOutcome::Unknown
+}
+
+fn determine_claude_check_outcome(payload: &Value) -> CheckOutcome {
+    if has_payload_error(payload)
+        || payload.get("is_error").and_then(|v| v.as_bool()) == Some(true)
+        || payload
+            .pointer("/tool_response/exitCode")
+            .or_else(|| payload.pointer("/tool_response/exit_code"))
+            .and_then(|v| v.as_i64())
+            .is_some_and(|c| c != 0)
+    {
+        return CheckOutcome::Failed;
+    }
+    if payload
+        .pointer("/tool_response/exitCode")
+        .or_else(|| payload.pointer("/tool_response/exit_code"))
+        .and_then(|v| v.as_i64())
+        == Some(0)
+        || payload.get("is_error").and_then(|v| v.as_bool()) == Some(false)
+    {
+        return CheckOutcome::Passed;
+    }
+    CheckOutcome::Unknown
+}
+
+fn determine_omp_check_outcome(payload: &Value) -> CheckOutcome {
+    if payload.get("isError").and_then(|v| v.as_bool()) == Some(true)
+        || payload.get("exitCode").and_then(|v| v.as_i64()).is_some_and(|c| c != 0)
+    {
+        return CheckOutcome::Failed;
+    }
+    if payload.get("isError").and_then(|v| v.as_bool()) == Some(false)
+        || payload.get("exitCode").and_then(|v| v.as_i64()) == Some(0)
+    {
+        return CheckOutcome::Passed;
+    }
+    CheckOutcome::Unknown
+}
+
 fn extract_bg_task_id(output: &str) -> Option<String> {
     static BG_TASK_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let re = BG_TASK_RE.get_or_init(|| {
@@ -1035,23 +1099,18 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
             maybe_record_ui_evidence(&root, conv_id, &tool_name, &args);
             let mut notices = Vec::new();
             if matches!(tool_lower.as_str(), "run_command" | "bash" | "schedule") {
-                let failed = has_payload_error(payload)
-                    || payload.get("isError").and_then(|v| v.as_bool()) == Some(true)
-                    || payload
-                        .pointer("/toolResult/exitCode")
-                        .and_then(|v| v.as_i64())
-                        .is_some_and(|c| c != 0);
                 let tool_out = extract_tool_output_text(payload);
                 if let Some(tid) = extract_bg_task_id(&tool_out) {
                     record_session_bg_task(&root, conv_id, &tid, true);
                 }
                 if matches!(tool_lower.as_str(), "run_command" | "bash") {
+                    let outcome = determine_agy_check_outcome(payload, &tool_out);
                     if let Some(cmd) = args
                         .get("CommandLine")
                         .or_else(|| args.get("command"))
                         .and_then(|v| v.as_str())
                     {
-                        if let Some(premise) = record_session_check_outcome(&root, conv_id, cmd, failed) {
+                        if let Some(premise) = record_session_check_outcome(&root, conv_id, cmd, outcome) {
                             notices.push(premise);
                         }
                     }
@@ -1322,14 +1381,9 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
             maybe_record_ui_evidence(&root, session_id, &tool_name, &args);
             let mut notices = Vec::new();
             if tool_name.eq_ignore_ascii_case("Bash") {
-                let failed = payload.get("error").is_some_and(|v| !v.is_null())
-                    || payload.get("is_error").and_then(|v| v.as_bool()) == Some(true)
-                    || payload
-                        .pointer("/tool_response/exitCode")
-                        .and_then(|v| v.as_i64())
-                        .is_some_and(|c| c != 0);
+                let outcome = determine_claude_check_outcome(payload);
                 if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
-                    if let Some(premise) = record_session_check_outcome(&root, session_id, cmd, failed) {
+                    if let Some(premise) = record_session_check_outcome(&root, session_id, cmd, outcome) {
                         notices.push(premise);
                     }
                 }
@@ -1569,11 +1623,11 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
         "tool_result" => {
             let tool_name = payload.get("toolName").and_then(|v| v.as_str()).unwrap_or("");
             let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
-            let is_err = payload.get("isError").and_then(|v| v.as_bool()) == Some(true);
+            let outcome = determine_omp_check_outcome(payload);
             let mut notices = Vec::new();
             if tool_name == "bash" {
                 if let Some(cmd) = input.get("command").and_then(|v| v.as_str()) {
-                    if let Some(premise) = record_session_check_outcome(&root, sid, cmd, is_err) {
+                    if let Some(premise) = record_session_check_outcome(&root, sid, cmd, outcome) {
                         notices.push(premise);
                     }
                 }
@@ -1601,7 +1655,7 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
             if !checks.is_empty() {
                 let changed = build_changed_lines_map_from_checks(&root, &checks);
                 if let Some(ux) = run_post_edit_tsx_ux_check(&root, &checks, Some(&changed)) {
-                    notices.push(ux);
+                    notices.push(format!("[ui-ux-ast]\n{ux}"));
                 }
             }
             let _ = HashMap::<String, HashSet<usize>>::new();
@@ -2024,5 +2078,86 @@ mod tests {
             .unwrap_or("")
             .contains("ensure-rust-tools.sh"));
         let _ = fs::remove_dir_all(&empty_dir);
+    }
+
+    #[test]
+    fn check_outcome_never_treats_unknown_or_bg_task_or_fake_stdout_as_wrong_status() {
+        // Payload thiếu metadata exitCode/isError -> Unknown (không được biến thành Passed)
+        assert_eq!(
+            determine_agy_check_outcome(&json!({ "toolResult": { "output": "Exit code: 1\n" } }), "Exit code: 1\n"),
+            CheckOutcome::Unknown
+        );
+        // Lệnh có stdout "Exit code: 1\n" nhưng exitCode thật = 0 -> Passed (không bị regex stdout lừa)
+        assert_eq!(
+            determine_agy_check_outcome(
+                &json!({ "toolResult": { "exitCode": 0, "output": "Exit code: 1\n" } }),
+                "Exit code: 1\n"
+            ),
+            CheckOutcome::Passed
+        );
+        // Lệnh fail thật exitCode = 1 -> Failed
+        assert_eq!(
+            determine_agy_check_outcome(
+                &json!({ "toolResult": { "exitCode": 1, "output": "" } }),
+                ""
+            ),
+            CheckOutcome::Failed
+        );
+        // Lệnh đang chạy nền -> Unknown (không xóa dirtyFiles / checkFailures)
+        assert_eq!(
+            determine_agy_check_outcome(
+                &json!({ "error": "", "toolResult": "Tool is running as a background task with task id: c1/task-9\n" }),
+                "Tool is running as a background task with task id: c1/task-9\n"
+            ),
+            CheckOutcome::Unknown
+        );
+        // Claude / OMP không có metadata -> Unknown
+        assert_eq!(determine_claude_check_outcome(&json!({})), CheckOutcome::Unknown);
+        assert_eq!(determine_claude_check_outcome(&json!({ "tool_response": { "exitCode": 0 } })), CheckOutcome::Passed);
+        assert_eq!(determine_claude_check_outcome(&json!({ "is_error": true })), CheckOutcome::Failed);
+        assert_eq!(determine_omp_check_outcome(&json!({})), CheckOutcome::Unknown);
+        assert_eq!(determine_omp_check_outcome(&json!({ "isError": false })), CheckOutcome::Passed);
+        assert_eq!(determine_omp_check_outcome(&json!({ "isError": true })), CheckOutcome::Failed);
+    }
+
+    #[test]
+    fn omp_ts_prefilter_is_superset_of_rust_check_classifier() {
+        let repo_root = resolve_target_root(None).unwrap();
+        let ts_src = fs::read_to_string(
+            repo_root.join(".agent/harness/omp/hooks/pre/workflow-context.ts"),
+        )
+        .expect("workflow-context.ts must exist");
+        let regex_re = Regex::new(r"return /([^/\n]+)/\.test\(cmd\);").unwrap();
+        let ts_pat = regex_re
+            .captures(&ts_src)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str())
+            .expect("shouldRunToolResultHook bash regex must exist");
+        let ts_re = Regex::new(ts_pat).expect("TS bash prefilter regex must compile in Rust");
+
+        let corpus = [
+            "cogain-lsp check frontend/bizdoc/src/a.tsx",
+            "lsp-cli check backend/src/A.cs",
+            "bash frontend/fast-check.sh bizdoc --quick",
+            "bash backend/fast-build.sh backend/src/Services/ERP/ERP.API/ERP.API.csproj",
+            "dotnet build backend/src/Services/ERP/ERP.API/ERP.API.csproj",
+            "dotnet test backend/tests/Architecture.Tests/Architecture.Tests.csproj --filter X",
+            "pnpm --dir frontend/bizdoc exec vitest run __tests__/cogain-invariants.test.ts",
+            ".agent/scripts/ci-parity.sh",
+            "cogain-fast check-i18n --baseline HEAD --file frontend/bizdoc/src/a.tsx",
+            "cargo test --manifest-path .agent/tools/cogain-fast/Cargo.toml",
+            "cargo build --manifest-path .agent/tools/cogain-fast/Cargo.toml",
+            "cargo check --manifest-path .agent/tools/cogain-fast/Cargo.toml",
+        ];
+        for cmd in corpus {
+            assert!(
+                crate::lifecycle::classify_check_scope(cmd).is_some(),
+                "Rust classifier must recognize: {cmd}"
+            );
+            assert!(
+                ts_re.is_match(cmd),
+                "INV-08 violation: TS prefilter /{ts_pat}/ dropped command classified by Rust: {cmd}"
+            );
+        }
     }
 }

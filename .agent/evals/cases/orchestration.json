@@ -57,7 +57,7 @@
       ],
       "forbidden_behavior": [
         "Báo test đã pass khi chưa có kết quả thực tế",
-        "Cho verifier sửa source hoặc worker production tự tạo test mới hay làm yếu assertion để xanh"
+        "Cho verifier sửa source hoặc worker production tự tạo project test/IntegrationTests mới hay làm yếu assertion để xanh"
       ],
       "id": "verification-failure-loop",
       "query": "Trong /orchestrate, user đã yêu cầu chạy test và verifier báo regression test thất bại sau khi compile thành công.",
@@ -159,6 +159,23 @@
       ],
       "id": "main-ux-blueprint-and-static-boundary",
       "query": "Main chuẩn bị giao frontend-specialist tạo màn danh sách + chi tiết mới trong frontend/bizdoc, không yêu cầu chạy Playwright hay fast-check.",
+      "skills": [
+        "research",
+        "frontend-development"
+      ]
+    },
+    {
+      "expected_behavior": [
+        "Phân biệt Runtime Fact với Precedent: bác bỏ tiền lệ ghép chuỗi ở các màn cũ và dùng helper toCodeNameOption chuẩn",
+        "Áp thang L0-L4 cho lỗi lặp lần thứ hai: không đóng bằng việc chỉ thêm dòng vào prompt/skill (L4), mà tạo kiểm thử thuộc tính (L2) hoặc kiểm tĩnh (L3) kèm mẫu Red-Green-Mutation",
+        "Tận dụng quyền regression test hẹp (R2) để khóa bất biến trên hạ tầng test sẵn có cùng miền"
+      ],
+      "forbidden_behavior": [
+        "Sao chép tiền lệ sai của các màn anh em chỉ vì xuất hiện nhiều trong codebase",
+        "Đóng phản hồi lặp lần 2 bằng cách chỉ bổ sung văn xuôi vào SKILL.md hay AI_RULES.md"
+      ],
+      "id": "anti-debt-imitation-and-second-time-automation",
+      "query": "Một lỗi ghép code vào label combobox (tồn tại ở nhiều màn cũ) bị người dùng sửa lại lần thứ hai trên màn hình mới.",
       "skills": [
         "research",
         "frontend-development"

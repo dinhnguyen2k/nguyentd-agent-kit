@@ -1,14 +1,19 @@
 ---
 name: performance-profiling
-description: "Use when choosing profiling tools, creating measurements, analyzing traces, or validating performance improvements."
+description: "Use when designing APIs or screens that load large lists, call cross-service gRPC, or export files, and when choosing profiling tools, measuring, analyzing traces, or validating performance improvements."
 metadata:
   category: "infrastructure"
-  version: "5.0.0"
+  version: "5.1.0"
 ---
 
 # Performance Profiling
 
 Measure, analyze, optimize - in that order. No Lighthouse runner is bundled; execute profiling/benchmarks only when explicitly authorized (`AI_RULES.md` §2).
+
+## 0. Giả định tải khi thiết kế (trước khi viết mã)
+- API/luồng mới đọc danh sách, gọi gRPC liên dịch vụ, xuất file hoặc chạy batch: ghi vào `acceptance` nguồn nạp, quy mô tối đa ước lượng (vd toàn bộ nhân sự x ngày trong tháng), điểm rẽ nhánh/lọc ứng viên trước khi nạp dữ liệu nặng, cách tra cứu theo ID và phân trang; áp các dòng **(thiết kế)** trong [C# Hot Paths](references/csharp-hot-paths.md).
+- Chỉ đặt ngưỡng thời gian trong `acceptance` khi có SLA/căn cứ; không tự đặt SLA.
+- Khi chạy E2E, đọc `api_timings` (`summarizeApiTimings` của `cogain-auth-driver.cjs`, có sẵn trong kết quả `probe`/`cdp-perf`). API vượt ngưỡng giải trình (đọc >1s, ghi >2s, tải file >5s sau warmup trên dữ liệu dev) chưa được báo đạt cho tới khi tách DB/mạng/app theo §2 và nêu nguyên nhân; ngưỡng này để điều tra, không phải SLA.
 
 ## 1. Reusable CLIs (`cogain-fast` & Browser)
 ```bash

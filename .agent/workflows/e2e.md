@@ -12,7 +12,7 @@ Không dừng phiên để báo "BE chưa chạy" hoặc "FE chưa chạy" khi c
 
 ## Quy Tắc An Toàn Cốt Lõi
 
-- **Không đụng phiên dev của người dùng**: Nếu Frontend hoặc Backend đang chạy sẵn và khớp mã nguồn hiện tại thì tái sử dụng nguyên trạng. Nếu Backend của người dùng đang chạy bản cũ so với mã nguồn mới sửa (`stale_user_backend`), báo rõ đúng danh sách dịch vụ cần khởi động lại chứ tuyệt đối không tự tắt tiến trình Aspire của người dùng (trừ khi người dùng cho phép khởi động lại).
+- **Không đụng phiên dev của người dùng**: Nếu Frontend hoặc Backend đang chạy sẵn và khớp mã nguồn hiện tại thì tái sử dụng nguyên trạng. Nếu Backend của người dùng đang chạy bản cũ so với mã nguồn mới sửa (`stale_user_backend`) và do Aspire quản lý: sau khi build xong, tự khởi động lại **đúng resource bị cũ** bằng thao tác Restart của resource trên Aspire dashboard rồi chờ `/health`, không hỏi lại; tuyệt đối không tắt toàn bộ Aspire hay resource khác, và ghi rõ resource đã restart trong báo cáo (quyết định user 2026-12-12).
 - **Chế độ an toàn khi tự khởi chạy Backend**: Khi phiên E2E tự khởi chạy Backend cục bộ, luôn chạy qua `COGAIN_E2E_SAFE_MODE=1`; chế độ này chỉ tắt rate limit ở gateway `ocelot-api-gw`, còn các worker chạy nền (outbox, scheduled task, Redis TTL, codegen registrar, seeder) vẫn chạy bình thường và có thể ghi vào DB, Redis dùng chung.
 - **Không tự chạy migration DB**: Giữ nguyên quy tắc cấm `update-db` lên DB dùng chung.
 - **Bắt buộc video đối soát**: Mọi lượt kiểm tra Playwright đều phải quay video `.webm` kèm SHA-256 và đường dẫn hợp lệ.
@@ -31,5 +31,6 @@ Không dừng phiên để báo "BE chưa chạy" hoặc "FE chưa chạy" khi c
    - Runner tự động dừng đúng các tiến trình Frontend và Backend do chính nó khởi tạo (theo PGID và danh tính PID/startTicks) cả khi thành công, thất bại hay nhận tín hiệu ngắt.
    - Mọi thông tin nhạy cảm trong log đều được che tự động trước khi xuất báo cáo.
 5. **Bước 5 - Báo cáo kết quả và điều kiện `BLOCKED` hợp lệ**:
-   - Chỉ được phép báo `BLOCKED` cho các lỗi hạ tầng ngoài không thể tự khắc phục: mất kết nối mạng/VPN tới DB dev, thiếu cấu hình tài khoản E2E cục bộ, DB dev thiếu migration mới từ nhánh đang test, lỗi biên dịch thật trong mã nguồn, hoặc Backend do người dùng mở tay đang chạy bản cũ không được phép tắt.
+   - Chỉ được phép báo `BLOCKED` cho các lỗi hạ tầng ngoài không thể tự khắc phục: mất kết nối mạng/VPN tới DB dev, thiếu cấu hình tài khoản E2E cục bộ, DB dev thiếu migration mới từ nhánh đang test, lỗi biên dịch thật trong mã nguồn, hoặc Backend do người dùng mở tay ngoài Aspire đang chạy bản cũ không được phép tắt.
    - Khi thất bại, luôn đính kèm danh sách endpoint HTTP lỗi, lỗi kết nối mạng (`request_failures`), lỗi console và đường dẫn + SHA-256 video `.webm` (nếu đã quay).
+   - Luôn báo các API chậm nhất từ `api_timings` (`monitors.apiTimings` khi tự viết kịch bản) theo `[skill:performance-profiling]` §0; API vượt ngưỡng giải trình chưa được báo đạt khi chưa tách DB/mạng/app. Thao tác tải file phải kiểm tên file thật nhận được.

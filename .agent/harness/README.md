@@ -15,7 +15,7 @@ Chỉ kiểm tra: `bash .agent/scripts/install-harness-wiring.sh --check`
 | Skill | `.agent/skills/` | Symlink sang `.claude/skills`, `.agents/skills`, `.codex/skills` |
 | Workflow | `.agent/workflows/` | Symlink sang `.claude/commands`, `.agents/workflows`, `.codex/workflows` |
 | Rule miền | `.agent/rules/` | Symlink sang `.claude/rules`; tách rõ `glob`, `model_decision` và regex guard OMP |
-| Rule gốc, entry file | `AI_RULES.md`, `AGENTS.md` (`OPINION.md` chỉ đọc khi cần) | `CLAUDE.md`, `GEMINI.md`, `ANTIGRAVITY.md`, `.agent/GEMINI.md` -> `AGENTS.md`; `.omp/RULES.md` -> `../AI_RULES.md` |
+| Rule gốc, entry file | `AI_RULES.md`, `AGENTS.md` (`OPINION.md` chỉ đọc khi cần) | `CLAUDE.md`, `GEMINI.md`, `ANTIGRAVITY.md`, `.agent/GEMINI.md` -> `AGENTS.md`; subagent OMP nhận `AI_RULES.md` qua `.agent/harness/omp/rules/subagent-core-rules.md` (không symlink `.omp/RULES.md` để tránh nạp trùng 2 lần ở Main) |
 | Ranh giới agent | `.agent/contracts/agent-registry.json` | Cấu hình cho guard, không phải tài liệu suông |
 | Bộ luật thực thi | `.agent/tools/cogain-fast/src/guard.rs` (`cogain-fast guard`) | Một engine Rust, hai chế độ chạy (R1-R7, R9-R11) |
 | Wiring riêng từng harness | `.agent/harness/<harness>/` | Chỉ chứa header mỏng, hook adapter và cấu hình không thể dùng chung |
@@ -52,7 +52,7 @@ Các harness còn lại dùng chung bộ luật qua CLI.
 | Harness | Wiring | Mức cưỡng chế |
 | --- | --- | --- |
 | Claude Code | `.claude/settings.json -> ../.agent/harness/claude/settings.json`, `.claude/skills -> ../.agent/skills`, `.claude/rules/*.md -> ../../.agent/rules/*.md` (5 rule có `paths`), `.claude/commands -> ../.agent/workflows`, `.claude/agents/{backend-specialist,frontend-specialist,test-author,verifier,researcher,reviewer}.md -> ../../.agent/agents/*.md` | **Cứng** (R1-R7, R9-R11): hook `PreToolUse` chặn trước khi tool chạy |
-| OMP | `.omp/RULES.md -> ../AI_RULES.md`, `.omp/{WATCHDOG.md,WATCHDOG.yml,config.yml,lsp.json,rules,hooks}` symlink về `.agent/harness/omp/`, `.omp/agents/*.md` là file sinh | **Cứng** (R1-R7, R9-R11): hook `tool_call` qua `omp/hooks/pre/boundary-guard.ts` gọi `cogain-fast hook omp-guard` (bắt cả nội dung `+` của `apply_patch`) |
+| OMP | `.omp/{WATCHDOG.md,WATCHDOG.yml,config.yml,lsp.json,rules,hooks}` symlink về `.agent/harness/omp/`, `.omp/agents/*.md` và `.agent/harness/omp/rules/subagent-core-rules.md` là file sinh từ nguồn gốc | **Cứng** (R1-R7, R9-R11): hook `tool_call` qua `omp/hooks/pre/boundary-guard.ts` gọi `cogain-fast hook omp-guard` (bắt cả nội dung `+` của `apply_patch`) |
 | Antigravity (AGY) | `.agents/hooks.json -> ../.agent/harness/agy/hooks.json`, `.agents/{skills,workflows}` symlink về `.agent/{skills,workflows}`, `.agents/agents/*.md` là file sinh | **Cứng** (R1-R7, R9-R11 + vòng đời): `PreToolUse` lọc matcher và gọi `cogain-fast hook agy-pre` (kèm kiểm dispatch contract, tách cầu chì LSP và `R4` theo session); `PostToolUse`/`Stop` chạy `cogain-fast hook agy-lifecycle` |
 | Codex | `.codex/{config.toml,hooks.json,agents,skills,workflows}` symlink về `.agent/` | **Cứng (`PreToolUse`)**: `.codex/hooks.json` gọi `cogain-fast hook codex` + CLI check (`lifecycle --check-staged`) |
 | CI, git hook, script | không cần wiring | CLI mode, exit code 2 |
@@ -107,7 +107,7 @@ Các profile AGY bật `subagent: true`, giữ `model: inherit` và không khai 
 
 | File nguồn | Vai trò trên OMP |
 | --- | --- |
-| `.omp/RULES.md` (`omp/RULES.md`) | Symlink trỏ thẳng về `AI_RULES.md` (`.omp/RULES.md -> ../AI_RULES.md`, `.agent/harness/omp/RULES.md -> ../../../AI_RULES.md`), đi kèm mọi request kể cả subagent để dùng chung một nguồn luật duy nhất |
+| `omp/rules/subagent-core-rules.md` | File sinh tự động bởi `install-harness-wiring.sh` từ `AI_RULES.md` và danh sách `.agent/harness/omp/agents/*.md` (loại trừ `main`) để mọi subagent OMP nhận đúng 1 bản `AI_RULES.md` mà Main không bị nạp trùng 2 lần |
 | `omp/rules/omp-routing.md` | Rule `alwaysApply: true`, `agents: main` giữ gọn các cơ chế đặc thù runtime OMP (`cogain-lsp`, `contract_ref` + `contract_version`, xử lý `advisor` blocker và `/compact`); định tuyến và luật gốc tuân theo `AI_RULES.md` và `AGENTS.md` |
 | `omp/hooks/pre/boundary-guard.ts` | Dịch `bash`/`edit`/`apply_patch`/`write`/`ast_edit`/`eval`/MCP filesystem sang payload `Bash`/`Write` (trích cả dòng `+` của `apply_patch` cho R10) rồi gọi `cogain-fast hook omp-guard` (lõi `guard.rs`). Role subagent lấy từ `ctx.agent.name` |
 | `omp/hooks/pre/dispatch-contract.ts` | Chặn `task` tới ba lane viết code khi thiếu recipe/evidence hoặc lệch TASK canonical; `write agent://<handle>` tới handle bất kỳ chỉ validate khi mang explicit contract (canonical hai dòng hoặc fence dispatch-contract), không chặn tin nhắn delta/hỏi đáp tự do |
@@ -123,7 +123,7 @@ Chỉ giữ `trigger: glob` cho các rule thực sự cần gắn tự động t
 Các rule `solution-complexity`, `domain-parity`, `system-update`, `dev-data-seed` dùng `model_decision` để chỉ nạp khi quyết định cần đến thay vì bơm thụ động vào mọi lượt.
 Các mẫu antipattern R10 (`no-zod-uuid`, `no-double-cast-unknown`, ...) thực thi trực tiếp bằng regex/semantic guard trong `agent-registry.json` & `guard.rs` thay vì bơm văn bản thụ động.
 
-Mọi LLM dùng chung duy nhất `AI_RULES.md` và `AGENTS.md` qua hệ thống symlink (`CLAUDE.md`, `GEMINI.md`, `ANTIGRAVITY.md`, `.agent/GEMINI.md` -> `AGENTS.md`; `.omp/RULES.md` -> `../AI_RULES.md`).
+Mọi LLM dùng chung duy nhất `AI_RULES.md` và `AGENTS.md` qua hệ thống symlink (`CLAUDE.md`, `GEMINI.md`, `ANTIGRAVITY.md`, `.agent/GEMINI.md` -> `AGENTS.md`; subagent OMP nhận `AI_RULES.md` qua `omp/rules/subagent-core-rules.md`).
 `AGENTS.md` chỉ tự import `AI_RULES.md`, còn `OPINION.md` chỉ đọc khi luật chưa chốt được quyết định.
 Nguồn chưa đổi và đã có trong context thì không đọc lại.
 Giảm nội dung nguồn không xóa lịch sử phiên đang mở hoặc tự chứng minh mức giảm token; dùng phiên mới để nạp lại context sạch.
@@ -209,7 +209,7 @@ Các tiêu chí đánh giá workflow dưới đây được ghi nhận từ quan
 
 *(Bộ tiêu chí và metric này phục vụ đo lường eval khi được phép; không bịa số đo cụ thể, không thêm evaluator hoặc scripts vào runtime/repo).*
 
-Subagent OMP nhận `AI_RULES.md` qua `.omp/RULES.md`, nhưng không nhận file context tên `AGENTS.md`; nội dung skill tới subagent qua `autoloadSkills` của profile, nên việc code phải giao cho specialist thay vì `task`/`sonic` chung.
+Subagent OMP nhận `AI_RULES.md` qua `.agent/harness/omp/rules/subagent-core-rules.md` (scoped `agents: [...]` ngoài `main`), không nhận `AGENTS.md`; nội dung skill tới subagent qua `autoloadSkills` của profile, nên việc code phải giao cho specialist thay vì `task`/`sonic` chung.
 Sửa header hoặc thân profile không tự cập nhật `.omp/agents/` hay context của phiên đang chạy.
 Installer `bash .agent/scripts/install-harness-wiring.sh` cần user authorization riêng; không tự chạy generation từ yêu cầu sửa source, không sửa tay generated profiles.
 Rollout bảo thủ dùng agent/phiên OMP mới sau generation; không hứa hot reload, behavior mới ở phiên hiện tại hoặc mức tiết kiệm context chưa đo.

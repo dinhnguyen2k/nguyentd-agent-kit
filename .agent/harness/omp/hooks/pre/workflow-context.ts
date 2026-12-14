@@ -537,7 +537,7 @@ function shouldRunToolResultHook(toolName: string, input: unknown): boolean {
 	if (toolName === "bash") {
 		const rec = input && typeof input === "object" ? (input as Record<string, unknown>) : null;
 		const cmd = typeof rec?.command === "string" ? rec.command : "";
-		return /cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|dotnet\s+build|fast-build\.sh|ci-parity\.sh|cogain-fast\s+check-i18n\b|cargo\s+(?:test|build)/.test(cmd);
+		return /cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|fast-build\.sh|dotnet\s+(?:build|test)\b|vitest\b|ci-parity\.sh|cogain-fast(?:\.sh)?\s+check-i18n\b|cargo\s+(?:test|build|check)\b/.test(cmd);
 	}
 	if (toolName === "write") {
 		const rec = input && typeof input === "object" ? (input as Record<string, unknown>) : null;
@@ -682,6 +682,8 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 			if (!shouldRunToolResultHook(event.toolName, event.input)) return;
 			const root = findRepoRoot(ctx.cwd);
 			if (!root) return;
+			const detailsObj = event.details && typeof event.details === "object" ? (event.details as Record<string, unknown>) : null;
+			const exitCode = typeof detailsObj?.exitCode === "number" ? detailsObj.exitCode : null;
 			const res = callOmpLifecycle<{ notices?: unknown }>(root, {
 				op: "tool_result",
 				cwd: ctx.cwd,
@@ -689,16 +691,15 @@ export default function workflowContext(pi: WorkflowHookAPI): void {
 				toolName: event.toolName,
 				input: event.input ?? {},
 				isSub: ctx.agent.kind === "sub",
-				isError: Boolean(event.isError),
+				isError: typeof event.isError === "boolean" ? event.isError : null,
+				...(exitCode !== null ? { exitCode } : {}),
 			});
 			const notices = Array.isArray(res?.notices)
 				? res.notices.filter((n): n is string => typeof n === "string" && n.trim().length > 0)
 				: [];
 			if (notices.length > 0) {
-				const formatted = notices
-					.map(n => (n.startsWith("[PREMISE-CHECK]") ? n : `[ui-ux static audit]\n${n}`))
-					.join("\n\n");
-				return { additionalContext: formatted };
+				// INV-09: Mỗi nơi phát sinh cảnh báo tự giữ nhãn ngữ nghĩa riêng ([PREMISE-CHECK], [ui-ux-ast], ...); adapter không tự gán nhãn UI.
+				return { additionalContext: notices.join("\n\n") };
 			}
 		} catch {
 			/* fail-open */
