@@ -1842,6 +1842,7 @@ fn is_readonly_shell_violation(
             r"|\bcogain-fast(?:\.sh)?\s+xform\b[^\n;|&]*--apply\b",
             r"|\bcogain-fast(?:\.sh)?\s+contract-gen\b[^\n;|&]*--out\b",
             r"|\bcogain-fast(?:\.sh)?\s+docs-sync\b[^\n;|&]*(?:--write|--apply|--fix|\bupdate\b)",
+            r"|\bcogain-fast(?:\.sh)?\s+hook-debt\b[^\n;|&]*(?:\bprune\b|--prune\b)",
             r"|\bcogain-lsp\s+(?:restart|stop)\b",
             r"|(?:ensure-rust-tools|warm-build-cache|fast-build|ci-parity)\.sh\b",
             r"|\bdotnet\s+(?:build|restore|clean|publish|run|watch|format|ef|add|remove|new|pack|nuget|tool)\b",

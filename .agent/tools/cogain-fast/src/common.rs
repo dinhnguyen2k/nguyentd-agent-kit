@@ -214,66 +214,56 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub struct FileLockGuard {
-    lock_path: PathBuf,
+    _file: fs::File,
 }
 
-impl Drop for FileLockGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.lock_path);
+#[cfg(unix)]
+fn try_flock_exclusive_nonblocking(file: &fs::File) -> bool {
+    use std::os::unix::io::AsRawFd;
+    extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
     }
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+    unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) == 0 }
 }
 
-fn is_pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        Path::new(&format!("/proc/{pid}")).exists()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
-    }
+#[cfg(not(unix))]
+fn try_flock_exclusive_nonblocking(_file: &fs::File) -> bool {
+    true
 }
 
-pub fn acquire_file_lock(lock_path: &Path, timeout_ms: u64, stale_ms: u64) -> Result<FileLockGuard, String> {
+/// Khóa tệp loại trừ tương hỗ ở cấp nhân hệ điều hành (`flock(LOCK_EX | LOCK_NB)`).
+/// Bất biến TLA+ (`SessionLifecycleAndDominance.tla` - `InvMutualExclusion`):
+/// - TUYỆT ĐỐI KHÔNG `unlink` tệp `.lock` khi nhả khóa (tránh lỗi split-brain 2 inode song song).
+/// - Khi tiến trình sập (`SIGKILL`/panic), nhân Linux tự thu hồi khóa ngay khi file descriptor đóng (`0` stale lock).
+/// - Mỗi lần `OpenOptions::open` tạo một open file description riêng trong nhân nên khóa an toàn cả đa tiến trình lẫn đa luồng cùng PID.
+pub fn acquire_file_lock(
+    lock_path: &Path,
+    timeout_ms: u64,
+    _stale_ms: u64,
+) -> Result<FileLockGuard, String> {
     if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
     }
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(50));
-    let my_pid = std::process::id();
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .map_err(|e| format!("open lock {}: {e}", lock_path.display()))?;
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(20));
+    let mut sleep_us: u64 = 500;
     loop {
-        match OpenOptions::new().create_new(true).write(true).open(lock_path) {
-            Ok(mut f) => {
-                let _ = write!(f, "{my_pid}");
-                return Ok(FileLockGuard {
-                    lock_path: lock_path.to_path_buf(),
-                });
-            }
-            Err(_) => {
-                // Reclaim stale lock if holder PID is dead or lock file mtime exceeds stale_ms
-                let is_stale = fs::read_to_string(lock_path)
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u32>().ok())
-                    .map(|holder_pid| holder_pid != my_pid && !is_pid_alive(holder_pid))
-                    .unwrap_or(false)
-                    || fs::metadata(lock_path)
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.elapsed().ok())
-                        .map(|age| age > Duration::from_millis(stale_ms.max(1_000)))
-                        .unwrap_or(false);
-                if is_stale {
-                    let _ = fs::remove_file(lock_path);
-                }
-                if Instant::now() >= deadline {
-                    return Err(format!("Timeout acquiring lock {}", lock_path.display()));
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
+        if try_flock_exclusive_nonblocking(&file) {
+            return Ok(FileLockGuard { _file: file });
         }
+        if Instant::now() >= deadline {
+            return Err(format!("Timeout acquiring lock {}", lock_path.display()));
+        }
+        thread::sleep(Duration::from_micros(sleep_us));
+        sleep_us = (sleep_us * 2).min(5_000);
     }
 }
 
@@ -604,11 +594,34 @@ mod common_tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let lock_file = dir.join("test.lock");
-        // Write a guaranteed non-existent dead PID
+        // Write a pre-existing stale lock file from a dead PID -> kernel flock acquires immediately
         fs::write(&lock_file, "999999999").unwrap();
-        let guard = acquire_file_lock(&lock_file, 300, 10_000).expect("dead PID lock must be reclaimed");
+        let guard = acquire_file_lock(&lock_file, 300, 10_000).expect("stale lock file must not block flock");
+        assert!(
+            acquire_file_lock(&lock_file, 40, 10_000).is_err(),
+            "second concurrent acquire while guard held MUST block/timeout (InvMutualExclusion)"
+        );
         drop(guard);
-        assert!(!lock_file.exists());
+        let guard2 = acquire_file_lock(&lock_file, 200, 10_000).expect("lock must release on drop");
+        drop(guard2);
+
+        // Multi-threaded 8x40 RMW stress test proving zero inode split-brain under contention
+        let counter_path = dir.join("counter.txt");
+        fs::write(&counter_path, "0").unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                let lp = &lock_file;
+                let cp = &counter_path;
+                s.spawn(move || {
+                    for _ in 0..40 {
+                        let _g = acquire_file_lock(lp, 5_000, 10_000).unwrap();
+                        let cur: u64 = fs::read_to_string(cp).unwrap().trim().parse().unwrap();
+                        fs::write(cp, format!("{}", cur + 1)).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(fs::read_to_string(&counter_path).unwrap().trim(), "320");
         let _ = fs::remove_dir_all(&dir);
     }
 }

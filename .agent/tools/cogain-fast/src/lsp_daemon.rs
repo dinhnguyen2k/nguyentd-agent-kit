@@ -1056,6 +1056,7 @@ impl DaemonCtx {
         let mut checked: usize = 0;
         let mut warming_files: Vec<String> = Vec::new();
         let mut clean_files: Vec<String> = Vec::new();
+        let mut unsupported_files: Vec<String> = Vec::new();
         for f in files {
             if f.starts_with('-') {
                 errors.push(json!({
@@ -1082,6 +1083,15 @@ impl DaemonCtx {
                 continue;
             }
             let Some(lang) = detect_lang(&rel) else {
+                unsupported_files.push(rel.clone());
+                if !hook_mode {
+                    errors.push(json!({
+                        "file": rel,
+                        "line": 0,
+                        "severity": "error",
+                        "message": format!("Tệp không thuộc phạm vi ngôn ngữ LSP (.cs/.ts/.tsx): {rel}")
+                    }));
+                }
                 continue;
             };
             let srv_res = if hook_mode {
@@ -1172,6 +1182,7 @@ impl DaemonCtx {
             "warming": !warming_files.is_empty(),
             "warmingFiles": warming_files,
             "cleanFiles": clean_files,
+            "unsupportedFiles": unsupported_files,
             "errors": errors
         })
     }
@@ -1605,6 +1616,77 @@ pub fn run_daemon(args: &[String]) -> i32 {
     }
 }
 
+pub(crate) fn expand_cli_file_args(root: &Path, raw_args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in raw_args {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.contains(',')
+            && !Path::new(trimmed).exists()
+            && !root.join(trimmed).exists()
+        {
+            for part in trimmed.split(',') {
+                let p = part.trim();
+                if !p.is_empty() {
+                    out.push(p.to_string());
+                }
+            }
+        } else {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+/// INV-10 (Zero Silent Pass): `cogain-lsp check` chỉ được PASS khi `ok == true`, `warming == false`,
+/// `errors` rỗng VÀ tập `cleanFiles` phủ 100% tập tệp yêu cầu (`R != empty && R <= C`).
+pub(crate) fn verify_lsp_cli_check_coverage(
+    root: &Path,
+    requested_files: &[String],
+    resp: &Value,
+) -> Result<(), String> {
+    if requested_files.is_empty() {
+        return Err("Danh sách tệp yêu cầu rỗng.".to_string());
+    }
+    if resp.get("ok").and_then(|x| x.as_bool()) != Some(true) {
+        return Err("Daemon không xác nhận `ok: true`.".to_string());
+    }
+    if resp.get("warming").and_then(|x| x.as_bool()) == Some(true) {
+        return Err("Warm LSP đang khởi động/re-index (INCOMPLETE, chưa thể xác nhận PASS).".to_string());
+    }
+    if resp
+        .get("errors")
+        .and_then(|e| e.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false)
+    {
+        return Err("Phản hồi có lỗi chẩn đoán.".to_string());
+    }
+    let clean_set: std::collections::HashSet<String> = resp
+        .get("cleanFiles")
+        .and_then(|c| c.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str())
+                .map(|s| s.replace('\\', "/"))
+                .collect()
+        })
+        .unwrap_or_default();
+    for req in requested_files {
+        let abs = if Path::new(req).is_absolute() {
+            PathBuf::from(req)
+        } else {
+            root.join(req)
+        };
+        let rel = to_posix_rel(root, &abs);
+        if !clean_set.contains(&rel) {
+            return Err(format!("Thiếu bằng chứng cleanFiles cho '{rel}' (INV-10 coverage mismatch)."));
+        }
+    }
+    Ok(())
+}
+
 pub fn run_cli(args: &[String]) -> i32 {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
     if sub == "-h" || sub == "--help" {
@@ -1631,6 +1713,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
     let root = resolve_target_root(None)
         .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let mut requested_check_files: Vec<String> = Vec::new();
     let out = match sub {
         "status" => http_call(port, "GET", "/status", None, 3000),
         "restart" => http_call(port, "POST", "/restart", Some(&json!({})), 5000),
@@ -1643,7 +1726,12 @@ pub fn run_cli(args: &[String]) -> i32 {
                 eprintln!("✖ Thiếu danh sách tệp cần kiểm tra. Dùng: cogain-lsp check <file1> [file2...]");
                 return EXIT_INVALID_ARGS;
             }
-            let files: Vec<String> = args[1..].to_vec();
+            let files = expand_cli_file_args(&root, &args[1..]);
+            if files.is_empty() {
+                eprintln!("✖ Thiếu danh sách tệp cần kiểm tra. Dùng: cogain-lsp check <file1> [file2...]");
+                return EXIT_INVALID_ARGS;
+            }
+            requested_check_files = files.clone();
             http_call(
                 port,
                 "POST",
@@ -1688,10 +1776,16 @@ pub fn run_cli(args: &[String]) -> i32 {
     match out {
         Ok(v) => {
             println!("{}", serde_json::to_string_pretty(&v).unwrap());
-            if v.get("ok").and_then(|x| x.as_bool()) == Some(false) {
-                EXIT_FAIL
-            } else {
+            if sub == "check" {
+                if let Err(reason) = verify_lsp_cli_check_coverage(&root, &requested_check_files, &v) {
+                    eprintln!("✖ [cogain-lsp check] {reason}");
+                    return EXIT_FAIL;
+                }
                 EXIT_OK
+            } else if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                EXIT_OK
+            } else {
+                EXIT_FAIL
             }
         }
         Err(e) => {
@@ -1929,5 +2023,63 @@ mod tests {
         // Single-pass decoding must NOT double-decode `%2520` into space
         let literal_pct_path = Path::new("/repo/a%20literal.ts");
         assert_eq!(uri_to_path(&path_to_uri(literal_pct_path)), literal_pct_path);
+    }
+
+    #[test]
+    fn lsp_cli_splits_comma_separated_file_arguments_preserving_literal_existing_files() {
+        // Bất biến INV-100X-LSP-01: `cogain-lsp check f1.cs,f2.cs` (mẫu subagent gọi đồng dạng `verify --files`)
+        // bắt buộc tách sạch danh sách tệp nhưng vẫn giữ nguyên tên tệp thật có dấu phẩy trên đĩa.
+        let tmp = std::env::temp_dir().join(format!("cogain-lsp-args-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let literal_comma = "weird,name.cs";
+        fs::write(tmp.join(literal_comma), "class Weird {}\n").unwrap();
+
+        let expanded = expand_cli_file_args(
+            &tmp,
+            &[
+                "backend/src/Services/HR/A.cs,backend/src/Services/HR/B.cs".to_string(),
+                literal_comma.to_string(),
+                "frontend/hrm/src/x.tsx, frontend/hrm/src/y.tsx".to_string(),
+            ],
+        );
+        let _ = fs::remove_dir_all(&tmp);
+        assert_eq!(
+            expanded,
+            vec![
+                "backend/src/Services/HR/A.cs",
+                "backend/src/Services/HR/B.cs",
+                "weird,name.cs",
+                "frontend/hrm/src/x.tsx",
+                "frontend/hrm/src/y.tsx",
+            ]
+        );
+
+        // INV-10 Zero Silent Pass property checks:
+        let root_p = Path::new("/repo/workspace");
+        let req = vec!["a.cs".to_string(), "b.cs".to_string()];
+        assert!(verify_lsp_cli_check_coverage(root_p, &req, &json!({})).is_err());
+        assert!(verify_lsp_cli_check_coverage(root_p, &req, &json!({"ok": true, "checked": 0, "cleanFiles": []})).is_err());
+        assert!(
+            verify_lsp_cli_check_coverage(root_p, &req, &json!({"ok": true, "checked": 1, "cleanFiles": ["a.cs"]})).is_err(),
+            "INV-10: partial coverage (1 of 2 files) must NEVER silently pass!"
+        );
+        assert!(
+            verify_lsp_cli_check_coverage(
+                root_p,
+                &req,
+                &json!({"ok": true, "warming": true, "checked": 2, "cleanFiles": ["a.cs", "b.cs"]})
+            )
+            .is_err(),
+            "INV-10: warming=true must NEVER pass!"
+        );
+        assert!(
+            verify_lsp_cli_check_coverage(
+                root_p,
+                &req,
+                &json!({"ok": true, "warming": false, "checked": 2, "cleanFiles": ["a.cs", "b.cs"], "errors": []})
+            )
+            .is_ok()
+        );
     }
 }

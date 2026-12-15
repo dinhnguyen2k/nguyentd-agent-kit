@@ -43,7 +43,7 @@ function shouldRunToolResultHook(toolName: string, input: unknown): boolean {
 	if (toolName === "edit" || toolName === "apply_patch" || toolName === "ast_edit" || /^mcp_+filesystem_+/i.test(toolName)) return true;
 	if (toolName === "bash") {
 		const cmd = typeof (input as { command?: unknown } | null)?.command === "string" ? String((input as { command: string }).command) : "";
-		return /cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|fast-build\.sh|dotnet\s+(?:build|test)\b|vitest\b|ci-parity\.sh|cogain-fast(?:\.sh)?\s+(?:check-i18n|verify)\b|cargo\s+(?:test|build|check)\b/.test(cmd);
+		return /cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|fast-build\.sh|dotnet\s+(?:build|test)\b|vitest\b|ci-parity\.sh|cogain-fast(?:\.sh)?\s+(?:check-i18n|verify|validate-system|gitlab-mr\s+(?:verify-gate|submit))\b|(?:bash|sh)\s+-n\b|(?:node|bun)\s+(?:--[A-Za-z0-9_=-]+\s+)*(?:-e|--eval)\b|python3?\s+-c\b|cargo\s+(?:test|build|check)\b/.test(cmd);
 	}
 	if (toolName === "write") {
 		const p = typeof (input as { path?: unknown } | null)?.path === "string" ? String((input as { path: string }).path) : "";
@@ -75,19 +75,21 @@ export default function workflowContext(pi: any): void {
 	pi.on("before_agent_start", (event: any, ctx: any) => {
 		if (ctx.agent?.name === "advisor") return;
 		let warning = "";
+		let turnNotices: string[] = [];
 		let autoBrief = "";
 		if (ctx.agent?.kind === "main" && event.reason !== "revive" && typeof event.prompt === "string" && event.prompt.trim()) {
 			auditWaves = 0;
 			askWarned = false;
 			const root = findRepoRoot(ctx.cwd);
 			if (root) {
-				const res = callRustHook<{ concurrentWarning?: string }>(root, "omp-lifecycle", {
+				const res = callRustHook<{ concurrentWarning?: string; notices?: string[] }>(root, "omp-lifecycle", {
 					op: "reset_turn",
 					cwd: ctx.cwd,
 					sessionId: ctx.sessionManager?.getSessionId?.() || "omp-main",
 					userPrompt: event.prompt,
 				});
 				if (res?.concurrentWarning) warning = res.concurrentWarning.trim();
+				if (Array.isArray(res?.notices)) turnNotices = res.notices.map(s => String(s).trim()).filter(Boolean);
 			}
 		} else if (ctx.agent?.kind === "sub" && event.reason !== "revive" && !subBriefed && typeof event.prompt === "string" && event.prompt.trim()) {
 			subBriefed = true;
@@ -115,7 +117,7 @@ export default function workflowContext(pi: any): void {
 		}
 		if (event.reason === "revive") return;
 		const hasMarker = Array.isArray(event.systemPrompt) && event.systemPrompt.some((b: unknown) => typeof b === "string" && b.includes(LIFECYCLE_MARKER));
-		const extra = [...(hasMarker ? [] : [LIFECYCLE_BLOCK]), ...(warning ? [warning] : []), ...(autoBrief ? [autoBrief] : [])];
+		const extra = [...(hasMarker ? [] : [LIFECYCLE_BLOCK]), ...(warning ? [warning] : []), ...turnNotices, ...(autoBrief ? [autoBrief] : [])];
 		return extra.length > 0 ? { systemPrompt: [...(event.systemPrompt ?? []), ...extra] } : undefined;
 	});
 

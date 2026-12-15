@@ -1074,6 +1074,9 @@ Cách dùng:
         collect_matching_ocelot_keys(&root, &query_tokens)
     };
     let error_history = collect_matching_errors_md(&root, &query_tokens, &ratchet_refs);
+    let matched_rels_vec: Vec<String> = matched_rels.iter().cloned().collect();
+    let learned_invariants =
+        crate::error_log::query_active_learned_invariants(&root, &matched_rels_vec, false, 4);
 
     let recent_commits: Vec<String> = {
         let mut git_targets: Vec<String> = matched_paths
@@ -1136,6 +1139,7 @@ Cách dùng:
                 "external_callers": external_callers,
                 "recent_commits": recent_commits,
                 "error_history": error_history,
+                "learned_invariants": learned_invariants,
             }))
             .unwrap()
         );
@@ -1146,6 +1150,13 @@ Cách dùng:
             total_files,
             total_lines
         );
+        if !learned_invariants.is_empty() {
+            println!("## [ACTIVE LEARNED INVARIANTS] ({})", learned_invariants.len());
+            for inv in &learned_invariants {
+                println!("  - {inv}");
+            }
+            println!();
+        }
         if !ratchet_findings.is_empty() {
             println!("## [STATIC RATCHET VIOLATIONS] ({})", ratchet_findings.len());
             for f in &ratchet_findings {
@@ -1879,7 +1890,7 @@ pub fn compile_subagent_auto_briefing(root: &Path, role: &str, prompt: &str) -> 
 
     static FILE_TOKEN_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let file_re = FILE_TOKEN_RE.get_or_init(|| {
-        Regex::new(r"((?:backend|frontend)/[A-Za-z0-9_./$-]+\.(?:cs|ts|tsx|proto|cjs|js|json))")
+        Regex::new(r"((?:backend|frontend)/[A-Za-z0-9_./$-]+\.(?:tsx|ts|cs|proto|cjs|mjs|js|json|sh)\b)")
             .unwrap()
     });
     let mut target_rels: Vec<String> = Vec::new();
@@ -2028,6 +2039,14 @@ pub fn compile_subagent_auto_briefing(root: &Path, role: &str, prompt: &str) -> 
         lines_out.push("- Cầu nối hợp đồng BE -> FE:".to_string());
         lines_out.extend(cs_dto_hints);
     }
+    let learned_invariants =
+        crate::error_log::query_active_learned_invariants(root, &target_rels, false, 3);
+    if !learned_invariants.is_empty() {
+        lines_out.push("- Bất biến đã học liên quan trực tiếp (FEEDBACK.jsonl):".to_string());
+        for inv in learned_invariants {
+            lines_out.push(format!("  * {inv}"));
+        }
+    }
     if !ratchet_alerts.is_empty() {
         lines_out.push("- Cảnh báo bất biến tĩnh hiện có trên tệp mục tiêu:".to_string());
         lines_out.extend(ratchet_alerts);
@@ -2172,8 +2191,8 @@ Cách dùng:
             }
         }
         if do_push {
-            let st = Command::new("git").arg("-C").arg(&root).arg("push").status();
-            if !st.map(|s| s.success()).unwrap_or(false) {
+            if let Err(err) = crate::gitlab::run_git_network_bounded_in(Some(&root), &["push"], 90, 2) {
+                eprintln!("✖ ship git push thất bại: {err}");
                 return EXIT_FAIL;
             }
         }

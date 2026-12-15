@@ -4415,6 +4415,285 @@ fn validate_no_unbounded_loop_and_timeout_regressions(ctx: &mut ValidatorCtx) {
     }
 }
 
+fn strip_shell_strings_params_and_comments(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    let mut in_sq = false;
+    let mut in_dq = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_sq {
+            if b == b'\'' {
+                in_sq = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_dq {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_dq = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            i += 2;
+            continue;
+        }
+        if b == b'\'' {
+            in_sq = true;
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_dq = true;
+            i += 1;
+            continue;
+        }
+        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            break;
+        }
+        if b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+            let mut depth = 1usize;
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'{' {
+                    depth += 1;
+                } else if bytes[i] == b'}' {
+                    depth -= 1;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        out.push(b as char);
+        i += 1;
+    }
+    out
+}
+
+pub(crate) fn find_shell_errexit_tail_traps(rel_path: &str, content: &str) -> Vec<String> {
+    static SET_E_RE: OnceLock<Regex> = OnceLock::new();
+    static FN_HDR_RE: OnceLock<Regex> = OnceLock::new();
+    let set_e_re = SET_E_RE.get_or_init(|| {
+        Regex::new(r"^\s*set\s+(?:-[A-Za-z]*e[A-Za-z]*(?:\s|$)|-o\s+errexit\b)").unwrap()
+    });
+    let fn_hdr_re = FN_HDR_RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(\))?\s*\{\s*(?:#.*)?$").unwrap()
+    });
+
+    if !content.lines().any(|l| set_e_re.is_match(l)) {
+        return Vec::new();
+    }
+
+    struct ActiveFn {
+        name: String,
+        entry_depth: i32,
+        last_stmt: Option<(usize, String)>,
+    }
+
+    let mut errors = Vec::new();
+    let mut brace_depth: i32 = 0;
+    let mut stack: Vec<ActiveFn> = Vec::new();
+
+    for (idx, raw_line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(cap) = fn_hdr_re.captures(raw_line) {
+            let fn_name = cap[1].to_string();
+            // Reject control keywords like `else {` if ever written
+            if !matches!(fn_name.as_str(), "if" | "else" | "elif" | "while" | "for" | "case" | "then" | "do") {
+                stack.push(ActiveFn {
+                    name: fn_name,
+                    entry_depth: brace_depth,
+                    last_stmt: None,
+                });
+                brace_depth += 1;
+                continue;
+            }
+        }
+
+        let skeleton = strip_shell_strings_params_and_comments(raw_line);
+        let opens = skeleton.chars().filter(|&c| c == '{').count() as i32;
+        let closes = skeleton.chars().filter(|&c| c == '}').count() as i32;
+        let next_depth = brace_depth + opens - closes;
+
+        while let Some(top) = stack.last() {
+            if next_depth <= top.entry_depth {
+                let finished = stack.pop().unwrap();
+                // Nếu trên cùng dòng đóng `}` có câu lệnh phía trước `; }`, xét phần trước `}`
+                let candidate = if trimmed != "}" && trimmed.ends_with('}') {
+                    let before_brace = trimmed.trim_end_matches('}').trim().trim_end_matches(';').trim();
+                    if !before_brace.is_empty() {
+                        Some((line_no, before_brace.to_string()))
+                    } else {
+                        finished.last_stmt
+                    }
+                } else {
+                    finished.last_stmt
+                };
+                if let Some((stmt_line, stmt)) = candidate {
+                    let s = stmt.trim();
+                    let starts_cond = s.starts_with("[ ")
+                        || s.starts_with("[[ ")
+                        || s.starts_with("(( ")
+                        || s.starts_with("test ");
+                    if starts_cond && s.contains("&&") && !s.contains("||") {
+                        errors.push(format!(
+                            "{rel_path}:{stmt_line}: INV-SH-ERREXIT-01 vi phạm trong hàm `{}()` - câu lệnh cuối hàm `{s}` trả mã thoát 1 khi điều kiện sai, làm sập script dưới `set -e`; hãy đổi sang `if ...; then ...; fi` hoặc thêm `return 0`.",
+                            finished.name
+                        ));
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+
+        brace_depth = next_depth.max(0);
+        if let Some(top) = stack.last_mut() {
+            if trimmed != "}" {
+                top.last_stmt = Some((line_no, skeleton.trim().to_string()));
+            }
+        }
+    }
+    errors
+}
+
+fn validate_feedback_ledger_on_root(
+    root: &Path,
+) -> (Vec<String>, Vec<String>) {
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
+    if !fb_path.is_file() {
+        return (errors, warnings);
+    }
+    let (records, malformed) = match crate::error_log::read_feedback_records_pub(&fb_path) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.push(format!(".planning/errors/FEEDBACK.jsonl: {e}"));
+            return (errors, warnings);
+        }
+    };
+    if malformed > 0 {
+        errors.push(format!(
+            ".planning/errors/FEEDBACK.jsonl: chứa {malformed} dòng JSONL không hợp lệ (INV-LEARN-03)"
+        ));
+    }
+    for rec in &records {
+        let id = rec.get("id").and_then(|v| v.as_str()).unwrap_or("?");
+        let status = rec.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        let rk = rec.get("recurrence_key").and_then(|v| v.as_str()).unwrap_or("");
+        let is_repeated = rec.get("repeated").and_then(|v| v.as_bool()).unwrap_or(false);
+
+        if status == "open"
+            && (rk.starts_with("auto-") || rk.starts_with("escaped-sibling-repair:"))
+        {
+            warnings.push(format!(
+                ".planning/errors/FEEDBACK.jsonl ({id}): bản ghi tự động '{rk}' đang ở trạng thái open chưa được chuẩn hóa/khóa L0-L3 (INV-LEARN-03)"
+            ));
+        }
+
+        if status != "done" {
+            continue;
+        }
+        let layer = rec.get("layer").and_then(|v| v.as_str()).unwrap_or("");
+        if layer == "task-local" {
+            continue;
+        }
+        if layer.is_empty() {
+            errors.push(format!(
+                ".planning/errors/FEEDBACK.jsonl ({id}): bản ghi done thiếu trường layer"
+            ));
+            continue;
+        }
+        let ct = rec
+            .get("control")
+            .and_then(|c| c.get("type"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let cref = rec
+            .get("control")
+            .and_then(|c| c.get("ref"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if is_repeated {
+            let is_prose = layer == "L4"
+                || matches!(ct, "skill" | "rule" | "opinion" | "exemplar" | "none" | "");
+            if is_prose {
+                errors.push(format!(
+                    ".planning/errors/FEEDBACK.jsonl ({id}): lỗi lặp (repeated=true, key='{rk}') CẤM đóng ở L4/văn bản (layer={layer}, control.type={ct}) [INV-LEARN-03]"
+                ));
+                continue;
+            }
+            let proof_ok = rec
+                .get("control")
+                .and_then(|c| c.get("effectiveness_proof"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.trim().chars().count() >= 8);
+            if !proof_ok {
+                errors.push(format!(
+                    ".planning/errors/FEEDBACK.jsonl ({id}): lỗi lặp (repeated=true, key='{rk}') đóng ở {layer} thiếu control.effectiveness_proof [INV-LEARN-03]"
+                ));
+            }
+        }
+        if ct != "none" && !ct.is_empty() {
+            if let Err(err) = crate::error_log::verify_control_ref_with_policy(
+                root,
+                layer,
+                ct,
+                cref,
+                is_repeated,
+            ) {
+                errors.push(format!(
+                    ".planning/errors/FEEDBACK.jsonl ({id}, key='{rk}'): {err} [INV-LEARN-03]"
+                ));
+            }
+        }
+    }
+    (errors, warnings)
+}
+
+fn validate_feedback_ledger(ctx: &mut ValidatorCtx) {
+    if ctx.is_standalone_kit {
+        return;
+    }
+    let (errs, warns) = validate_feedback_ledger_on_root(&ctx.root);
+    ctx.errors.extend(errs);
+    ctx.warnings.extend(warns);
+}
+
+fn validate_shell_errexit_safety(ctx: &mut ValidatorCtx) {
+    let mut sh_files = Vec::new();
+    let scripts_dir = ctx.root.join(".agent/scripts");
+    if scripts_dir.is_dir() {
+        sh_files.extend(walk_matching(&scripts_dir, &|p| has_ext(p, ".sh")));
+    }
+    for local_runner in ["backend/fast-build.sh", "frontend/fast-check.sh"] {
+        let p = ctx.root.join(local_runner);
+        if p.is_file() {
+            sh_files.push(p);
+        }
+    }
+    for path in sh_files {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            let rel = ctx.rel(&path);
+            for err in find_shell_errexit_tail_traps(&rel, &raw) {
+                ctx.errors.push(err);
+            }
+        }
+    }
+}
+
 fn validate_repo_internal(
     root: &Path,
     write_catalog: bool,
@@ -4444,6 +4723,8 @@ fn validate_repo_internal(
     validate_cli_security_gates(&mut ctx);
     validate_ast_ratchets_and_agy_tools(&mut ctx);
     validate_no_unbounded_loop_and_timeout_regressions(&mut ctx);
+    validate_shell_errexit_safety(&mut ctx);
+    validate_feedback_ledger(&mut ctx);
 
     if write_catalog {
         if let Err(e) = write_catalog_file(&ctx.root, &ctx.skills, governance.as_ref()) {
@@ -4843,5 +5124,140 @@ mod tests {
             "INV-100X-05 must catch false positive on shared platform exemplar: {:?}",
             red_ctx.errors
         );
+    }
+
+    #[test]
+    fn shell_errexit_tail_trap_catches_remove_active_pid_bug_and_passes_fixed() {
+        // Bất biến INV-SH-ERREXIT-01: Khóa cứng lỗi `[ ${#next[@]} -gt 0 ] && ...` ở dòng cuối hàm dưới `set -euo pipefail`
+        // (gây sập `frontend/fast-check.sh` ở nhánh song song `APPS_TO_CHECK > 1` dù tsgo & vite đều PASS).
+        let broken_sh = r#"#!/usr/bin/env bash
+set -euo pipefail
+
+remove_active_pid() {
+    local target="$1"
+    local next=() p
+    for p in "${ACTIVE_CHILD_PIDS[@]:-}"; do
+        [ -n "$p" ] && [ "$p" != "$target" ] && next+=("$p")
+    done
+    ACTIVE_CHILD_PIDS=()
+    [ ${#next[@]} -gt 0 ] && ACTIVE_CHILD_PIDS=("${next[@]}")
+}
+"#;
+        let errs = find_shell_errexit_tail_traps("frontend/fast-check.sh", broken_sh);
+        assert_eq!(errs.len(), 1, "RED: broken remove_active_pid must be caught: {errs:?}");
+        assert!(errs[0].contains("INV-SH-ERREXIT-01"));
+        assert!(errs[0].contains("remove_active_pid()"));
+
+        let fixed_sh = r#"#!/usr/bin/env bash
+set -euo pipefail
+
+remove_active_pid() {
+    local target="$1"
+    local next=() p
+    for p in "${ACTIVE_CHILD_PIDS[@]:-}"; do
+        if [ -n "$p" ] && [ "$p" != "$target" ]; then
+            next+=("$p")
+        fi
+    done
+    ACTIVE_CHILD_PIDS=()
+    if [ ${#next[@]} -gt 0 ]; then
+        ACTIVE_CHILD_PIDS=("${next[@]}")
+    fi
+    return 0
+}
+"#;
+        let fixed_errs = find_shell_errexit_tail_traps("frontend/fast-check.sh", fixed_sh);
+        assert!(fixed_errs.is_empty(), "GREEN: fixed function must pass with 0 errors: {fixed_errs:?}");
+    }
+
+    #[test]
+    fn inv_learn_03_validate_feedback_ledger_catches_missing_symbol_and_l4_repeated() {
+        let g = TempDirGuard::new("cogain-val-fb-ledger-").unwrap();
+        let root = g.path();
+        fs::create_dir_all(root.join(".planning/errors")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/guard_impl.rs"), "pub fn real_invariant_guard() {}\n").unwrap();
+        fs::write(root.join("NOTES.md"), "# Prose\n").unwrap();
+
+        let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
+
+        // RED 1: control.ref points to existing file but NON-EXISTENT `#symbol` + RED 2: repeated=true closed at L4
+        let bad_sym = json!({
+            "v": 1,
+            "id": "FB-20261215-01",
+            "at": "2026-12-15T01:00:00Z",
+            "source": "user-correction",
+            "escaped": true,
+            "repeated": true,
+            "recurrence_key": "rk-missing-symbol",
+            "status": "done",
+            "layer": "L2",
+            "control": {
+                "type": "property-test",
+                "ref": "src/guard_impl.rs#deleted_or_fake_function",
+                "effectiveness_proof": "Nếu xóa hàm này thì validate-system phải bắt đỏ ngay lập tức"
+            }
+        });
+        let bad_l4 = json!({
+            "v": 1,
+            "id": "FB-20261215-02",
+            "at": "2026-12-15T02:00:00Z",
+            "source": "user-correction",
+            "escaped": true,
+            "repeated": true,
+            "recurrence_key": "rk-prose-close",
+            "status": "done",
+            "layer": "L4",
+            "control": {
+                "type": "rule",
+                "ref": "NOTES.md",
+                "effectiveness_proof": "Chỉ ghi văn bản"
+            }
+        });
+        let open_auto = json!({
+            "v": 1,
+            "id": "FB-20261215-03",
+            "at": "2026-12-15T03:00:00Z",
+            "source": "user-correction",
+            "escaped": true,
+            "repeated": true,
+            "recurrence_key": "auto-orphan-draft",
+            "status": "open",
+            "layer": null,
+            "control": null
+        });
+        fs::write(
+            &fb_path,
+            format!("{bad_sym}\n{bad_l4}\n{open_auto}\n"),
+        )
+        .unwrap();
+
+        let (errs, warns) = validate_feedback_ledger_on_root(root);
+        assert_eq!(errs.len(), 2, "RED: fake #symbol and L4 repeated close must both fail: {errs:?}");
+        assert!(errs.iter().any(|e| e.contains("deleted_or_fake_function")));
+        assert!(errs.iter().any(|e| e.contains("CẤM đóng ở L4")));
+        assert_eq!(warns.len(), 1, "Orphaned open auto-* draft must emit warning: {warns:?}");
+
+        // GREEN: real #symbol + L2 + effectiveness_proof
+        let good = json!({
+            "v": 1,
+            "id": "FB-20261215-01",
+            "at": "2026-12-15T01:00:00Z",
+            "source": "user-correction",
+            "escaped": true,
+            "repeated": true,
+            "recurrence_key": "rk-verified-symbol",
+            "status": "done",
+            "layer": "L2",
+            "control": {
+                "type": "property-test",
+                "ref": "src/guard_impl.rs#real_invariant_guard",
+                "effectiveness_proof": "Đưa lỗi cũ quay lại làm real_invariant_guard fail ngay"
+            }
+        });
+        fs::write(&fb_path, format!("{good}\n")).unwrap();
+        let (g_errs, g_warns) = validate_feedback_ledger_on_root(root);
+        assert!(g_errs.is_empty(), "GREEN must have 0 errors: {g_errs:?}");
+        assert!(g_warns.is_empty(), "GREEN must have 0 warnings: {g_warns:?}");
     }
 }

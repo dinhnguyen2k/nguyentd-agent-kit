@@ -213,18 +213,34 @@ fn save_agy_conv_state(root: &Path, conv_id: &str, val: &Value) {
     let _ = crate::common::atomic_write_bytes(&p, &bytes);
 }
 
-fn cache_agy_conv_role(root: &Path, conv_id: &str, role: &str, worker_name: Option<&str>) {
+fn agy_conv_lock_path(root: &Path, conv_id: &str) -> PathBuf {
+    root.join(AGY_SESSIONS_DIR_REL)
+        .join(format!(".{}.lock", safe_session_filename(conv_id)))
+}
+
+fn mutate_agy_conv_state<F, R>(root: &Path, conv_id: &str, f: F) -> R
+where
+    F: FnOnce(&mut Map<String, Value>) -> R,
+{
+    let lock_p = agy_conv_lock_path(root, conv_id);
+    let _guard = crate::common::acquire_file_lock(&lock_p, 2_000, 15_000).ok();
     let mut state = load_agy_conv_state(root, conv_id);
     if !state.is_object() {
-        state = json!({});
+        state = json!({ "usedSwarmNames": [] });
     }
-    let obj = state.as_object_mut().unwrap();
-    obj.insert("role".to_string(), json!(role));
-    obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
-    if let Some(wn) = worker_name {
-        obj.insert("workerName".to_string(), json!(wn));
-    }
+    let out = f(state.as_object_mut().unwrap());
     save_agy_conv_state(root, conv_id, &state);
+    out
+}
+
+fn cache_agy_conv_role(root: &Path, conv_id: &str, role: &str, worker_name: Option<&str>) {
+    mutate_agy_conv_state(root, conv_id, |obj| {
+        obj.insert("role".to_string(), json!(role));
+        obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
+        if let Some(wn) = worker_name {
+            obj.insert("workerName".to_string(), json!(wn));
+        }
+    });
 }
 
 fn clean_agy_transcript_arg_str(val: Option<&Value>) -> String {
@@ -441,14 +457,16 @@ fn resolve_agy_conversation_role(root: &Path, conv_id: &str) -> Option<String> {
             None
         }
         Some((role, wname)) => {
-            cache_agy_conv_role(root, conv_id, &role, wname.as_deref());
-            if let Some(ref pcid) = parent_opt {
-                let mut st = load_agy_conv_state(root, conv_id);
-                if let Some(obj) = st.as_object_mut() {
-                    obj.insert("parentCid".to_string(), json!(pcid));
-                    save_agy_conv_state(root, conv_id, &st);
+            mutate_agy_conv_state(root, conv_id, |obj| {
+                obj.insert("role".to_string(), json!(&role));
+                obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
+                if let Some(ref wn) = wname {
+                    obj.insert("workerName".to_string(), json!(wn));
                 }
-            }
+                if let Some(ref pcid) = parent_opt {
+                    obj.insert("parentCid".to_string(), json!(pcid));
+                }
+            });
             Some(role)
         }
         None => None,
@@ -1010,6 +1028,54 @@ fn extract_bg_task_id(output: &str) -> Option<String> {
         .map(|m| m.as_str().to_string())
 }
 
+fn extract_user_request_tag_inner(raw: &str) -> String {
+    if let Some((_, after_open)) = raw.split_once("<USER_REQUEST>") {
+        if let Some((inner, _)) = after_open.split_once("</USER_REQUEST>") {
+            return inner.trim().to_string();
+        }
+    }
+    raw.trim().to_string()
+}
+
+fn extract_latest_agy_user_turn(
+    conv_id: &str,
+    override_transcript: Option<&str>,
+) -> Option<(Option<u64>, String, String)> {
+    let path = if let Some(ov) = override_transcript.filter(|s| !s.trim().is_empty()) {
+        PathBuf::from(ov)
+    } else {
+        if conv_id.is_empty() || conv_id == "default" {
+            return None;
+        }
+        let home = std::env::var("HOME").ok()?;
+        PathBuf::from(home)
+            .join(".gemini/antigravity-cli/brain")
+            .join(conv_id)
+            .join(".system_generated/logs/transcript.jsonl")
+    };
+    for line in read_transcript_tail_lines(&path, 128 * 1024).into_iter().rev() {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if v.get("type").and_then(|x| x.as_str()) != Some("USER_INPUT") {
+            continue;
+        }
+        if let Some(src) = v.get("source").and_then(|x| x.as_str()) {
+            if src != "USER_EXPLICIT" {
+                continue;
+            }
+        }
+        let step_idx = v.get("step_index").and_then(|x| x.as_u64());
+        let content = v.get("content").and_then(|x| x.as_str()).unwrap_or("");
+        let extracted = extract_user_request_tag_inner(content);
+        if !extracted.is_empty() {
+            let digest = crate::common::sha256_hex(line.as_bytes());
+            return Some((step_idx, digest[..16].to_string(), extracted));
+        }
+    }
+    None
+}
+
 fn read_last_assistant_text_from_transcript(conv_id: &str) -> String {
     if conv_id.is_empty() {
         return String::new();
@@ -1225,12 +1291,11 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 {
                     bind_session_parent(&root, child_cid, conv_id);
                     if is_known_role(tn) {
-                        cache_agy_conv_role(&root, child_cid, tn, None);
-                        let mut st = load_agy_conv_state(&root, child_cid);
-                        if let Some(obj) = st.as_object_mut() {
+                        mutate_agy_conv_state(&root, child_cid, |obj| {
+                            obj.insert("role".to_string(), json!(tn));
                             obj.insert("parentCid".to_string(), json!(conv_id));
-                            save_agy_conv_state(&root, child_cid, &st);
-                        }
+                            obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
+                        });
                     }
                 }
             }
@@ -1248,25 +1313,20 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                         let names = compute_swarm_names(&args);
                         if !names.is_empty() {
                             record_session_swarm_active(&root, conv_id, &names, true);
-                            let mut state = load_agy_conv_state(&root, conv_id);
-                            if !state.is_object() {
-                                state = json!({});
-                            }
-                            if let Some(arr) = state
-                                .as_object_mut()
-                                .unwrap()
-                                .entry("usedSwarmNames")
-                                .or_insert_with(|| json!([]))
-                                .as_array_mut()
-                            {
-                                for n in names {
-                                    if !arr.iter().any(|v| v.as_str() == Some(&n)) {
-                                        arr.push(json!(n));
+                            mutate_agy_conv_state(&root, conv_id, |obj| {
+                                if let Some(arr) = obj
+                                    .entry("usedSwarmNames")
+                                    .or_insert_with(|| json!([]))
+                                    .as_array_mut()
+                                {
+                                    for n in names {
+                                        if !arr.iter().any(|v| v.as_str() == Some(&n)) {
+                                            arr.push(json!(n));
+                                        }
                                     }
                                 }
-                            }
-                            state["updatedAt"] = json!(now_ms() as u64);
-                            save_agy_conv_state(&root, conv_id, &state);
+                                obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
+                            });
                         }
                     }
                 } else if sw_action.eq_ignore_ascii_case("kill") {
@@ -1370,8 +1430,13 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 let lsp_targets: Vec<String> = touched_files
                     .iter()
                     .filter(|p| {
-                        let l = p.to_ascii_lowercase();
-                        l.ends_with(".ts") || l.ends_with(".tsx") || l.ends_with(".cs")
+                        let Some(rel) = crate::lifecycle::resolve_repo_rel_edit_path(&root, p)
+                        else {
+                            return false;
+                        };
+                        let l = rel.to_ascii_lowercase();
+                        ((l.ends_with(".ts") || l.ends_with(".tsx")) && l.starts_with("frontend/"))
+                            || (l.ends_with(".cs") && l.starts_with("backend/"))
                     })
                     .cloned()
                     .collect();
@@ -1424,6 +1489,45 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
             json!({})
         }
         "PreInvocation" => {
+            // Đồng bộ vòng học liên tục trên AGY Main: tự động bắt lượt USER_INPUT mới từ transcript (hoặc payload.userPrompt)
+            // trước khi rút hàng đợi pendingNotices để tiêm ngay [AUTO-RATCHET] ở Turn 0.
+            let is_subagent = resolve_agy_conversation_role(&root, conv_id).is_some();
+            if !is_subagent {
+                if let Some(direct_prompt) = payload
+                    .get("userPrompt")
+                    .or_else(|| payload.get("prompt"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    reset_session_turn_counters(&root, conv_id, Some(direct_prompt));
+                } else {
+                    let ov_transcript = payload.get("transcriptPath").and_then(|v| v.as_str());
+                    if let Some((step_idx_opt, step_hash, prompt_text)) =
+                        extract_latest_agy_user_turn(conv_id, ov_transcript)
+                    {
+                        let is_new_turn = mutate_agy_conv_state(&root, conv_id, |obj| {
+                            let last_idx = obj.get("lastUserStepIndex").and_then(|v| v.as_u64());
+                            let last_hash = obj.get("lastUserStepHash").and_then(|v| v.as_str());
+                            let should_fire = match (step_idx_opt, last_idx) {
+                                (Some(cur), Some(prev)) => cur > prev,
+                                (Some(_), None) => true,
+                                (None, _) => last_hash != Some(step_hash.as_str()),
+                            };
+                            if should_fire {
+                                if let Some(cur) = step_idx_opt {
+                                    obj.insert("lastUserStepIndex".to_string(), json!(cur));
+                                }
+                                obj.insert("lastUserStepHash".to_string(), json!(step_hash));
+                                obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
+                            }
+                            should_fire
+                        });
+                        if is_new_turn {
+                            reset_session_turn_counters(&root, conv_id, Some(&prompt_text));
+                        }
+                    }
+                }
+            }
             let mut drained = drain_session_notices(&root, conv_id);
             // Zero-Turn Subagent Auto-Hydration: trên lượt đầu của subagent/swarm worker, biên dịch gói X-Ray tất định (<20ms, <=3.5KB)
             let inv_num = payload
@@ -1431,22 +1535,22 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(1);
             if inv_num <= 1 && !conv_id.is_empty() && conv_id != "default" {
-                let mut state = load_agy_conv_state(&root, conv_id);
-                let already_briefed = state
-                    .get("autoBriefed")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                if !already_briefed {
-                    if let Some(role) = resolve_agy_conversation_role(&root, conv_id) {
-                        state = load_agy_conv_state(&root, conv_id);
-                        if !state.is_object() {
-                            state = json!({});
-                        }
-                        if let Some(obj) = state.as_object_mut() {
+                let role_opt = resolve_agy_conversation_role(&root, conv_id);
+                if let Some(role) = role_opt {
+                    let first_brief = mutate_agy_conv_state(&root, conv_id, |obj| {
+                        let already = obj
+                            .get("autoBriefed")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        if !already {
                             obj.insert("autoBriefed".to_string(), json!(true));
                             obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
+                            true
+                        } else {
+                            false
                         }
-                        save_agy_conv_state(&root, conv_id, &state);
+                    });
+                    if first_brief {
                         if let Ok(home) = std::env::var("HOME") {
                             let transcript = PathBuf::from(home)
                                 .join(".gemini/antigravity-cli/brain")
@@ -1615,6 +1719,25 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
                 json!({})
             }
         }
+        "UserPromptSubmit" => {
+            let prompt = payload
+                .get("prompt")
+                .or_else(|| payload.get("user_prompt"))
+                .or_else(|| payload.get("userPrompt"))
+                .and_then(|v| v.as_str());
+            reset_session_turn_counters(&root, session_id, prompt);
+            let notices = drain_session_notices(&root, session_id);
+            if notices.is_empty() {
+                json!({})
+            } else {
+                json!({
+                    "hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit",
+                        "additionalContext": notices.join("\n\n")
+                    }
+                })
+            }
+        }
         "PostToolUse" => {
             let (tool_name, args) = extract_agy_tool(payload);
             maybe_record_ui_evidence(&root, session_id, &tool_name, &args);
@@ -1648,6 +1771,11 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
             let changed = build_changed_lines_map_from_checks(&root, &checks);
             if let Some(ux) = run_post_edit_tsx_ux_check(&root, &checks, Some(&changed)) {
                 notices.push(format!("[ui-ux-ast]\n{ux}"));
+            }
+            for queued in drain_session_notices(&root, session_id) {
+                if !notices.contains(&queued) {
+                    notices.push(queued);
+                }
             }
             if notices.is_empty() {
                 json!({})
@@ -1847,11 +1975,15 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
         "reset_turn" => {
             let prompt = payload.get("userPrompt").and_then(|v| v.as_str());
             reset_session_turn_counters(&root, sid, prompt);
+            let notices = drain_session_notices(&root, sid);
+            let mut resp = json!({ "ok": true });
             if let Some(warn) = detect_recent_other_sessions(&root, sid, 20 * 60 * 1000, true) {
-                json!({ "ok": true, "concurrentWarning": warn })
-            } else {
-                json!({ "ok": true })
+                resp["concurrentWarning"] = json!(warn);
             }
+            if !notices.is_empty() {
+                resp["notices"] = json!(notices);
+            }
+            resp
         }
         "plan_remaining" => {
             let plan_dir = payload.get("planDir").and_then(|v| v.as_str()).unwrap_or("");
@@ -1944,6 +2076,11 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
                 let changed = build_changed_lines_map_from_checks(&root, &checks);
                 if let Some(ux) = run_post_edit_tsx_ux_check(&root, &checks, Some(&changed)) {
                     notices.push(format!("[ui-ux-ast]\n{ux}"));
+                }
+            }
+            for queued in drain_session_notices(&root, sid) {
+                if !notices.contains(&queued) {
+                    notices.push(queued);
                 }
             }
             let _ = HashMap::<String, HashSet<usize>>::new();
@@ -2433,6 +2570,9 @@ mod tests {
             "pnpm --dir frontend/bizdoc exec vitest run __tests__/cogain-invariants.test.ts",
             ".agent/scripts/ci-parity.sh",
             "cogain-fast check-i18n --baseline HEAD --file frontend/bizdoc/src/a.tsx",
+            "cogain-fast gitlab-mr verify-gate --target develop",
+            "cogain-fast validate-system --show-warnings",
+            "bash -n frontend/fast-check.sh",
             "cargo test --manifest-path .agent/tools/cogain-fast/Cargo.toml",
             "cargo build --manifest-path .agent/tools/cogain-fast/Cargo.toml",
             "cargo check --manifest-path .agent/tools/cogain-fast/Cargo.toml",
@@ -2811,6 +2951,88 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&brain);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inv_learn_cross_harness_agy_and_omp_deliver_auto_ratchet_and_learned_recall() {
+        let root = unique_temp_repo("cross-harness-learn");
+        fs::create_dir_all(root.join(".planning/errors")).unwrap();
+        fs::write(root.join(".planning/errors/FEEDBACK.jsonl"), "").unwrap();
+        fs::create_dir_all(root.join("frontend/bizdoc/src")).unwrap();
+        fs::write(
+            root.join("frontend/bizdoc/src/SaleOrderForm.tsx"),
+            "export function SaleOrderForm() { return null; }\n",
+        )
+        .unwrap();
+
+        // 1. AGY PreInvocation reads <USER_REQUEST> from transcript and delivers [AUTO-RATCHET] on Turn 0!
+        let tr_path = unique_temp_transcript("agy-learn-turn");
+        let user_step = json!({
+            "step_index": 42,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>\nmày sửa sao mà frontend/bizdoc/src/SaleOrderForm.tsx có lỗi này 1 phiên khác đang làm phải sửa cho mày nè? mày có thực sự test không?\n</USER_REQUEST>"
+        });
+        fs::write(&tr_path, format!("{user_step}\n")).unwrap();
+
+        let agy_pre_res = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "PreInvocation",
+            "cwd": root.to_string_lossy(),
+            "conversationId": "agy-main-learn",
+            "invocationNum": 1,
+            "transcriptPath": tr_path.to_string_lossy()
+        }));
+        let injected = agy_pre_res
+            .pointer("/injectSteps/0/systemMessage/systemMessage")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(
+            injected.contains("[AUTO-RATCHET]") && injected.contains("SaleOrderForm.tsx"),
+            "AGY PreInvocation must capture user correction and inject [AUTO-RATCHET] immediately: {agy_pre_res}"
+        );
+
+        // 2. OMP reset_turn captures user correction AND returns [AUTO-RATCHET] in resp.notices!
+        let omp_reset = evaluate_omp_lifecycle(&json!({
+            "op": "reset_turn",
+            "cwd": root.to_string_lossy(),
+            "sessionId": "omp-main-learn",
+            "userPrompt": "vấn đề nằm ở việc học liên tục tôi không muốn xuất hiện lỗi như vậy nữa đâu nhé"
+        }));
+        let omp_notices = serde_json::to_string(&omp_reset["notices"]).unwrap();
+        assert!(
+            omp_notices.contains("[AUTO-RATCHET]"),
+            "OMP reset_turn must drain and return [AUTO-RATCHET] notices: {omp_reset}"
+        );
+
+        // 3. OMP subagent_brief & edit-time recall automatically surface open learned invariants for SaleOrderForm.tsx!
+        let sub_brief = evaluate_omp_lifecycle(&json!({
+            "op": "subagent_brief",
+            "cwd": root.to_string_lossy(),
+            "sessionId": "omp-sub-learn",
+            "agentName": "frontend-specialist",
+            "prompt": "allowed_paths: frontend/bizdoc/src/SaleOrderForm.tsx\nacceptance: fast-check"
+        }));
+        let brief_txt = sub_brief["briefing"].as_str().unwrap_or("");
+        assert!(
+            brief_txt.contains("FEEDBACK.jsonl") && brief_txt.contains("OPEN-DEBT"),
+            "Turn-0 subagent auto-briefing must inject active learned invariants from FEEDBACK.jsonl: {brief_txt}"
+        );
+
+        let omp_edit = evaluate_omp_lifecycle(&json!({
+            "op": "tool_result",
+            "cwd": root.to_string_lossy(),
+            "sessionId": "omp-worker-edit",
+            "toolName": "edit",
+            "input": { "path": "frontend/bizdoc/src/SaleOrderForm.tsx" }
+        }));
+        let edit_notices = serde_json::to_string(&omp_edit["notices"]).unwrap();
+        assert!(
+            edit_notices.contains("[LEARNED-INVARIANT]"),
+            "Editing a file with open feedback debt must immediately emit [LEARNED-INVARIANT]: {omp_edit}"
+        );
+
+        let _ = fs::remove_file(&tr_path);
         let _ = fs::remove_dir_all(&root);
     }
 }

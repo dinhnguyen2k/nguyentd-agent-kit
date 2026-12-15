@@ -8,14 +8,9 @@ metadata:
 # PostgreSQL Design & Read-Only Inspection
 
 ## 1. Read-Only DB Inspector CLI (`cogain-fast pg-readonly`)
-Dùng CLI này thay cho lệnh `psql` kèm mật khẩu trực tiếp (chống lộ secret `R5-secret-inline`, chạy trong `BEGIN TRANSACTION READ ONLY` + timeout 5s + tự ẩn cột nhạy cảm):
-
-```bash
-cogain-fast pg-readonly tables --service ServiceDesk --json
-cogain-fast pg-readonly columns --service ServiceDesk --table work_items --json
-cogain-fast pg-readonly indexes --service ServiceDesk --table work_items --json
-cogain-fast pg-readonly explain --service ServiceDesk --sql "SELECT id FROM work_items LIMIT 10" --json
-```
+Dùng `cogain-fast pg-readonly` với hồ sơ PostgreSQL chỉ định tường minh theo mục **Quy trình kiểm dữ liệu SQL** trong `rule://dev-data-seed`.
+Xác nhận DB và địa chỉ máy chủ trước khi dùng `tables`, `columns`, `indexes`, `explain` hay `query`; không rơi về cấu hình ứng dụng.
+CLI chạy trong giao dịch chỉ đọc có timeout và tự ẩn cột nhạy cảm; ngoài dev không chạy SQL ghi.
 
 ## 2. Schema, Index & Query Checklist (Áp cho thay đổi schema/index hoặc tối ưu query lớn)
 1. **Access patterns**: liệt kê truy vấn đại diện (`list`, `detail`, `report/job`) khi thiết kế bảng/index mới hoặc xử lý bảng lớn.

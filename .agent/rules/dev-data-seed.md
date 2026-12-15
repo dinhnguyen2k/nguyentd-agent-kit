@@ -46,7 +46,7 @@ Việc nhận diện để dọn dẹp nằm ở sổ ghi (manifest) cục bộ,
 - Seed quy mô nhỏ hoặc E2E luồng nghiệp vụ (vài đến vài chục bản ghi): ưu tiên tạo qua API của ứng dụng để có sinh mã, snapshot, audit và WorkItem đúng luồng.
 - Seed khối lượng lớn hoặc benchmark trên `*_dev` (ví dụ từ trên `100` chứng từ hoặc trên `10.000` dòng chi tiết): ưu tiên **kiến trúc hybrid (mẫu API + SQL bulk)** để hoàn tất trong vài giây thay vì gọi hàng chục nghìn HTTP request.
   1. Tạo `1-3` bản ghi mẫu qua API (hoặc đối chiếu bản ghi thật do UI vừa tạo) để nắm chính xác toàn bộ cột bắt buộc, cấu trúc `code`, các cột `*Snapshot`, trạng thái/mốc duyệt và bản ghi phụ thuộc (`WorkItem`, chi tiết con).
-  2. Nhân bản phần dữ liệu khối lượng lớn trực tiếp vào `*_dev` bằng SQL bulk (`INSERT ... SELECT`, `generate_series` hoặc `COPY`) thực thi qua `cogain-fast pg-dev-exec --service <Name> --file <script.sql>` (tự nạp cấu hình kết nối an toàn, khóa cứng chỉ cho DB `*_dev`, không lộ mật khẩu, chạy `ON_ERROR_STOP` trong một transaction), giữ đúng cấu trúc `code` theo §3, kiểm tra số lượng và ràng buộc trước `COMMIT`, rồi ghi toàn bộ `ids` vào sổ manifest.
+  2. Nhân bản phần dữ liệu khối lượng lớn trực tiếp vào `*_dev` bằng SQL bulk (`INSERT ... SELECT`, `generate_series` hoặc `COPY`) theo quy trình kiểm dữ liệu bên dưới, giữ đúng cấu trúc `code` theo §3.
 - Nếu bắt buộc phải đi qua API cho khối lượng lớn (ví dụ để đo chính hiệu năng ghi của API): dùng checkpoint `append-only .jsonl`, tránh dồn khóa tuần tự vào một bản ghi cha duy nhất trừ khi kịch bản cố ý kiểm thử tranh chấp khóa.
 
 ### Chọn Runtime Cho Script
@@ -55,10 +55,24 @@ Việc nhận diện để dọn dẹp nằm ở sổ ghi (manifest) cục bộ,
 - Script seed, backfill, E2E, gọi API hoặc dùng Playwright/auth driver (chủ yếu I/O-bound, ngắn hạn): dùng Node.js (`.cjs`/`.mjs`), SQL (`psql`) hoặc bash để chạy ngay không cần biên dịch và tái sử dụng helper sẵn có.
 - Chỉ dùng Rust cho công cụ CLI nội bộ chạy lặp lại nhiều lần, cần thời gian khởi động rất ngắn hoặc nặng CPU/quét nhiều tệp (ưu tiên gộp vào `cogain-fast` thay vì tạo binary rời).
 
-### An Toàn Dữ Liệu Trên `*_dev`
+### Quy Trình Kiểm Dữ Liệu SQL
 
-- Phải dùng SQL trên `*_dev` thì thực thi qua `cogain-fast pg-dev-exec --service <Name> --file <script.sql>` để tự nạp kết nối, khóa cứng DB `*_dev`, chạy trong một transaction với `ON_ERROR_STOP` và không lộ mật khẩu; đọc đối chiếu bằng `cogain-fast pg-readonly`.
-- Chỉ ghi trên DB dev (`*_dev`, lấy từ `appsettings.Development.json` hoặc `appsettings.json` của service qua wrapper `cogain-fast`); không tự đọc tệp cấu hình hay in mật khẩu chuỗi kết nối.
+1. **Chốt đích trước khi đọc.** Dùng hồ sơ PostgreSQL đã cấu hình theo từng service và môi trường qua `--env-pg`. Chỉ định tường minh `PGSERVICE`, `PGHOST`, `PGPORT`, `PGDATABASE` từ cùng một hồ sơ và loại `PGHOSTADDR` kế thừa. `PGSERVICE` phải đúng đích: chỉ đặt `PGHOST` không đủ để vô hiệu hồ sơ có sẵn. Không dùng `--service <Name>` cho quy trình kiểm dữ liệu hoặc backfill vì có thể rơi về `appsettings.json`. Nếu thiếu hồ sơ hoặc xác thực thất bại, dừng và yêu cầu cấu hình lại; không đọc hay in nguồn chứa mật khẩu.
+2. **Xác nhận đích bằng truy vấn chỉ đọc.** Đối chiếu `current_database()` và `inet_server_addr()` với đích đã xác nhận. Qua proxy hoặc NAT, địa chỉ PostgreSQL báo có thể khác địa chỉ kết nối; chỉ tiếp tục khi biết cặp địa chỉ tương ứng. Kiểm migration, bảng, cột và ràng buộc liên quan trên chính DB đó; đếm bản ghi đủ điều kiện, đã tồn tại, bị bỏ qua và xung đột theo đúng điều kiện của script.
+3. **Chỉ ghi trên dev khi được phép.** Dùng cùng hồ sơ đã xác nhận với `cogain-fast pg-dev-exec --env-pg --file <script.sql>`. Script kiểm các bất biến trước khi giao dịch hoàn tất và báo lỗi để hoàn tác nếu số lượng hoặc ràng buộc không đạt. Chuẩn bị cách lấy ID thực sự thêm/sửa ngay từ giao dịch (ví dụ `RETURNING`), và lưu giá trị cũ nếu cập nhật. `ON_ERROR_STOP` và tên DB đuôi `_dev` không thay thế bước xác nhận máy chủ.
+4. **Đối chiếu sau khi ghi.** Dùng `pg-readonly` trên cùng hồ sơ để kiểm số thêm/sửa, số còn thiếu, số trùng và số bị bỏ qua. Ghi manifest theo §4 từ ID thực sự thay đổi, không lấy toàn bộ ID đủ điều kiện. Báo riêng kết quả giao dịch và kết quả đối chiếu; nếu đối chiếu lỗi sau khi đã commit, không tự chạy lại.
+
+```bash
+# Các biến đích không chứa bí mật; thông tin xác thực do hồ sơ PostgreSQL quản lý.
+pg_target() {
+  env -u PGHOSTADDR PGSERVICE="$profile" PGHOST="$host" PGPORT="$port" PGDATABASE="$database" cogain-fast "$@"
+}
+pg_target pg-readonly query --env-pg --json \
+  --sql "SELECT current_database() AS db, host(inet_server_addr()) AS server_ip"
+# Chỉ chạy sau khi đối chiếu đích, migration và số liệu, và chỉ trên dev:
+# pg_target pg-dev-exec --env-pg --file "$script" --json
+```
+
 - Kiểu lưu địa chỉ, danh mục tham chiếu (quốc gia, tỉnh/thành, phường/xã...) phải đủ `id` + snapshot đúng như form của ứng dụng lưu; đối chiếu bản ghi do UI tạo trước khi seed.
 - Chỉ seed bản ghi còn hoạt động (`deleted_date is null`); bỏ qua bản ghi cha đã xóa mềm và báo lại.
 

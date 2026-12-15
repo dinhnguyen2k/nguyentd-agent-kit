@@ -1,7 +1,7 @@
-use crate::common::{EXIT_FAIL, EXIT_OK};
+use crate::common::{atomic_write_bytes, EXIT_FAIL, EXIT_OK};
+use crate::shell_accel::{self, CiTarget};
 use regex::Regex;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
 use std::fs;
@@ -60,19 +60,6 @@ const ALL_SERVICES: &[&str] = &[
     "erp-web",
     "crm-web",
 ];
-
-fn backend_api_csproj(svc: &str) -> Option<&'static str> {
-    match svc {
-        "hr-api" => Some("backend/src/Services/HR/HR.API/HR.API.csproj"),
-        "masterdata-api" => Some("backend/src/Services/MasterData/MasterData.API/MasterData.API.csproj"),
-        "workflow-api" => Some("backend/src/Services/WorkFlow/WorkFlow.API/WorkFlow.API.csproj"),
-        "servicedesk-api" => Some("backend/src/Services/ServiceDesk/ServiceDesk.API/ServiceDesk.API.csproj"),
-        "erp-api" => Some("backend/src/Services/ERP/ERP.API/ERP.API.csproj"),
-        "crm-api" => Some("backend/src/Services/CRM/CRM.API/CRM.API.csproj"),
-        "apigw" => Some("backend/src/ApiGateways/OcelotApiGw/OcelotApiGw.csproj"),
-        _ => None,
-    }
-}
 
 fn local_tld() -> String {
     format!("{}{}", ".", "local")
@@ -133,16 +120,6 @@ fn redact_glpat_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\bglpat-[A-Za-z0-9_-]+").unwrap())
 }
 
-fn app_change_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^(?:backend/|frontend/|\.gitlab|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)").unwrap())
-}
-
-fn frontend_or_lock_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^(?:frontend/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)").unwrap())
-}
-
 fn tag_checklist_heading_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?im)^## Service thay đổi / cần tag lại sau khi merge\s*$").unwrap())
@@ -179,12 +156,12 @@ pub(crate) fn url_encode(s: &str) -> String {
     out
 }
 
-pub(crate) fn run_git_opt(args: &[&str], timeout_prompt_disable: bool) -> Result<String, String> {
+pub(crate) fn run_git_opt(args: &[&str], _timeout_prompt_disable: bool) -> Result<String, String> {
     let mut cmd = Command::new("git");
-    cmd.args(args).stdin(Stdio::null());
-    if timeout_prompt_disable {
-        cmd.env("GIT_TERMINAL_PROMPT", "0");
-    }
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never");
     let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -194,8 +171,227 @@ pub(crate) fn run_git_opt(args: &[&str], timeout_prompt_disable: bool) -> Result
         .to_string())
 }
 
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    if let Ok(pgid) = i32::try_from(pid) {
+        if pgid > 1 {
+            unsafe {
+                let _ = kill(-pgid, SIGKILL);
+            }
+        }
+    }
+}
+
+const MAX_CAPTURED_STDOUT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CAPTURED_STDERR_BYTES: usize = 512 * 1024;
+
+fn read_capped_stream_into<R: Read>(
+    mut reader: R,
+    shared_buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    max_bytes: usize,
+) {
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Ok(mut guard) = shared_buf.lock() {
+                    if guard.len() < max_bytes {
+                        let keep = n.min(max_bytes - guard.len());
+                        guard.extend_from_slice(&chunk[..keep]);
+                    }
+                }
+            }
+            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+pub(crate) fn run_bounded_raw_bytes(
+    dir: Option<&Path>,
+    program: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    if let Some(d) = dir {
+        cmd.current_dir(d);
+    }
+    for &(k, v) in envs {
+        cmd.env(k, v);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Không thể khởi chạy '{program}': {e}"))?;
+    let child_pid = child.id();
+
+    let out_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    if let Some(s) = child.stdout.take() {
+        let b = std::sync::Arc::clone(&out_buf);
+        thread::spawn(move || {
+            read_capped_stream_into(s, b, MAX_CAPTURED_STDOUT_BYTES);
+            let _ = out_tx.send(());
+        });
+    } else {
+        let _ = out_tx.send(());
+    }
+
+    let err_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
+    if let Some(s) = child.stderr.take() {
+        let b = std::sync::Arc::clone(&err_buf);
+        thread::spawn(move || {
+            read_capped_stream_into(s, b, MAX_CAPTURED_STDERR_BYTES);
+            let _ = err_tx.send(());
+        });
+    } else {
+        let _ = err_tx.send(());
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let mut poll_sleep = Duration::from_micros(500);
+    let exit_status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    #[cfg(unix)]
+                    kill_process_group(child_pid);
+                    let _ = child.kill();
+                    break child.wait();
+                }
+                thread::sleep(poll_sleep);
+                poll_sleep = (poll_sleep * 2).min(Duration::from_millis(15));
+            }
+            Err(e) => break Err(e),
+        }
+    };
+
+    // INV-08: Ngay cả khi parent thoát 0 nhưng sinh tiến trình con ngầm (`sleep 300 & exit 0`, kể cả `setsid()`)
+    // giữ mở pipe, ta bảo toàn 100% byte parent đã ghi vào shared buffer và kết thúc đúng hạn!
+    let drain_budget = deadline
+        .saturating_duration_since(Instant::now())
+        .min(Duration::from_millis(120));
+    if out_rx.recv_timeout(drain_budget).is_err() {
+        #[cfg(unix)]
+        kill_process_group(child_pid);
+        let _ = out_rx.recv_timeout(Duration::from_millis(40));
+    }
+    let _ = err_rx.recv_timeout(Duration::from_millis(40));
+
+    let stdout_bytes = out_buf.lock().map(|g| g.clone()).unwrap_or_default();
+    let stderr_bytes = err_buf.lock().map(|g| g.clone()).unwrap_or_default();
+
+    match exit_status {
+        Ok(st) if !timed_out && st.success() => Ok(stdout_bytes),
+        Ok(st) => {
+            let err_txt = redact_secrets(String::from_utf8_lossy(&stderr_bytes).trim());
+            if timed_out {
+                Err(format!(
+                    "Quá thời gian chờ ({:.1}s) khi chạy `{} {}`{}",
+                    timeout.as_secs_f64(),
+                    program,
+                    args.join(" "),
+                    if err_txt.is_empty() { String::new() } else { format!(": {err_txt}") }
+                ))
+            } else {
+                let body = if err_txt.is_empty() {
+                    redact_secrets(String::from_utf8_lossy(&stdout_bytes).trim())
+                } else {
+                    err_txt
+                };
+                Err(format!("Mã thoát {:?}: {}", st.code(), body))
+            }
+        }
+        Err(e) => Err(format!("Lỗi chờ tiến trình '{program}': {e}")),
+    }
+}
+
+pub(crate) fn run_bounded_command(
+    dir: Option<&Path>,
+    program: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    max_attempts: usize,
+) -> Result<String, String> {
+    let attempts = max_attempts.max(1);
+    let mut last_err = String::new();
+    for attempt in 1..=attempts {
+        match run_bounded_raw_bytes(dir, program, args, envs, timeout) {
+            Ok(bytes) => {
+                return Ok(String::from_utf8_lossy(&bytes)
+                    .trim_end_matches(&['\n', '\r'][..])
+                    .to_string());
+            }
+            Err(err) => {
+                last_err = err;
+                if attempt < attempts {
+                    eprintln!(
+                        "[git-network] Lần {attempt}/{attempts} gặp lỗi ({last_err}); tự động thử lại..."
+                    );
+                    thread::sleep(Duration::from_millis(250));
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+pub(crate) fn run_git_network_bounded_in(
+    dir: Option<&Path>,
+    args: &[&str],
+    timeout_secs: u64,
+    max_attempts: usize,
+) -> Result<String, String> {
+    let mut full_args = vec![
+        "-c",
+        "http.lowSpeedLimit=1000",
+        "-c",
+        "http.lowSpeedTime=20",
+        "-c",
+        "http.postBuffer=524288000",
+    ];
+    full_args.extend_from_slice(args);
+    let envs = [
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GCM_INTERACTIVE", "never"),
+        (
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2",
+        ),
+    ];
+    run_bounded_command(
+        dir,
+        "git",
+        &full_args,
+        &envs,
+        Duration::from_secs(timeout_secs.max(5)),
+        max_attempts,
+    )
+}
+
 fn run_git_fatal(args: &[&str]) -> String {
-    match run_git_opt(args, false) {
+    match run_git_opt(args, true) {
         Ok(s) => s,
         Err(stderr) => fail_json(&format!("Lệnh git thất bại: git {}", args.join(" ")), Some(json!(stderr))),
     }
@@ -453,7 +649,7 @@ fn normalize_sha(v: Option<&str>) -> Option<String> {
 
 fn resolve_base_ref(remote: &str, target: &str, skip_fetch: bool) -> (String, Option<String>) {
     let mut fetch_warn = None;
-    if !skip_fetch && run_git_opt(&["fetch", remote, target], false).is_err() {
+    if !skip_fetch && run_git_network_bounded_in(None, &["fetch", remote, target], 45, 2).is_err() {
         fetch_warn = Some(format!(
             "Không thể fetch '{remote}/{target}', đang dùng ref local hiện có."
         ));
@@ -769,47 +965,297 @@ fn flag_bool(flags: &BTreeMap<String, String>, key: &str) -> bool {
     flags.get(key).map(|v| v != "false" && !v.is_empty()).unwrap_or(false)
 }
 
-fn compute_local_toolchain_digest(repo_root: &Path) -> String {
-    let dot_dir = format!("{}{}", ".", "local-aspire");
-    let rel_paths = [
-        ".agent/scripts/ci-parity.sh".to_string(),
-        "backend/fast-build.sh".to_string(),
-        "backend/Directory.Build.props".to_string(),
-        format!("backend/{dot_dir}/dev-run.slnf"),
-        ".editorconfig".to_string(),
-        "backend/.editorconfig".to_string(),
-        "frontend/fast-check.sh".to_string(),
-        ".agent/harness/fastcheck/vite.fastcheck.config.mjs".to_string(),
-    ];
-    let dotnet_ver = Command::new("dotnet")
-        .arg("--version")
-        .current_dir(repo_root)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    let node_ver = Command::new("node")
-        .arg("-v")
-        .current_dir(repo_root)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    let mut hasher = Sha256::new();
-    hasher.update(format!("dotnet={dotnet_ver}\0node={node_ver}\0").as_bytes());
-    for rel in rel_paths {
-        hasher.update(rel.as_bytes());
-        hasher.update(b"\0");
-        match fs::read(repo_root.join(&rel)) {
-            Ok(bytes) => hasher.update(&bytes),
-            Err(_) => hasher.update(b"MISSING"),
+const GATE_OWNER_SENTINEL: &str = ".cogain-mr-gate-owner.json";
+
+const GATE_OVERLAY_FILES: &[&str] = &[
+    "backend/fast-build.sh",
+    "backend/Directory.Build.props",
+    "backend/.editorconfig",
+    ".editorconfig",
+    "frontend/fast-check.sh",
+    ".agent/harness/fastcheck/vite.fastcheck.config.mjs",
+    ".agent/scripts/cogain-fast.sh",
+    ".agent/scripts/ensure-rust-tools.sh",
+];
+
+fn gate_worktree_dir() -> PathBuf {
+    if let Ok(custom) = env::var("COGAIN_MR_GATE_WORKTREE_DIR") {
+        let t = custom.trim();
+        if !t.is_empty() {
+            return PathBuf::from(t);
         }
-        hasher.update(b"\0");
     }
-    hex::encode(hasher.finalize())[..16].to_string()
+    if let Ok(home) = env::var("HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home).join(".cache").join("cogain-mr-gate-worktree");
+        }
+    }
+    env::temp_dir().join("cogain-mr-gate-worktree")
+}
+
+/// INV-09: Khóa kernel `flock(LOCK_EX | LOCK_NB)` thật trên file descriptor (tự nhả 0ms khi crash, không bao giờ cướp khóa giữa chừng build!).
+fn acquire_kernel_flock(lock_path: &Path, timeout: Duration) -> Result<fs::File, String> {
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .map_err(|e| format!("open lock {}: {e}", lock_path.display()))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        const LOCK_EX: i32 = 2;
+        const LOCK_NB: i32 = 4;
+        let deadline = Instant::now() + timeout;
+        loop {
+            let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+            if rc == 0 {
+                return Ok(file);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "Quá hạn ({:.0}s) chờ khóa kernel flock tại {}",
+                    timeout.as_secs_f64(),
+                    lock_path.display()
+                ));
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = timeout;
+        Ok(file)
+    }
+}
+
+/// INV-01: Đồng bộ 2 chiều overlay (thêm / cập nhật khi nguồn có; XÓA khi nguồn không còn file để tránh rò cấu hình cũ!).
+fn sync_or_remove_overlay_file(src: &Path, dst: &Path) {
+    if !src.is_file() {
+        if dst.exists() || fs::symlink_metadata(dst).is_ok() {
+            let _ = fs::remove_file(dst);
+        }
+        return;
+    }
+    let Ok(src_bytes) = fs::read(src) else {
+        return;
+    };
+    if let Ok(dst_bytes) = fs::read(dst) {
+        if dst_bytes == src_bytes {
+            return;
+        }
+    }
+    let _ = atomic_write_bytes(dst, &src_bytes);
+    #[cfg(unix)]
+    if let Ok(meta) = fs::metadata(src) {
+        let _ = fs::set_permissions(dst, meta.permissions());
+    }
+}
+
+fn is_dir_empty(path: &Path) -> Result<bool, String> {
+    let mut rd = fs::read_dir(path).map_err(|e| format!("read_dir {}: {e}", path.display()))?;
+    Ok(rd.next().is_none())
+}
+
+fn sweep_stray_ignored_sources(gate_wt: &Path) {
+    let Ok(raw) = run_bounded_raw_bytes(
+        Some(gate_wt),
+        "git",
+        &["status", "--ignored", "--porcelain=v1", "-z", "-uall", "--", "backend/src", "frontend"],
+        &[("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never")],
+        Duration::from_secs(10),
+    ) else {
+        return;
+    };
+    for rec in raw.split(|&b| b == 0) {
+        if rec.len() >= 4 && &rec[..2] == b"!!" {
+            if let Ok(rel) = std::str::from_utf8(&rec[3..]) {
+                let clean = rel.trim_end_matches('/');
+                if !GATE_OVERLAY_FILES.contains(&clean)
+                    && shell_accel::is_anomalous_ignored_compiler_input(clean)
+                {
+                    let _ = fs::remove_file(gate_wt.join(clean));
+                }
+            }
+        }
+    }
+}
+
+/// INV-01 & P0-1: Chỉ thao tác trên thư mục dedicated có sentinel `.cogain-mr-gate-owner.json`, cấm tuyệt đối đụng worktree người dùng.
+fn ensure_warm_gate_worktree(
+    repo_root: &Path,
+    sha: &str,
+    gate_wt_override: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let gate_wt = gate_wt_override
+        .map(Path::to_path_buf)
+        .unwrap_or_else(gate_worktree_dir);
+    let canon_repo = fs::canonicalize(repo_root)
+        .map_err(|e| format!("Không thể canonicalize repo_root {}: {e}", repo_root.display()))?;
+
+    let sentinel_path = gate_wt.join(GATE_OWNER_SENTINEL);
+    let mut has_owner_sentinel = false;
+    if gate_wt.exists() {
+        let canon_gate = fs::canonicalize(&gate_wt)
+            .map_err(|e| format!("Không thể canonicalize gate worktree {}: {e}", gate_wt.display()))?;
+        if canon_gate == canon_repo
+            || canon_repo.starts_with(&canon_gate)
+            || canon_gate.starts_with(&canon_repo)
+        {
+            return Err(format!(
+                "Từ chối dùng đường dẫn trùng hoặc lồng với repo đang làm việc: {}",
+                canon_gate.display()
+            ));
+        }
+        has_owner_sentinel = sentinel_path.is_file();
+        if !has_owner_sentinel && !is_dir_empty(&gate_wt)? {
+            return Err(format!(
+                "Từ chối thao tác trên thư mục không thuộc sở hữu gate engine (thiếu {}): {}",
+                GATE_OWNER_SENTINEL,
+                gate_wt.display()
+            ));
+        }
+    }
+
+    let repo_str = canon_repo.to_string_lossy().to_string();
+    let wt_str = gate_wt.to_string_lossy().to_string();
+
+    let repo_common = run_git_opt(
+        &["-C", &repo_str, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        true,
+    )
+    .map(|p| fs::canonicalize(&p).unwrap_or_else(|_| PathBuf::from(p)))
+    .map_err(|e| format!("Không xác định được git-common-dir của repo: {e}"))?;
+
+    let wt_common = if has_owner_sentinel && gate_wt.join(".git").exists() {
+        run_git_opt(
+            &["-C", &wt_str, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            true,
+        )
+        .ok()
+        .map(|p| fs::canonicalize(&p).unwrap_or_else(|_| PathBuf::from(p)))
+    } else {
+        None
+    };
+
+    if has_owner_sentinel && wt_common.as_ref() == Some(&repo_common) {
+        run_git_opt(&["-C", &wt_str, "checkout", "--detach", "--force", sha], true)
+            .map_err(|e| format!("Không thể checkout commit {sha} tại warm gate worktree: {e}"))?;
+        let _ = run_git_opt(&["-C", &wt_str, "clean", "-fd"], true);
+    } else {
+        if gate_wt.exists() {
+            // Đã chứng minh ở trên: thư mục rỗng HOẶC có sentinel `.cogain-mr-gate-owner.json`
+            fs::remove_dir_all(&gate_wt)
+                .map_err(|e| format!("Không thể dọn warm gate worktree cũ {}: {e}", gate_wt.display()))?;
+        }
+        if let Some(parent) = gate_wt.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = run_git_opt(&["-C", &repo_str, "worktree", "prune"], true);
+        run_git_opt(&["-C", &repo_str, "worktree", "add", "--detach", &wt_str, sha], true)
+            .map_err(|e| format!("Không thể khởi tạo warm gate worktree tại {}: {e}", gate_wt.display()))?;
+    }
+
+    let owner_meta = json!({
+        "owner": "cogain-mr-gate-engine",
+        "epoch": shell_accel::POLICY_EPOCH,
+        "gitCommonDir": repo_common.display().to_string(),
+    });
+    let _ = atomic_write_bytes(
+        &sentinel_path,
+        format!("{}\n", serde_json::to_string_pretty(&owner_meta).unwrap_or_default()).as_bytes(),
+    );
+
+    for &rel in GATE_OVERLAY_FILES {
+        sync_or_remove_overlay_file(&canon_repo.join(rel), &gate_wt.join(rel));
+    }
+    sweep_stray_ignored_sources(&gate_wt);
+    Ok(gate_wt)
+}
+
+fn existing_canonical_csprojs_at_sha(repo_root: &Path, sha: &str) -> Result<HashSet<String>, String> {
+    let mut all_paths = Vec::new();
+    for &(_, api, mig_opt) in shell_accel::CANONICAL_BE_SERVICES {
+        all_paths.push(api);
+        if let Some(m) = mig_opt {
+            all_paths.push(m);
+        }
+    }
+    let mut args = vec!["ls-tree", "--name-only", "-z", sha, "--"];
+    args.extend(all_paths);
+    let raw = run_bounded_raw_bytes(
+        Some(repo_root),
+        "git",
+        &args,
+        &[("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never")],
+        Duration::from_secs(10),
+    )?;
+    let mut out = HashSet::new();
+    for rec in raw.split(|&b| b == 0) {
+        if !rec.is_empty() {
+            let s = std::str::from_utf8(rec)
+                .map_err(|_| "Đường dẫn .csproj không hợp lệ UTF-8".to_string())?;
+            out.insert(s.trim().replace('\\', "/"));
+        }
+    }
+    Ok(out)
+}
+
+fn run_gate_step_bounded(
+    work_dir: &Path,
+    program: &str,
+    args: &[&str],
+    extra_envs: &[(&str, &str)],
+    timeout_secs: u64,
+) -> Result<(), String> {
+    let exe_str = env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut envs: Vec<(&str, &str)> = vec![
+        ("COGAIN_SKIP_CONE_RECEIPT", "1"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GCM_INTERACTIVE", "never"),
+    ];
+    if !exe_str.is_empty() {
+        envs.push(("COGAIN_FAST_BIN", exe_str.as_str()));
+    }
+    envs.extend_from_slice(extra_envs);
+    match run_bounded_raw_bytes(Some(work_dir), program, args, &envs, Duration::from_secs(timeout_secs)) {
+        Ok(_) => Ok(()),
+        Err(err) => {
+            let clean = redact_secrets(&err);
+            let lines: Vec<&str> = clean.lines().collect();
+            Err(lines[lines.len().saturating_sub(60)..].join("\n"))
+        }
+    }
 }
 
 fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &str) -> Value {
+    verify_pre_mr_compile_gate_inner(repo_root, base_ref, submitted_sha, None)
+}
+
+fn verify_pre_mr_compile_gate_inner(
+    repo_root: &Path,
+    base_ref: &str,
+    submitted_sha: &str,
+    gate_wt_override: Option<&Path>,
+) -> Value {
+    let gate_t0 = Instant::now();
+    let repo_str = repo_root.to_string_lossy().to_string();
     let sha = normalize_sha(Some(submitted_sha));
-    let base_commit = run_git_opt(&["rev-parse", "--verify", &format!("{base_ref}^{{commit}}")], false).ok();
+    let base_commit = run_git_opt(
+        &["-C", &repo_str, "rev-parse", "--verify", &format!("{base_ref}^{{commit}}")],
+        true,
+    )
+    .ok();
     let base_sha = normalize_sha(base_commit.as_deref());
     let (Some(sha), Some(base_sha)) = (sha, base_sha) else {
         fail_json(
@@ -818,65 +1264,60 @@ fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &
         );
     };
 
-    let digest = compute_local_toolchain_digest(repo_root);
-    let formal_spec = crate::lean_ops::inspect_mr_spec_drift(repo_root, &base_sha, &sha);
-    let stamp_path = repo_root
-        .join(".agent")
-        .join("scratch")
-        .join(".runtime")
-        .join("mr-compile-gate")
-        .join(format!("{sha}-{}-{digest}.json", &base_sha[..12]));
-    if let Ok(raw) = fs::read_to_string(&stamp_path) {
-        if let Ok(p) = serde_json::from_str::<Value>(&raw) {
-            if p.get("ok").and_then(|v| v.as_bool()) == Some(true)
-                && p.get("submittedSha").and_then(|v| v.as_str()) == Some(sha.as_str())
-                && p.get("baseSha").and_then(|v| v.as_str()) == Some(base_sha.as_str())
-                && p.get("toolchainDigest").and_then(|v| v.as_str()) == Some(digest.as_str())
-            {
-                return json!({
-                    "status": "pass",
-                    "cached": true,
-                    "mode": p.get("mode"),
-                    "targets": p.get("targets").cloned().unwrap_or(json!([])),
-                    "formalSpec": formal_spec
-                });
-            }
-        }
-    }
+    let merge_base_sha = run_git_opt(&["-C", &repo_str, "merge-base", &base_sha, &sha], true)
+        .ok()
+        .and_then(|s| normalize_sha(Some(&s)))
+        .unwrap_or_else(|| base_sha.clone());
 
-    let write_stamp = |mode: &str, targets: Value| {
-        if let Some(par) = stamp_path.parent() {
-            let _ = fs::create_dir_all(par);
-        }
-        let body = json!({
-            "ok": true,
-            "submittedSha": sha,
-            "baseSha": base_sha,
-            "toolchainDigest": digest,
-            "mode": mode,
-            "targets": targets,
-        });
-        let _ = fs::write(&stamp_path, format!("{}\n", serde_json::to_string_pretty(&body).unwrap_or_default()));
-    };
+    let digest = shell_accel::cached_local_toolchain_digest(repo_root);
+    let formal_spec = crate::lean_ops::inspect_mr_spec_drift(repo_root, &merge_base_sha, &sha);
 
-    let diff_raw = run_git_fatal(&["diff", "--name-status", &format!("{base_sha}...{sha}")]);
-    let mut app_changes: Vec<(String, String)> = Vec::new();
-    for line in diff_raw.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = line.split('\t').collect();
-        let status = parts.first().copied().unwrap_or("").to_string();
-        let file = parts.get(2).or_else(|| parts.get(1)).copied().unwrap_or("");
-        if !file.is_empty() && app_change_re().is_match(file) {
-            app_changes.push((status.clone(), file.to_string()));
-        }
-        if parts.len() >= 3 && !parts[1].is_empty() && app_change_re().is_match(parts[1]) && !app_change_re().is_match(file) {
-            app_changes.push((status, parts[1].to_string()));
-        }
+    // INV-04: Byte-safe NUL-delimited diff + fail-closed project discovery (không bao giờ biến lỗi Git thành no-build-targets!)
+    let range_spec = format!("{merge_base_sha}..{sha}");
+    let diff_bytes = run_bounded_raw_bytes(
+        Some(repo_root),
+        "git",
+        &["diff", "--name-status", "-z", "--no-renames", &range_spec],
+        &[("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never")],
+        Duration::from_secs(15),
+    )
+    .unwrap_or_else(|e| {
+        fail_json(
+            "Không thể đọc diff để lập kế hoạch target biên dịch MR.",
+            Some(json!({ "range": range_spec, "error": e })),
+        )
+    });
+    let changed_files = shell_accel::parse_git_diff_name_status_z(&diff_bytes).unwrap_or_else(|e| {
+        fail_json(
+            "Danh sách tệp thay đổi trong MR chứa đường dẫn không hợp lệ.",
+            Some(json!({ "error": e })),
+        )
+    });
+    let existing_csprojs = existing_canonical_csprojs_at_sha(repo_root, &sha).unwrap_or_else(|e| {
+        fail_json(
+            "Không thể truy vấn danh sách .csproj tại commit MR (fail-closed INV-04).",
+            Some(json!({ "submittedSha": sha, "error": e })),
+        )
+    });
+    if changed_files.iter().any(|f| f.starts_with("backend/src/")) && existing_csprojs.is_empty() {
+        fail_json(
+            "Commit MR có thay đổi trong backend/src/ nhưng không tìm thấy bất kỳ canonical .csproj nào để kiểm chứng.",
+            Some(json!({ "submittedSha": sha })),
+        );
     }
-    if app_changes.is_empty() {
-        write_stamp("no-build-targets", json!([]));
+    let (targets, route_apps) =
+        shell_accel::select_mr_ci_targets_from_files(&changed_files, |p| existing_csprojs.contains(p));
+
+    if targets.is_empty() {
+        shell_accel::record_gate_slo_sample(
+            Some(repo_root),
+            "mr-compile-gate",
+            "no-build-targets",
+            gate_t0.elapsed().as_millis() as u64,
+            15_000,
+            true,
+            &sha[..8],
+        );
         return json!({
             "status": "pass",
             "cached": false,
@@ -886,227 +1327,306 @@ fn verify_pre_mr_compile_gate(repo_root: &Path, base_ref: &str, submitted_sha: &
         });
     }
 
-    let current_head = normalize_sha(Some(&run_git_fatal(&["rev-parse", "--verify", "HEAD"])));
-    let dirty_raw = Command::new("git")
-        .args(["-C", &repo_root.to_string_lossy(), "status", "--porcelain=v1", "-z", "--untracked-files=all"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    // O(1) Shared Git Snapshot chỉ quét đúng hợp nhất các cone_prefixes của targets được chọn (+ fe:lockfile nếu có FE)
+    let mut snap_targets = targets.clone();
+    if targets.iter().any(|t| matches!(t, CiTarget::FrontendApp(_)))
+        && !snap_targets.contains(&CiTarget::FrontendLockfile)
+    {
+        snap_targets.push(CiTarget::FrontendLockfile);
+    }
+    let commit_snap =
+        shell_accel::GitRepoSnapshot::capture_for_targets(repo_root, Some(&sha), &snap_targets)
+            .unwrap_or_else(|e| {
+                fail_json(
+                    "Không thể chụp Merkle snapshot của commit MR.",
+                    Some(json!({ "submittedSha": sha, "error": e })),
+                )
+            });
+    let mut commit_digests: BTreeMap<String, String> = BTreeMap::new();
+    for t in &targets {
+        let d = commit_snap.cone_digest_for(t, &digest).unwrap_or_else(|e| {
+            fail_json(
+                "Không thể tính chữ ký Merkle Cone cho target MR.",
+                Some(json!({ "target": t.key(), "error": e })),
+            )
+        });
+        commit_digests.insert(t.key(), d);
+    }
+    let lock_commit_digest = commit_snap
+        .cone_digest_for(&CiTarget::FrontendLockfile, &digest)
         .unwrap_or_default();
-    let dirty_app_files: Vec<String> = dirty_raw
-        .split('\0')
-        .filter_map(|tok| {
-            if tok.len() <= 3 {
-                return None;
-            }
-            let fp = &tok[3..];
-            if app_change_re().is_match(fp) { Some(fp.to_string()) } else { None }
+
+    let all_target_names: Vec<String> = targets.iter().map(|t| t.display_name()).collect();
+    let uncertified: Vec<CiTarget> = targets
+        .iter()
+        .filter(|t| {
+            let req_routes = matches!(t, CiTarget::FrontendApp(app) if route_apps.contains(app));
+            let Some(cd) = commit_digests.get(&t.key()) else {
+                return true;
+            };
+            !shell_accel::has_cone_receipt_from_digest(t, cd, &digest, req_routes)
         })
+        .cloned()
         .collect();
 
-    if current_head.as_deref() == Some(sha.as_str()) && dirty_app_files.is_empty() {
-        let ci_parity = repo_root.join(".agent").join("scripts").join("ci-parity.sh");
-        if !ci_parity.exists() {
-            fail_json("Thiếu script .agent/scripts/ci-parity.sh để chạy cổng biên dịch trước MR.", None);
-        }
-        let ci_base_sha = run_git_opt(&["merge-base", &sha, &base_sha], false)
-            .ok()
-            .and_then(|s| normalize_sha(Some(&s)))
-            .unwrap_or_else(|| base_sha.clone());
+    if uncertified.is_empty() {
+        let elapsed_ms = gate_t0.elapsed().as_millis() as u64;
         eprintln!(
-            "[pre-mr-compile-gate] Kiểm tra biên dịch qua ci-parity.sh (base {} -> HEAD {})...",
-            &ci_base_sha[..8],
-            &sha[..8]
+            "[pre-mr-compile-gate] PASS tức thì ({}ms) qua chứng chỉ Merkle Cone v2 cho commit {} ({}).",
+            elapsed_ms,
+            &sha[..8],
+            all_target_names.join(", ")
         );
-        // Chờ khoá thay vì thoát 75 ngay: có thể đang làm nóng cache nền sau merge hoặc lần chạy khác.
-        let out = Command::new("bash")
-            .args([".agent/scripts/ci-parity.sh", "--base", &ci_base_sha, "--wait-lock", "1200"])
-            .current_dir(repo_root)
-            .stdin(Stdio::null())
-            .output();
-        let (last_status, last_tail) = match out {
-            Ok(o) => {
-                if o.status.success() {
-                    write_stamp("ci-parity", json!(["ci-parity"]));
-                    return json!({
-                        "status": "pass",
-                        "cached": false,
-                        "mode": "ci-parity",
-                        "targets": ["ci-parity"],
-                        "formalSpec": formal_spec
-                    });
-                }
-                let comb = redact_secrets(&format!(
-                    "{}\n{}",
-                    String::from_utf8_lossy(&o.stdout),
-                    String::from_utf8_lossy(&o.stderr)
-                ));
-                let lines: Vec<&str> = comb.lines().collect();
-                (o.status.code(), lines[lines.len().saturating_sub(60)..].join("\n"))
-            }
-            Err(e) => (None, e.to_string()),
-        };
-        if last_status == Some(75) {
-            fail_json(
-                "Đã chờ khoá ci-parity 20 phút nhưng vẫn bận (đang làm nóng cache nền hoặc lần chạy khác). Xem .agent/scratch/.runtime/warm-build-cache.json rồi chạy lại.",
-                Some(json!({ "mode": "ci-parity", "exit_code": 75, "output_tail": last_tail })),
-            );
-        }
-        fail_json(
-            "Cổng biên dịch cục bộ (ci-parity.sh) thất bại trước khi đẩy/merge MR. Hãy sửa sạch lỗi biên dịch rồi chạy lại.",
-            Some(json!({ "mode": "ci-parity", "exit_code": last_status, "output_tail": last_tail })),
+        shell_accel::record_gate_slo_sample(
+            Some(repo_root),
+            "mr-compile-gate",
+            "merkle-cone-receipt",
+            elapsed_ms,
+            15_000,
+            true,
+            &all_target_names.join(","),
         );
+        return json!({
+            "status": "pass",
+            "cached": true,
+            "mode": "merkle-cone-receipt",
+            "targets": all_target_names,
+            "formalSpec": formal_spec
+        });
     }
 
-    if app_changes.iter().any(|(_, f)| frontend_or_lock_re().is_match(f)) {
-        let now_millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        let active_sessions = crate::lifecycle::read_all_active_sessions(&repo_root);
-        let dirty_set: BTreeSet<&str> = dirty_app_files.iter().map(|s| s.as_str()).collect();
-        let mut foreign_sessions: Vec<Value> = Vec::new();
-        let mut matched_foreign_files: BTreeSet<String> = BTreeSet::new();
+    let current_head = run_git_opt(&["-C", &repo_str, "rev-parse", "--verify", "HEAD"], true)
+        .ok()
+        .and_then(|s| normalize_sha(Some(&s)));
+    let can_run_in_place = if current_head.as_deref() == Some(sha.as_str()) {
+        match shell_accel::GitRepoSnapshot::capture_for_targets(repo_root, None, &uncertified) {
+            Ok(wt_snap) if wt_snap.uncertifiable_reason.is_none() => uncertified.iter().all(|t| {
+                wt_snap.cone_digest_for(t, &digest).ok().as_ref() == commit_digests.get(&t.key())
+            }),
+            _ => false,
+        }
+    } else {
+        false
+    };
 
-        for (sid, sess) in &active_sessions {
-            let mut sess_matches: BTreeSet<String> = BTreeSet::new();
-            for key in ["editedFiles", "dirtyFiles"] {
-                if let Some(arr) = sess.get(key).and_then(|v| v.as_array()) {
-                    for item in arr {
-                        if let Some(p) = item.as_str() {
-                            if dirty_set.contains(p) {
-                                sess_matches.insert(p.to_string());
-                                matched_foreign_files.insert(p.to_string());
-                            }
+    let (_gate_lock, work_dir, mode) = if can_run_in_place {
+        (None, repo_root.to_path_buf(), "in-place-warm")
+    } else {
+        let target_gate_wt = gate_wt_override
+            .map(Path::to_path_buf)
+            .unwrap_or_else(gate_worktree_dir);
+        let lock_path = target_gate_wt.with_extension("flock");
+        let guard = acquire_kernel_flock(&lock_path, Duration::from_secs(60)).unwrap_or_else(|e| {
+            fail_json(
+                "Không thể lấy khóa kernel flock của warm gate worktree để kiểm tra biên dịch MR.",
+                Some(json!({ "lock": lock_path.display().to_string(), "error": e })),
+            )
+        });
+        let wt = ensure_warm_gate_worktree(repo_root, &sha, Some(&target_gate_wt)).unwrap_or_else(|e| {
+            fail_json(
+                "Không thể chuẩn bị persistent warm gate worktree cho cổng biên dịch MR.",
+                Some(json!({ "submittedSha": sha, "error": e })),
+            )
+        });
+        (Some(guard), wt, "persistent-warm-worktree")
+    };
+
+    let uncert_names: Vec<String> = uncertified.iter().map(|t| t.display_name()).collect();
+    eprintln!(
+        "[pre-mr-compile-gate] Kiểm tra biên dịch ({mode}) cho commit {} ({})...",
+        &sha[..8],
+        uncert_names.join(", ")
+    );
+
+    let revoke_and_fail = |step_msg: &str, details: Value| -> ! {
+        for t in &uncertified {
+            if let Some(cd) = commit_digests.get(&t.key()) {
+                shell_accel::revoke_cone_receipt_digest(t, cd);
+            }
+        }
+        shell_accel::record_gate_slo_sample(
+            Some(repo_root),
+            "mr-compile-gate",
+            mode,
+            gate_t0.elapsed().as_millis() as u64,
+            15_000,
+            false,
+            step_msg,
+        );
+        fail_json(step_msg, Some(details))
+    };
+
+    let be_csprojs: Vec<String> = uncertified
+        .iter()
+        .filter_map(|t| match t {
+            CiTarget::BackendCsproj(p) => Some(p.clone()),
+            _ => None,
+        })
+        .collect();
+    if !be_csprojs.is_empty() {
+        let build_target = if be_csprojs.len() == 1 {
+            be_csprojs[0].clone()
+        } else {
+            let slnf_rel = "backend/obj/.mr-gate.slnf";
+            let slnf_abs = work_dir.join(slnf_rel);
+            if let Err(e) = shell_accel::write_minimal_slnf(&work_dir, &slnf_abs, &be_csprojs) {
+                revoke_and_fail(
+                    "Không thể tạo .slnf tối giản cho cổng biên dịch Backend.",
+                    json!({ "targets": be_csprojs, "error": e }),
+                );
+            }
+            slnf_rel.to_string()
+        };
+
+        let be_envs = [("DOTNET_CLI_TELEMETRY_OPTOUT", "1"), ("DOTNET_NOLOGO", "1")];
+        let be_res = if work_dir.join("backend/fast-build.sh").is_file() {
+            run_gate_step_bounded(
+                &work_dir,
+                "bash",
+                &["backend/fast-build.sh", &build_target, "/nodeReuse:false"],
+                &be_envs,
+                300,
+            )
+        } else {
+            run_gate_step_bounded(
+                &work_dir,
+                "dotnet",
+                &[
+                    "build",
+                    &build_target,
+                    "-m",
+                    "/nodeReuse:false",
+                    "/p:RunAnalyzers=false",
+                    "/p:EnforceCodeStyleInBuild=false",
+                    "/p:EnableSourceLink=false",
+                    "/p:EnableSourceControlManagerQueries=false",
+                    "/p:DeterministicSourcePaths=false",
+                    "/p:EmbedUntrackedSources=false",
+                    "/nologo",
+                    "/clp:ErrorsOnly",
+                ],
+                &be_envs,
+                300,
+            )
+        };
+        if let Err(tail) = be_res {
+            revoke_and_fail(
+                &format!("Cổng biên dịch Backend ({mode}) thất bại trên '{build_target}' trước khi đẩy/merge MR."),
+                json!({ "mode": mode, "target": build_target, "output_tail": tail }),
+            );
+        }
+    }
+
+    let need_lockfile_verify = uncertified.contains(&CiTarget::FrontendLockfile);
+    let fe_apps: Vec<String> = uncertified
+        .iter()
+        .filter_map(|t| match t {
+            CiTarget::FrontendApp(app) => Some(app.clone()),
+            _ => None,
+        })
+        .collect();
+    if need_lockfile_verify || !fe_apps.is_empty() {
+        let lock_stamp_file = work_dir.join("node_modules").join(".cogain-lock-digest");
+        let current_lock_stamp = fs::read_to_string(&lock_stamp_file)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let need_pnpm_install = need_lockfile_verify
+            || !work_dir.join("node_modules/.modules.yaml").is_file()
+            || (mode == "persistent-warm-worktree" && current_lock_stamp != lock_commit_digest);
+        if need_pnpm_install {
+            if let Err(tail) = run_gate_step_bounded(
+                &work_dir,
+                "pnpm",
+                &["install", "--frozen-lockfile", "--prefer-offline"],
+                &[("CI", "true")],
+                300,
+            ) {
+                revoke_and_fail(
+                    "Kiểm tra lockfile (`pnpm install --frozen-lockfile`) thất bại trước khi đẩy/merge MR.",
+                    json!({ "mode": mode, "output_tail": tail }),
+                );
+            }
+            if !lock_commit_digest.is_empty() && work_dir.join("node_modules").is_dir() {
+                let _ = atomic_write_bytes(&lock_stamp_file, format!("{lock_commit_digest}\n").as_bytes());
+            }
+        }
+    }
+
+    if !fe_apps.is_empty() {
+        if work_dir.join("frontend/fast-check.sh").is_file() {
+            let mut fc_args: Vec<&str> = vec!["frontend/fast-check.sh", "--routes"];
+            for app in &fe_apps {
+                fc_args.push(app.as_str());
+            }
+            if let Err(tail) = run_gate_step_bounded(&work_dir, "bash", &fc_args, &[], 300) {
+                revoke_and_fail(
+                    &format!(
+                        "Cổng kiểm tra Frontend ({mode}) thất bại trên '{}' trước khi đẩy/merge MR.",
+                        fe_apps.join(", ")
+                    ),
+                    json!({ "mode": mode, "apps": fe_apps, "output_tail": tail }),
+                );
+            }
+        } else {
+            for app in &fe_apps {
+                let pkg = if app == "interactive" {
+                    "@cogain/inter".to_string()
+                } else {
+                    format!("@cogain/{app}")
+                };
+                for sub_args in [
+                    vec!["--filter", pkg.as_str(), "generate:routes"],
+                    vec!["--filter", pkg.as_str(), "exec", "tsgo", "-b", "--checkers", "2"],
+                ] {
+                    if let Err(tail) = run_gate_step_bounded(&work_dir, "pnpm", &sub_args, &[], 300) {
+                        revoke_and_fail(
+                            &format!("Cổng kiểm tra Frontend ({mode}) thất bại trên '{app}'."),
+                            json!({ "mode": mode, "app": app, "output_tail": tail }),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // INV-07 Anti-TOCTOU: Nếu build in-place trên working tree, kiểm tra lại S_post == S_commit trước khi cấp receipt!
+    if mode == "in-place-warm" {
+        if let Ok(post_wt) =
+            shell_accel::GitRepoSnapshot::capture_for_targets(repo_root, None, &uncertified)
+        {
+            if post_wt.uncertifiable_reason.is_none() {
+                for t in &uncertified {
+                    if let Some(cd) = commit_digests.get(&t.key()) {
+                        if post_wt.cone_digest_for(t, &digest).ok().as_ref() == Some(cd) {
+                            let _ = shell_accel::write_cone_receipt_digest(t, cd, &digest, mode, true);
                         }
                     }
                 }
             }
-            if !sess_matches.is_empty() {
-                let updated = sess.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(0);
-                let mins_ago = if updated > 0 && now_millis >= updated {
-                    (now_millis - updated) / 60_000
-                } else {
-                    0
-                };
-                foreign_sessions.push(json!({
-                    "sessionId": sid,
-                    "minutesAgo": mins_ago,
-                    "matchedFiles": sess_matches.into_iter().take(10).collect::<Vec<_>>(),
-                }));
-            }
         }
-
-        let foreign_sample: Vec<String> = matched_foreign_files.iter().take(5).cloned().collect();
-        let details = json!({
-            "dirty_sample": dirty_app_files.iter().take(15).collect::<Vec<_>>(),
-            "foreign_file_count": matched_foreign_files.len(),
-            "foreign_sessions": foreign_sessions,
-            "warning": "Nếu đây là thay đổi của phiên/luồng khác, TUYỆT ĐỐI KHÔNG chạy git stash hoặc hoàn tác tệp ngoài scope; hãy phối hợp hoặc tách worktree Treehouse.",
-        });
-        let msg = if matched_foreign_files.is_empty() {
-            "Working tree đang có tệp chưa commit (hoặc HEAD khác commit MR) trong khi MR thay đổi Frontend/lockfile. Hãy commit trọn phạm vi MR hoặc phối hợp tách worktree Treehouse (KHÔNG tự ý git stash thay đổi của phiên khác).".to_string()
-        } else {
-            format!(
-                "Working tree có {} tệp dirty khớp phiên khác trong workflow-state ({}) trong khi MR thay đổi Frontend/lockfile. TUYỆT ĐỐI KHÔNG chạy `git stash` hay hoàn tác tệp của phiên khác; hãy tách worktree Treehouse hoặc phối hợp commit riêng.",
-                matched_foreign_files.len(),
-                foreign_sample.join(", ")
-            )
-        };
-        fail_json(&msg, Some(details));
-    }
-
-    let mut targets_set = BTreeSet::new();
-    for (_, file) in &app_changes {
-        for &(prefix, svc) in BACKEND_SERVICE_MAP {
-            if file.starts_with(prefix) {
-                if let Some(c) = backend_api_csproj(svc) {
-                    targets_set.insert(c.to_string());
-                }
-            }
-        }
-    }
-    let shared_mod = app_changes.iter().any(|(st, f)| {
-        f == "backend/CogainSolution.sln"
-            || f == ".gitlab-ci.yml"
-            || f.starts_with(".gitlab/ci/")
-            || (f.starts_with("backend/src/BuildingBlocks/") && !st.starts_with('A'))
-    });
-    let targets: Vec<String> = if shared_mod
-        || targets_set.len() > 1
-        || (targets_set.is_empty() && app_changes.iter().any(|(_, f)| f.starts_with("backend/")))
-    {
-        vec!["backend/CogainSolution.sln".to_string()]
     } else {
-        targets_set.into_iter().collect()
-    };
-
-    if targets.is_empty() {
-        write_stamp("no-build-targets", json!([]));
-        return json!({
-            "status": "pass",
-            "cached": false,
-            "mode": "no-build-targets",
-            "targets": [],
-            "formalSpec": formal_spec
-        });
-    }
-
-    let tmp_wt = env::temp_dir().join(format!("cogain-mr-gate-{}", std::process::id()));
-    eprintln!(
-        "[pre-mr-compile-gate] Kiểm tra biên dịch cô lập cho commit {} ({})...",
-        &sha[..8],
-        targets.join(", ")
-    );
-    let wt_str = tmp_wt.to_string_lossy().to_string();
-    let _ = fs::remove_dir_all(&tmp_wt);
-    run_git_fatal(&["worktree", "add", "--detach", &wt_str, &sha]);
-    for t in &targets {
-        let out = Command::new("dotnet")
-            .args([
-                "build", t, "-m", "/nodeReuse:false", "/p:RunAnalyzers=false",
-                "/p:EnforceCodeStyleInBuild=false", "/p:EnableSourceLink=false",
-                "/p:EnableSourceControlManagerQueries=false", "/p:DeterministicSourcePaths=false",
-                "/p:EmbedUntrackedSources=false", "/nologo", "/clp:ErrorsOnly",
-            ])
-            .current_dir(&tmp_wt)
-            .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
-            .env("DOTNET_NOLOGO", "1")
-            .stdin(Stdio::null())
-            .output();
-        let failed = match &out {
-            Ok(o) => !o.status.success(),
-            Err(_) => true,
-        };
-        if failed {
-            let _ = run_git_opt(&["worktree", "remove", "--force", &wt_str], false);
-            let _ = fs::remove_dir_all(&tmp_wt);
-            let tail = out
-                .ok()
-                .map(|o| {
-                    let s = redact_secrets(&format!(
-                        "{}\n{}",
-                        String::from_utf8_lossy(&o.stdout),
-                        String::from_utf8_lossy(&o.stderr)
-                    ));
-                    let lines: Vec<&str> = s.lines().collect();
-                    lines[lines.len().saturating_sub(60)..].join("\n")
-                })
-                .unwrap_or_default();
-            fail_json(
-                &format!("Cổng biên dịch cô lập thất bại trên '{t}' trước khi đẩy/merge MR."),
-                Some(json!({ "mode": "isolated-worktree", "target": t, "output_tail": tail })),
-            );
+        for t in &uncertified {
+            if let Some(cd) = commit_digests.get(&t.key()) {
+                let _ = shell_accel::write_cone_receipt_digest(t, cd, &digest, mode, true);
+            }
         }
     }
-    let _ = run_git_opt(&["worktree", "remove", "--force", &wt_str], false);
-    let _ = fs::remove_dir_all(&tmp_wt);
 
-    write_stamp("isolated-worktree", json!(targets));
+    let elapsed_ms = gate_t0.elapsed().as_millis() as u64;
+    shell_accel::record_gate_slo_sample(
+        Some(repo_root),
+        "mr-compile-gate",
+        mode,
+        elapsed_ms,
+        15_000,
+        true,
+        &uncert_names.join(","),
+    );
     json!({
         "status": "pass",
         "cached": false,
-        "mode": "isolated-worktree",
-        "targets": targets,
+        "mode": mode,
+        "targets": all_target_names,
         "formalSpec": formal_spec
     })
 }
@@ -1519,11 +2039,36 @@ pub fn run_mr(args: &[String]) -> i32 {
             let compile_gate = if draft {
                 json!({ "status": "skipped-draft" })
             } else {
+                eprintln!(
+                    "[gitlab-mr 1/3] Kiểm tra cổng biên dịch trước MR (commit {})...",
+                    &submitted_sha[..8.min(submitted_sha.len())]
+                );
                 verify_pre_mr_compile_gate(&repo_root, &info.base_ref, &submitted_sha)
             };
             if !flag_bool(&flags, "no-push") {
-                run_git_fatal(&["push", "-u", remote, "HEAD"]);
+                eprintln!(
+                    "[gitlab-mr 2/3] Đang đẩy nhánh '{}' ({}) lên '{}' (timeout 90s, tự thử lại khi nghẽn mạng)...",
+                    info.source_branch,
+                    &submitted_sha[..8.min(submitted_sha.len())],
+                    remote
+                );
+                if let Err(err) = run_git_network_bounded_in(
+                    Some(&repo_root),
+                    &["push", "-u", remote, "HEAD"],
+                    90,
+                    2,
+                ) {
+                    fail_json(
+                        &format!("Đẩy nhánh '{}' lên '{}' thất bại.", info.source_branch, remote),
+                        Some(json!({ "remote": remote, "branch": info.source_branch, "error": err })),
+                    );
+                }
             }
+            eprintln!(
+                "[gitlab-mr 3/3] Đang đồng bộ Merge Request '{}' -> '{}' trên GitLab API...",
+                info.source_branch,
+                target
+            );
             let enc = url_encode(&info.project_path);
             let q = format!(
                 "/projects/{enc}/merge_requests?state=opened&source_branch={}&target_branch={}",
@@ -1679,8 +2224,34 @@ pub fn run_mr(args: &[String]) -> i32 {
             println!("{}", serde_json::to_string_pretty(&json!({ "ok": true, "pipeline": wr["pipeline"], "build_jobs": wr["build_jobs"], "migrate_dev_jobs": wr["migrate_dev_jobs"] })).unwrap_or_default());
             EXIT_OK
         }
+        "verify-gate" => {
+            let repo_root = flags
+                .get("root")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(run_git_fatal(&["rev-parse", "--show-toplevel"])));
+            let repo_str = repo_root.to_string_lossy().to_string();
+            let raw_sha = flags.get("sha").map(|s| s.as_str()).unwrap_or("HEAD");
+            let full_sha = run_git_fatal(&["-C", &repo_str, "rev-parse", "--verify", &format!("{raw_sha}^{{commit}}")]);
+            let default_base = format!("{remote}/{target}");
+            let base_ref = flags.get("base-ref").map(|s| s.as_str()).unwrap_or(&default_base);
+            let t0 = Instant::now();
+            let gate = verify_pre_mr_compile_gate(&repo_root, base_ref, &full_sha);
+            let elapsed_ms = t0.elapsed().as_millis() as u64;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "submitted_sha": full_sha,
+                    "base_ref": base_ref,
+                    "elapsed_ms": elapsed_ms,
+                    "compile_gate": gate,
+                }))
+                .unwrap_or_default()
+            );
+            EXIT_OK
+        }
         _ => fail_json(
-            "Cách dùng: cogain-fast gitlab-mr <inspect|draft-description|check-auth|submit|merge|watch-pipeline> [options]",
+            "Cách dùng: cogain-fast gitlab-mr <inspect|draft-description|check-auth|verify-gate|submit|merge|watch-pipeline> [options]",
             None,
         ),
     }
@@ -2129,5 +2700,226 @@ export const REQUIRED_BACKEND_VERSIONS: Record<string, string> = {
         assert_eq!(map.get("masterdata-api"), Some(&(1, 3, 0)));
         assert_eq!(map.get("servicedesk-api"), Some(&(1, 3, 84)));
         assert_eq!(map.get("erp-api"), Some(&(1, 1, 27)));
+    }
+
+    #[test]
+    fn bounded_command_kills_stalled_child_and_detached_pipe_holder_within_deadline() {
+        // Bất biến INV-08:
+        // 1) Tiến trình mạng treo (git-remote-http kẹt TCP do_select) bị cắt đúng hạn và tự phục hồi ở lượt retry.
+        // 2) Phản ví dụ Astra `sleep 300 & exit 0`: parent thoát 0 ngay nhưng tiến trình con giữ mở stdout/stderr ->
+        //    KHÔNG ĐƯỢC treo `join()` 300s mà phải drain và thoát trong < 500ms!
+        let marker = env::temp_dir().join(format!("cogain-bounded-cmd-{}.flag", std::process::id()));
+        let _ = fs::remove_file(&marker);
+        let script = format!(
+            "if [ ! -f '{}' ]; then touch '{}'; sleep 10; else printf 'recovered-ok\\n'; fi",
+            marker.display(),
+            marker.display()
+        );
+        let t0 = Instant::now();
+        let res = run_bounded_command(
+            None,
+            "sh",
+            &["-c", &script],
+            &[],
+            Duration::from_millis(120),
+            2,
+        );
+        let elapsed = t0.elapsed();
+        let _ = fs::remove_file(&marker);
+        assert_eq!(res.as_deref(), Ok("recovered-ok"));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "stalled attempt 1 must be killed within ~120ms (+250ms backoff), took {elapsed:?}"
+        );
+
+        let t1 = Instant::now();
+        let detached = run_bounded_command(
+            None,
+            "sh",
+            &["-c", "printf 'fast-parent\\n'; sleep 30 & exit 0"],
+            &[],
+            Duration::from_millis(300),
+            1,
+        );
+        let detached_elapsed = t1.elapsed();
+        assert_eq!(detached.as_deref(), Ok("fast-parent"));
+        assert!(
+            detached_elapsed < Duration::from_secs(1),
+            "INV-08: background child holding stdout open must never block past deadline, took {detached_elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn compile_gate_proves_ownership_guard_two_way_overlay_merkle_receipt_and_warm_worktree() {
+        // Bất biến INV-01..12:
+        // 1) P0-1 Ownership Guard: Từ chối tuyệt đối thao tác/xóa nếu `gate_wt` trỏ vào repo đang phát triển hoặc thư mục lạ không có sentinel.
+        // 2) INV-01 Two-Way Overlay: Khi `backend/Directory.Build.props` bị xóa ở repo chính, warm gate worktree cũng phải xóa nó ngay.
+        // 3) Chứng chỉ Merkle Cone 4096-slot (anti-TOCTOU pre+post) cho phép PASS tức thì ngay cả khi phiên song song sửa bẩn HR,
+        //    và bền vững khi nhánh `develop` tiến thêm commit mới.
+        // 4) Khi MR sửa Frontend (`helpdesk`) trong lúc phiên khác sửa bẩn `frontend/shared/` (lệch Cone),
+        //    hệ thống tự kiểm chứng trên `persistent-warm-worktree` và giữ nguyên tệp cache biên dịch.
+        let base_tmp = env::temp_dir().join(format!("cogain-gate-e2e-{}", std::process::id()));
+        let repo = base_tmp.join("repo");
+        let gate_wt = base_tmp.join("warm-gate-wt");
+        let foreign_dir = base_tmp.join("user-precious-worktree");
+        let _ = fs::remove_dir_all(&base_tmp);
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&foreign_dir).unwrap();
+        fs::write(foreign_dir.join("uncommitted.cs"), "// user work - DO NOT DELETE!\n").unwrap();
+
+        let git = |dir: &Path, args: &[&str]| -> String {
+            let o = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&o.stderr));
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+
+        git(&repo, &["init", "-q", "-b", "develop"]);
+        let sd_csproj = "backend/src/Services/ServiceDesk/ServiceDesk.API/ServiceDesk.API.csproj";
+        let sd_cs = "backend/src/Services/ServiceDesk/ServiceDesk.Services/TicketSvc.cs";
+        let hd_tsx = "frontend/helpdesk/src/App.tsx";
+        let sh_ts = "frontend/shared/src/index.ts";
+
+        for (rel, body) in [
+            (".gitignore", "bin/\nobj/\nnode_modules/\n"),
+            ("package.json", "{\"name\":\"root\"}\n"),
+            ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n"),
+            ("pnpm-workspace.yaml", "packages:\n  - 'frontend/*'\n"),
+            ("frontend/helpdesk/package.json", "{\"name\":\"@cogain/helpdesk\"}\n"),
+            ("frontend/shared/package.json", "{\"name\":\"@cogain/shared\"}\n"),
+            (sd_csproj, "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />\n"),
+            (sd_cs, "namespace SD; public class TicketSvc { public int X => 1; }\n"),
+            (hd_tsx, "export const App = () => 1;\n"),
+            (sh_ts, "export const SHARED_V = 1;\n"),
+        ] {
+            let p = repo.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, body).unwrap();
+        }
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "base develop"]);
+        let base_sha = git(&repo, &["rev-parse", "HEAD"]);
+
+        // P0-1 Ownership Guard proofs:
+        assert!(
+            ensure_warm_gate_worktree(&repo, &base_sha, Some(&repo)).is_err(),
+            "P0-1: must refuse touching repo_root itself!"
+        );
+        assert!(
+            ensure_warm_gate_worktree(&repo, &base_sha, Some(&foreign_dir)).is_err(),
+            "P0-1: must refuse touching non-empty directory without .cogain-mr-gate-owner.json!"
+        );
+        assert!(
+            foreign_dir.join("uncommitted.cs").is_file(),
+            "P0-1: user file in non-owned directory must remain 100% untouched!"
+        );
+
+        let nonce = format!("nonce-{}-{:?}", std::process::id(), Instant::now());
+        fs::write(
+            repo.join(".git/info/exclude"),
+            "backend/fast-build.sh\nbackend/Directory.Build.props\nfrontend/fast-check.sh\n",
+        )
+        .unwrap();
+        fs::write(repo.join("backend/Directory.Build.props"), "<Project><!-- temp overlay --></Project>\n").unwrap();
+        fs::write(
+            repo.join("backend/fast-build.sh"),
+            format!("#!/usr/bin/env bash\n# {nonce}\nmkdir -p backend/obj && echo warm >> backend/obj/warm-count.txt\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(repo.join("node_modules")).unwrap();
+        fs::write(repo.join("node_modules/.modules.yaml"), "storeDir: /tmp\n").unwrap();
+        fs::write(
+            repo.join("frontend/fast-check.sh"),
+            format!("#!/usr/bin/env bash\n# {nonce}\nmkdir -p node_modules && echo warm-fe >> node_modules/fe-warm.txt\n"),
+        )
+        .unwrap();
+
+        // 1) Feature branch commit 1: Backend ServiceDesk change with pre+post anti-TOCTOU receipt
+        git(&repo, &["checkout", "-q", "-b", "feat/sd-fast"]);
+        fs::write(repo.join(sd_cs), "namespace SD; public class TicketSvc { public int X => 2; }\n").unwrap();
+        let sd_target = CiTarget::BackendCsproj(sd_csproj.to_string());
+        let pre = shell_accel::capture_pre_build_snapshot(&repo, std::slice::from_ref(&sd_target), "fast-build", false);
+        let written = shell_accel::commit_post_build_snapshot(&repo, &pre).unwrap();
+        assert_eq!(written.len(), 1);
+
+        git(&repo, &["add", sd_cs]);
+        git(&repo, &["commit", "-q", "-m", "feat(sd): v2"]);
+        let c1_sha = git(&repo, &["rev-parse", "HEAD"]);
+
+        // Sibling session dirties HR
+        let hr_dirty = repo.join("backend/src/Services/HR/HR.Services/DirtySibling.cs");
+        fs::create_dir_all(hr_dirty.parent().unwrap()).unwrap();
+        fs::write(&hr_dirty, "// dirty sibling HR\n").unwrap();
+
+        let r1 = verify_pre_mr_compile_gate_inner(&repo, "develop", &c1_sha, Some(&gate_wt));
+        assert_eq!(r1["status"], "pass");
+        assert_eq!(r1["mode"], "merkle-cone-receipt");
+        assert_eq!(r1["cached"], true);
+        assert!(!gate_wt.exists(), "Merkle Cone proof must NOT spawn any worktree!");
+
+        // 2) Teammate advances `develop` -> Merkle Cone receipt remains valid!
+        git(&repo, &["checkout", "-q", "develop"]);
+        let crm_file = repo.join("backend/src/Services/CRM/CRM.Services/Lead.cs");
+        fs::create_dir_all(crm_file.parent().unwrap()).unwrap();
+        fs::write(&crm_file, "namespace CRM; public class Lead {}\n").unwrap();
+        git(&repo, &["add", "backend/src/Services/CRM/CRM.Services/Lead.cs"]);
+        git(&repo, &["commit", "-q", "-m", "feat(crm): teammate merge"]);
+        git(&repo, &["checkout", "-q", "feat/sd-fast"]);
+
+        let r2 = verify_pre_mr_compile_gate_inner(&repo, "develop", &c1_sha, Some(&gate_wt));
+        assert_eq!(r2["status"], "pass");
+        assert_eq!(r2["cached"], true);
+
+        // 3) Initialize owned warm gate worktree on c1_sha, verify overlay props copied, THEN remove props in main repo and verify 2-way deletion!
+        let created_wt = ensure_warm_gate_worktree(&repo, &c1_sha, Some(&gate_wt)).unwrap();
+        assert!(created_wt.join(GATE_OWNER_SENTINEL).is_file());
+        assert!(created_wt.join("backend/Directory.Build.props").is_file());
+        fs::remove_file(repo.join("backend/Directory.Build.props")).unwrap();
+
+        // Commit 2 touches Frontend `helpdesk`, while sibling dirties `frontend/shared/src/index.ts`
+        fs::write(repo.join(hd_tsx), "export const App = () => 2;\n").unwrap();
+        git(&repo, &["add", hd_tsx]);
+        git(&repo, &["commit", "-q", "-m", "feat(helpdesk): v2"]);
+        let c2_sha = git(&repo, &["rev-parse", "HEAD"]);
+
+        let digest_now = shell_accel::cached_local_toolchain_digest(&repo);
+        fs::create_dir_all(gate_wt.join("node_modules")).unwrap();
+        fs::write(gate_wt.join("node_modules/.modules.yaml"), "storeDir: /tmp\n").unwrap();
+        let lock_dig = shell_accel::compute_cone_merkle_digest(&repo, Some(&c2_sha), &CiTarget::FrontendLockfile, &digest_now).unwrap();
+        fs::write(gate_wt.join("node_modules/.cogain-lock-digest"), format!("{lock_dig}\n")).unwrap();
+
+        fs::write(repo.join(sh_ts), "export const SHARED_V = 999; // uncommitted breaking edit\n").unwrap();
+
+        let r3 = verify_pre_mr_compile_gate_inner(&repo, "develop", &c2_sha, Some(&gate_wt));
+        assert_eq!(r3["status"], "pass");
+        assert_eq!(r3["mode"], "persistent-warm-worktree");
+        assert!(
+            !gate_wt.join("backend/Directory.Build.props").exists(),
+            "INV-01: deleted overlay file in repo_root must be deleted from warm gate worktree!"
+        );
+        assert!(gate_wt.join("backend/obj/warm-count.txt").is_file());
+        assert!(gate_wt.join("node_modules/fe-warm.txt").is_file());
+
+        for p in written {
+            let _ = fs::remove_file(p);
+        }
+        for t in [
+            CiTarget::BackendCsproj(sd_csproj.to_string()),
+            CiTarget::FrontendApp("helpdesk".to_string()),
+        ] {
+            if let Ok(cd) = shell_accel::compute_cone_merkle_digest(&repo, Some(&c2_sha), &t, &digest_now) {
+                shell_accel::revoke_cone_receipt_digest(&t, &cd);
+            }
+        }
+        let _ = git(&repo, &["worktree", "remove", "--force", &gate_wt.to_string_lossy()]);
+        let _ = fs::remove_dir_all(&base_tmp);
     }
 }

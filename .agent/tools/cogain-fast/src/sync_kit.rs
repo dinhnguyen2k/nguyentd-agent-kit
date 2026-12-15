@@ -25,6 +25,7 @@ const AGENT_SUBPATHS: &[&str] = &[
     "rules",
     "scripts",
     "skills",
+    "specs",
     "tools",
     "workflows",
 ];
@@ -134,7 +135,7 @@ fn local_user_path_re() -> &'static Regex {
 fn text_ext_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)\.(?:md|mjs|cjs|js|ts|tsx|json|yml|yaml|toml|sh|py|rs|lock|c|h|txt|csv)$")
+        Regex::new(r"(?i)\.(?:md|mjs|cjs|js|ts|tsx|json|yml|yaml|toml|sh|py|rs|lock|c|h|txt|csv|tla|cfg)$")
             .unwrap()
     })
 }

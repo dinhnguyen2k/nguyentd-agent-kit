@@ -724,11 +724,190 @@ fn ensure_session_obj<'a>(val: &'a mut Value, session_id: &str) -> &'a mut serde
     obj
 }
 
+fn slugify_rel_for_invariant(rel: &str) -> String {
+    let s: String = rel
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    s.split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn detect_and_record_sibling_repair_escape(root: &Path, session_id: &str, rel: &str) {
+    let sid = normalized_sid(session_id);
+    if sid == "default" || rel.starts_with(".planning/") {
+        return;
+    }
+    let sessions = read_all_active_sessions(root);
+    let Some(cur_sess) = sessions.get(&sid) else {
+        return;
+    };
+    let already_logged = cur_sess
+        .get("siblingRepairLogged")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some(rel)));
+    if already_logged {
+        return;
+    }
+    let cur_root = cur_sess
+        .get("rootSessionId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(sid.as_str());
+    let cur_parent = cur_sess
+        .get("parentSessionId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let cur_has_failures = cur_sess
+        .get("checkFailures")
+        .and_then(|v| v.as_object())
+        .is_some_and(|m| !m.is_empty());
+    if !cur_has_failures {
+        return;
+    }
+
+    let now = now_ms();
+    let window_ms: u128 = 90 * 60 * 1000;
+    let mut culprit_sid: Option<String> = None;
+
+    for (other_id, other_sess) in &sessions {
+        if other_id == &sid {
+            continue;
+        }
+        let other_root = other_sess
+            .get("rootSessionId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(other_id.as_str());
+        let other_parent = other_sess
+            .get("parentSessionId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if other_root == cur_root
+            || other_parent == sid
+            || (!cur_parent.is_empty() && other_id == cur_parent)
+        {
+            continue;
+        }
+        let edited_this_file = other_sess
+            .get("editedFiles")
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some(rel)))
+            || other_sess
+                .get("dirtyFiles")
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some(rel)));
+        if !edited_this_file {
+            continue;
+        }
+        let other_file_ts = other_sess
+            .pointer(&format!("/fileEditAt/{}", rel.replace('~', "~0").replace('/', "~1")))
+            .and_then(|v| v.as_u64())
+            .or_else(|| other_sess.get("updatedAt").and_then(|v| v.as_u64()))
+            .unwrap_or(0) as u128;
+        if other_file_ts == 0 || now.saturating_sub(other_file_ts) > window_ms {
+            continue;
+        }
+        // Bất biến chống dương tính giả thực nghiệm:
+        // Hai phiên làm 2 tính năng song song cùng chạm 1 entity (checkFailures rỗng) là xung đột concurrent edit, KHÔNG phải vá lỗi lọt cổng!
+        // Chỉ ghi nhận Escaped Sibling Repair khi phiên hiện tại THỰC SỰ VẤP LỖI ĐỎ (`cur_has_failures == true`) rồi phải sửa đè tệp của phiên kia.
+        if cur_has_failures {
+            culprit_sid = Some(other_id.clone());
+            break;
+        }
+    }
+
+    let Some(origin_sid) = culprit_sid else {
+        return;
+    };
+
+    mutate_single_session(root, &sid, |sess| {
+        if let Some(arr) = sess
+            .entry("siblingRepairLogged")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+        {
+            if !arr.iter().any(|x| x.as_str() == Some(rel)) {
+                arr.push(json!(rel));
+            }
+        }
+    });
+
+    let inv_key = format!("escaped-sibling-repair:{}", slugify_rel_for_invariant(rel));
+    let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
+    if fb_path.exists() {
+        let already_open = crate::error_log::read_feedback_records_pub(&fb_path)
+            .ok()
+            .is_some_and(|(recs, _)| {
+                recs.iter().any(|r| {
+                    r.get("status").and_then(|v| v.as_str()) == Some("open")
+                        && r.get("recurrence_key").and_then(|v| v.as_str())
+                            == Some(inv_key.as_str())
+                })
+            });
+        if !already_open {
+            let _ = crate::error_log::run_feedback(&[
+                "add".to_string(),
+                "--source".to_string(),
+                "merge-gate".to_string(),
+                "--escaped".to_string(),
+                "--repeated".to_string(),
+                "--path".to_string(),
+                rel.to_string(),
+                "--invariant".to_string(),
+                inv_key.clone(),
+                "--event-ref".to_string(),
+                format!("sibling-repair:{origin_sid}->{sid}"),
+                "--symptom".to_string(),
+                format!(
+                    "Phiên độc lập '{sid}' phải sửa đè tệp '{rel}' vừa được phiên '{origin_sid}' chỉnh sửa trong <=90 phút (lỗi lọt cổng kiểm chứng giữa các phiên)."
+                ),
+                "--root".to_string(),
+                root.to_string_lossy().to_string(),
+                "--quiet".to_string(),
+            ]);
+        }
+    }
+
+    let fric_path = root.join(".agent/reports/agent-friction.jsonl");
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let entry = json!({
+        "v": 2,
+        "ts": format!("{ts}"),
+        "kind": "escaped-sibling-repair",
+        "role": "lifecycle",
+        "rule_id": inv_key,
+        "target": rel,
+        "summary": format!("session {sid} repaired {rel} shortly after {origin_sid}"),
+    });
+    let _ = append_with_rotation(&fric_path, &entry.to_string(), 2 * 1024 * 1024);
+
+    let alert_repairer = format!(
+        "[CONTINUOUS-LEARNING ESCAPE] Tệp `{rel}` vừa được phiên khác (`{origin_sid}`) sửa gần đây nhưng phiên này phải vá lại (`key={inv_key}`). Hãy kiểm chứng đầy đủ nhánh chạy thật và khóa bất biến L0-L3 để lỗi không tái diễn."
+    );
+    let alert_origin = format!(
+        "[CONTINUOUS-LEARNING ESCAPE] Phiên độc lập `{sid}` vừa phải sửa đè tệp `{rel}` mà phiên của bạn chỉnh sửa trước đó (`key={inv_key}`). Bắt buộc rà nguyên nhân lọt kiểm chứng và khóa bằng test/guard L0-L3."
+    );
+    enqueue_session_notices(root, &sid, std::slice::from_ref(&alert_repairer));
+    enqueue_session_notices(root, &origin_sid, std::slice::from_ref(&alert_origin));
+}
+
 pub fn record_session_edit(root: &Path, session_id: &str, file_path: &str) {
     let Some(rel) = resolve_repo_rel_edit_path(root, file_path) else {
         return;
     };
-    mutate_single_session(root, session_id, |sess| {
+    let should_check_recall = mutate_single_session(root, session_id, |sess| {
         if rel.starts_with("frontend/") {
             sess.insert("frontendEdited".to_string(), json!(true));
         }
@@ -744,10 +923,26 @@ pub fn record_session_edit(root: &Path, session_id: &str, file_path: &str) {
         let edited = sess.entry("editedFiles").or_insert_with(|| json!([]));
         if let Some(arr) = edited.as_array_mut() {
             if !arr.iter().any(|v| v.as_str() == Some(&rel)) {
-                arr.push(json!(rel));
+                arr.push(json!(rel.clone()));
                 if arr.len() > 80 {
                     let excess = arr.len() - 80;
                     arr.drain(0..excess);
+                }
+            }
+        }
+        if let Some(ts_map) = sess
+            .entry("fileEditAt")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+        {
+            ts_map.insert(rel.clone(), json!(now_ms() as u64));
+            if ts_map.len() > 80 {
+                if let Some(oldest_k) = ts_map
+                    .iter()
+                    .min_by_key(|(_, v)| v.as_u64().unwrap_or(0))
+                    .map(|(k, _)| k.clone())
+                {
+                    ts_map.remove(&oldest_k);
                 }
             }
         }
@@ -759,7 +954,39 @@ pub fn record_session_edit(root: &Path, session_id: &str, file_path: &str) {
             "editRevision".to_string(),
             json!(prev_rev.saturating_add(1)),
         );
+        let warned = sess
+            .entry("recallWarnedFiles")
+            .or_insert_with(|| json!([]))
+            .as_array_mut();
+        if let Some(wlist) = warned {
+            if wlist.iter().any(|x| x.as_str() == Some(&rel)) {
+                false
+            } else {
+                wlist.push(json!(rel.clone()));
+                true
+            }
+        } else {
+            false
+        }
     });
+
+    if should_check_recall && !rel.starts_with(".planning/") {
+        let open_lessons = crate::error_log::query_active_learned_invariants(
+            root,
+            std::slice::from_ref(&rel),
+            true,
+            2,
+        );
+        if !open_lessons.is_empty() {
+            let msg = format!(
+                "[LEARNED-INVARIANT] Tệp `{rel}` có bài học mở trong FEEDBACK.jsonl cần tuân thủ:\n- {}",
+                open_lessons.join("\n- ")
+            );
+            enqueue_session_notices(root, session_id, &[msg]);
+        }
+    }
+
+    detect_and_record_sibling_repair_escape(root, session_id, &rel);
 }
 
 pub fn enqueue_session_notices(root: &Path, session_id: &str, notices: &[String]) {
@@ -973,6 +1200,14 @@ fn classify_single_clause_scope(clause: &str) -> Option<String> {
             continue;
         }
         let base = path_basename(tok);
+        if matches!(base.as_str(), "bash" | "sh")
+            && raw_tokens.get(idx + 1).map(|s| s.as_str()) == Some("-n")
+        {
+            if let Some(script_arg) = raw_tokens.get(idx + 2).filter(|t| !t.starts_with('-')) {
+                return Some(format!("sh-syntax:{}", path_basename(script_arg)));
+            }
+            return None;
+        }
         if matches!(base.as_str(), "env" | "bash" | "sh" | "npx" | "pnpx" | "bunx") {
             idx += 1;
             continue;
@@ -1048,12 +1283,17 @@ fn classify_single_clause_scope(clause: &str) -> Option<String> {
         return None;
     }
     if cmd == "fast-build.sh" {
+        let is_leaf = rest.iter().any(|t| t == "--leaf");
         let target = rest
             .iter()
             .find(|t| !t.starts_with('-'))
             .map(|t| path_basename(t))
             .unwrap_or_else(|| "default".to_string());
-        return Some(format!("dotnet-build:{target}"));
+        return Some(if is_leaf {
+            format!("dotnet-build:{target}:leaf")
+        } else {
+            format!("dotnet-build:{target}")
+        });
     }
     if cmd == "cargo" {
         let sub = rest.first().map(|s| s.as_str()).unwrap_or("");
@@ -1093,39 +1333,57 @@ fn classify_single_clause_scope(clause: &str) -> Option<String> {
         return Some(format!("vitest:{target}"));
     }
     if cmd == "fast-check.sh" {
+        let is_quick = rest.iter().any(|t| t == "--quick");
         let target = if rest.iter().any(|t| t == "--all") {
             "all".to_string()
         } else {
-            rest.iter()
-                .find(|t| !t.starts_with('-'))
-                .map(|t| path_basename(t))
-                .unwrap_or_else(|| "default".to_string())
+            let mut apps: Vec<String> = rest
+                .iter()
+                .filter(|t| !t.starts_with('-'))
+                .map(|t| path_basename(t).to_ascii_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect();
+            apps.sort();
+            apps.dedup();
+            if apps.is_empty() {
+                "default".to_string()
+            } else {
+                apps.join(",")
+            }
         };
-        return Some(format!("fe-check:{target}"));
+        return Some(if is_quick {
+            format!("fe-check:{target}")
+        } else {
+            format!("fe-check:{target}:full")
+        });
     }
     if cmd == "cogain-lsp" || cmd == "lsp-cli" {
         if rest.first().map(|s| s.as_str()) == Some("check") {
             let mut files: Vec<String> = rest[1..]
                 .iter()
-                .filter(|t| !t.starts_with('-'))
-                .map(|t| path_basename(t))
+                .flat_map(|t| t.split(','))
+                .map(|t| t.trim())
+                .filter(|t| !t.is_empty() && !t.starts_with('-'))
+                .map(path_basename)
                 .collect();
             files.sort();
             files.dedup();
             let target = if files.is_empty() {
                 "default".to_string()
             } else {
-                files.into_iter().take(3).collect::<Vec<_>>().join(",")
+                files.into_iter().take(6).collect::<Vec<_>>().join(",")
             };
             return Some(format!("lsp:{target}"));
         }
         return None;
     }
     if cmd == "cogain-fast" || cmd == "cogain-fast.sh" {
-        if rest.first().map(|s| s.as_str()) == Some("verify") {
+        let sub = rest.first().map(|s| s.as_str()).unwrap_or("");
+        if sub == "verify" {
             if rest.iter().any(|t| t == "--ratchets-only") {
                 return Some("verify:ratchets".to_string());
             }
+            let is_build = rest.iter().any(|t| t == "--build");
             let has_explicit_files = rest.iter().any(|t| {
                 t == "--files"
                     || (!t.starts_with('-')
@@ -1133,11 +1391,30 @@ fn classify_single_clause_scope(clause: &str) -> Option<String> {
                         && (t.ends_with(".cs") || t.ends_with(".ts") || t.ends_with(".tsx")))
             });
             if has_explicit_files {
-                return Some("verify:files".to_string());
+                return Some(if is_build {
+                    "verify:files:build".to_string()
+                } else {
+                    "verify:files".to_string()
+                });
             }
-            return Some("verify:all".to_string());
+            return Some(if is_build {
+                "verify:all:build".to_string()
+            } else {
+                "verify:all".to_string()
+            });
         }
-        if rest.first().map(|s| s.as_str()) == Some("check-i18n") {
+        if sub == "gitlab-mr"
+            && matches!(
+                rest.get(1).map(|s| s.as_str()),
+                Some("verify-gate" | "submit")
+            )
+        {
+            return Some("mr-gate:compile".to_string());
+        }
+        if sub == "validate-system" {
+            return Some("validate-system:all".to_string());
+        }
+        if sub == "check-i18n" {
             let mut target: Option<String> = None;
             let mut j = 1usize;
             while j < rest.len() {
@@ -1156,6 +1433,97 @@ fn classify_single_clause_scope(clause: &str) -> Option<String> {
         return Some("ci-parity:all".to_string());
     }
     None
+}
+
+/// Quan hệ thống trị dàn (Lattice Dominance `green ⊒ red`, INV-LEARN-01):
+/// Một phép kiểm chứng XANH chỉ xóa được nợ kiểm chứng ĐỎ nếu phạm vi, nhánh thực thi (ví dụ `>=2` app song song)
+/// và chế độ kiểm (`full` vs `--quick`, `full build` vs `--leaf`, `verify --build` vs `--ratchets-only`) của lệnh XANH
+/// bao phủ hoàn toàn lệnh ĐỎ.
+pub fn check_scope_dominates(green: &str, red: &str) -> bool {
+    if green == red {
+        return true;
+    }
+    if green == "ci-parity:all" {
+        return red.starts_with("fe-check:")
+            || red.starts_with("dotnet-build:")
+            || red.starts_with("verify:")
+            || red.starts_with("i18n:")
+            || red == "mr-gate:compile";
+    }
+    if let (Some(g_rest), Some(r_rest)) =
+        (green.strip_prefix("fe-check:"), red.strip_prefix("fe-check:"))
+    {
+        fn parse_fe(s: &str) -> (std::collections::BTreeSet<&str>, bool, bool, bool) {
+            let (target_part, is_full) = match s.strip_suffix(":full") {
+                Some(t) => (t, true),
+                None => (s, false),
+            };
+            if target_part == "all" {
+                (std::collections::BTreeSet::new(), true, true, is_full)
+            } else {
+                let set: std::collections::BTreeSet<&str> =
+                    target_part.split(',').filter(|x| !x.is_empty()).collect();
+                let is_multi = set.len() >= 2;
+                (set, false, is_multi, is_full)
+            }
+        }
+        let (g_apps, g_all, g_multi, g_full) = parse_fe(g_rest);
+        let (r_apps, r_all, r_multi, r_full) = parse_fe(r_rest);
+        if r_full && !g_full {
+            return false;
+        }
+        if r_multi && !g_multi {
+            return false;
+        }
+        if g_all {
+            return true;
+        }
+        if r_all {
+            return false;
+        }
+        return r_apps.is_subset(&g_apps);
+    }
+    if let (Some(g_rest), Some(r_rest)) = (
+        green.strip_prefix("dotnet-build:"),
+        red.strip_prefix("dotnet-build:"),
+    ) {
+        let (g_target, g_leaf) = match g_rest.strip_suffix(":leaf") {
+            Some(t) => (t, true),
+            None => (g_rest, false),
+        };
+        let (r_target, r_leaf) = match r_rest.strip_suffix(":leaf") {
+            Some(t) => (t, true),
+            None => (r_rest, false),
+        };
+        if g_leaf && !r_leaf {
+            return false;
+        }
+        // Bất biến TLA+ (SessionLifecycleAndDominance.tla - InvNoLostRedDebt):
+        // `dotnet-build:default` (`fast-build.sh` không đối số = chỉ build git diff changed, thoát 0 trong 0ms nếu không có diff)
+        // TUYỆT ĐỐI KHÔNG ĐƯỢC xóa nợ của một `.csproj` cụ thể! Chỉ đúng target hoặc `.sln` mới thống trị.
+        return g_target == r_target || g_target.ends_with(".sln");
+    }
+    if green.starts_with("verify:") && red.starts_with("verify:") {
+        return match green {
+            "verify:all:build" => true,
+            "verify:all" => matches!(red, "verify:all" | "verify:files" | "verify:ratchets"),
+            "verify:files:build" => {
+                matches!(red, "verify:files:build" | "verify:files" | "verify:ratchets")
+            }
+            "verify:files" => matches!(red, "verify:files" | "verify:ratchets"),
+            _ => false,
+        };
+    }
+    if let (Some(g_rest), Some(r_rest)) = (green.strip_prefix("lsp:"), red.strip_prefix("lsp:")) {
+        if g_rest != "default" && r_rest != "default" {
+            let g_set: std::collections::BTreeSet<&str> = g_rest.split(',').collect();
+            let r_set: std::collections::BTreeSet<&str> = r_rest.split(',').collect();
+            if g_set.len() < 6 {
+                return r_set.is_subset(&g_set);
+            }
+        }
+    }
+    false
 }
 
 pub fn classify_check_scopes(command: &str) -> Vec<String> {
@@ -1180,12 +1548,124 @@ pub fn classify_check_scope(command: &str) -> Option<String> {
     }
 }
 
+fn clause_is_adhoc_inline_script(clause: &str) -> bool {
+    let raw_tokens: Vec<String> = clause
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == '`').to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut idx = 0usize;
+    while idx < raw_tokens.len() {
+        let tok = raw_tokens[idx].as_str();
+        if tok.contains('=') && !tok.starts_with('-') && !tok.contains('/') {
+            idx += 1;
+            continue;
+        }
+        let base = path_basename(tok);
+        if matches!(base.as_str(), "env" | "npx" | "pnpx" | "bunx") {
+            idx += 1;
+            continue;
+        }
+        if base == "timeout" {
+            idx += 1;
+            if idx < raw_tokens.len() && raw_tokens[idx].starts_with('-') {
+                idx += 1;
+            }
+            if idx < raw_tokens.len() {
+                idx += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    if idx >= raw_tokens.len() {
+        return false;
+    }
+    let cmd = path_basename(&raw_tokens[idx]);
+    let rest = &raw_tokens[idx + 1..];
+    if matches!(cmd.as_str(), "node" | "bun") {
+        for tok in rest {
+            if tok == "-e" || tok == "--eval" {
+                return true;
+            }
+            if !tok.starts_with('-') {
+                break;
+            }
+        }
+    } else if matches!(cmd.as_str(), "python" | "python3") {
+        for tok in rest {
+            if tok == "-c" {
+                return true;
+            }
+            if !tok.starts_with('-') {
+                break;
+            }
+        }
+    }
+    false
+}
+
+fn detect_adhoc_inline_script_hint(
+    root: &Path,
+    session_id: &str,
+    command: &str,
+) -> Option<String> {
+    if !split_shell_clauses(command)
+        .iter()
+        .any(|cl| clause_is_adhoc_inline_script(cl))
+    {
+        return None;
+    }
+    let fric_path = root.join(".agent/reports/agent-friction.jsonl");
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let preview: String = command.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(220).collect();
+    let entry = json!({
+        "v": 2,
+        "ts": format!("{ts}"),
+        "kind": "ad-hoc-inline-script",
+        "role": "lifecycle",
+        "rule_id": "INV-LEARN-04-rust-first",
+        "target": session_id,
+        "summary": preview,
+    });
+    let _ = append_with_rotation(&fric_path, &entry.to_string(), 2 * 1024 * 1024);
+
+    let should_warn = mutate_single_session(root, session_id, |sess| {
+        if sess.get("adHocScriptWarned").and_then(|v| v.as_bool()) == Some(true) {
+            false
+        } else {
+            sess.insert("adHocScriptWarned".to_string(), json!(true));
+            true
+        }
+    });
+    if !should_warn {
+        return None;
+    }
+    if command.contains("shared-hook-debt") || command.contains("check-shared-hook-debt") {
+        Some(
+            "[RUST-FIRST ACCEL] Phát hiện `node -e` quét shared-hook-debt (~2.7s/lần). Hãy dùng thẳng lệnh Rust đa luồng `cogain-fast hook-debt new` / `cogain-fast hook-debt resolved` / `cogain-fast hook-debt check` (~25ms, nhanh gấp ~100x, khớp 100% AST)."
+                .to_string(),
+        )
+    } else {
+        Some(
+            "[RUST-FIRST ACCEL] Đã ghi nhận lệnh `node -e` / `python3 -c` ad-hoc vào agent-friction.jsonl để nâng cấp công cụ. Trong phiên làm việc, hãy ưu tiên binary Rust đa luồng `cogain-fast` (`slice`, `hook-debt`, `query-key-graph`, `arch-graph`, `xform`, `codemod`) + `rg`/`jq` để chạy nhanh gấp 50-100x."
+                .to_string(),
+        )
+    }
+}
+
 pub fn record_session_check_outcome(
     root: &Path,
     session_id: &str,
     command: &str,
     outcome: CheckOutcome,
 ) -> Option<String> {
+    if let Some(adhoc_hint) = detect_adhoc_inline_script_hint(root, session_id, command) {
+        return Some(adhoc_hint);
+    }
     // INV: Trạng thái Unknown tuyệt đối không được xóa lịch sử lỗi hoặc đánh dấu file đã kiểm.
     if outcome == CheckOutcome::Unknown {
         return None;
@@ -1203,10 +1683,19 @@ pub fn record_session_check_outcome(
     if outcome == CheckOutcome::Passed {
         mutate_single_session(root, session_id, |sess| {
             if let Some(cf) = sess.get_mut("checkFailures").and_then(|v| v.as_object_mut()) {
-                for sc in &scopes {
-                    cf.remove(sc);
-                }
-                cf.remove(&composite_key);
+                cf.retain(|red_key, _| {
+                    if red_key == &composite_key {
+                        return false;
+                    }
+                    if let Some(rest) = red_key.strip_prefix("multi:") {
+                        let red_parts: Vec<&str> = rest.split('+').collect();
+                        !red_parts
+                            .iter()
+                            .all(|rp| scopes.iter().any(|gs| check_scope_dominates(gs, rp)))
+                    } else {
+                        !scopes.iter().any(|gs| check_scope_dominates(gs, red_key))
+                    }
+                });
             }
         });
         mark_session_checked_from_command(root, session_id, command);
@@ -1279,7 +1768,9 @@ pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command:
         || command.contains("dotnet build")
         || command.contains("fast-build.sh")
         || command.contains("ci-parity.sh")
-        || (command.contains("cogain-fast") && command.contains("verify")))
+        || command.contains(".sh")
+        || (command.contains("cogain-fast")
+            && (command.contains("verify") || command.contains("validate-system"))))
     {
         return;
     }
@@ -1364,14 +1855,34 @@ pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command:
                 matched.extend(explicit_verify_files);
             }
         }
+        if joined.contains("cogain-fast") && tokens.iter().any(|t| t == "validate-system") {
+            for df in &dirty_files {
+                if df.ends_with(".sh") || df.starts_with(".agent/") {
+                    matched.push(df.clone());
+                }
+            }
+        }
+        for tok in &tokens {
+            if tok.ends_with(".sh") && !tok.starts_with('-') {
+                let base = path_basename(tok);
+                for df in &dirty_files {
+                    if df.ends_with(".sh") && (df == tok || path_basename(df) == base) {
+                        matched.push(df.clone());
+                    }
+                }
+            }
+        }
         if joined.contains("cogain-lsp check") || joined.contains("lsp-cli check") {
             for tok in &tokens {
                 if tok.starts_with('-') {
                     continue;
                 }
-                let lower = tok.to_ascii_lowercase();
-                if lower.ends_with(".ts") || lower.ends_with(".tsx") || lower.ends_with(".cs") {
-                    matched.push(tok.clone());
+                for part in tok.split(',') {
+                    let pt = part.trim();
+                    let lower = pt.to_ascii_lowercase();
+                    if lower.ends_with(".ts") || lower.ends_with(".tsx") || lower.ends_with(".cs") {
+                        matched.push(pt.to_string());
+                    }
                 }
             }
         }
@@ -1605,24 +2116,66 @@ pub fn record_session_dispatch(
     agent_name: &str,
     contract_ref: Option<&str>,
 ) {
-    let mut val = read_single_session(root, session_id);
-    let sess = ensure_session_obj(&mut val, session_id);
-    let arr = sess
-        .entry("dispatchedAgents")
-        .or_insert_with(|| json!([]))
-        .as_array_mut();
-    if let Some(list) = arr {
-        list.push(json!({
-            "agent": agent_name,
-            "contractRef": contract_ref,
-            "at": now_ms() as u64
-        }));
-    }
-    write_single_session(root, session_id, &val);
+    mutate_single_session(root, session_id, |sess| {
+        let arr = sess
+            .entry("dispatchedAgents")
+            .or_insert_with(|| json!([]))
+            .as_array_mut();
+        if let Some(list) = arr {
+            list.push(json!({
+                "agent": agent_name,
+                "contractRef": contract_ref,
+                "at": now_ms() as u64
+            }));
+        }
+    });
 }
 
-fn detect_repeated_correction_key(prompt: &str) -> Option<String> {
-    let lower = prompt.to_lowercase();
+fn strip_standing_directive_boilerplate(prompt: &str) -> String {
+    static BOILERPLATE_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = BOILERPLATE_RE.get_or_init(|| {
+        Regex::new(
+            r"(?im)nếu\s+tôi\s+phải\s+sửa\s+bạn\s+lần\s+thứ\s+hai\s+vì\s+cùng\s+một\s+vấn\s+đề[^\n.]*|hãy\s+tìm\s+cách\s+biến\s+lời\s+sửa\s+đó\s+thành\s+một\s+cơ\s+chế\s+kiểm\s+tra\s+tự\s+động[^\n.]*|biến\s+mọi\s+lỗi\s+từng\s+được\s+sửa\s+thành\s+thuộc\s+tính\s+có\s+thể\s+kiểm\s+thử[^\n.]*|hãy\s+tìm\s+cách\s+loại\s+bỏ\s+một\s+nửa\s+độ\s+phức\s+tạp[^\n.]*|tôi\s+tin\s+rằng\s+có\s+thể\s+đạt\s+được\s+kết\s+quả\s+tốt\s+hơn\s+hiện\s+tại\s+100\s+lần[^\n.]*",
+        )
+        .unwrap()
+    });
+    re.replace_all(prompt, " ").to_string()
+}
+
+fn extract_prompt_and_session_paths(root: &Path, session_id: &str, prompt: &str) -> Vec<String> {
+    static PATH_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = PATH_RE.get_or_init(|| {
+        Regex::new(r"((?:backend|frontend|\.agent)/[A-Za-z0-9_./$-]+\.[A-Za-z0-9]{1,8})").unwrap()
+    });
+    let mut out: Vec<String> = Vec::new();
+    for cap in re.captures_iter(prompt) {
+        let p = cap[1].trim().to_string();
+        if !p.starts_with(".agent/scratch/")
+            && !p.starts_with(".agent/reports/")
+            && !out.contains(&p)
+        {
+            out.push(p);
+        }
+    }
+    let sess = read_single_session(root, session_id);
+    for key in ["dirtyFiles", "editedFiles"] {
+        if let Some(arr) = sess.get(key).and_then(|v| v.as_array()) {
+            for item in arr.iter().rev().take(6) {
+                if let Some(p) = item.as_str() {
+                    if !p.starts_with(".planning/") && !out.iter().any(|x| x == p) {
+                        out.push(p.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out.truncate(6);
+    out
+}
+
+pub(crate) fn detect_repeated_correction_key(prompt: &str, bound_paths: &[String]) -> Option<String> {
+    let stripped = strip_standing_directive_boilerplate(prompt);
+    let lower = stripped.to_lowercase();
     let triggers = [
         "đã nhắc",
         "nhắc lần",
@@ -1633,15 +2186,36 @@ fn detect_repeated_correction_key(prompt: &str) -> Option<String> {
         "phiên trước đã",
         "lại dính lỗi",
         "lặp lại lỗi",
+        "không muốn xuất hiện lỗi như vậy",
+        "không muốn lặp lại",
+        "phải sửa cho mày",
+        "phải sửa cho bạn",
+        "phiên khác đang làm phải sửa",
+        "sửa sao mà có lỗi",
+        "có thực sự test không",
+        "trhwjc sự test không",
+        "chưa test thật",
+        "thường xuyên gặp lỗi",
+        "trước đó tôi chỉ nói",
+        "trước đó tôi đã nói",
+        "đã dặn trước đó",
+        "vẫn còn lỗi cũ",
     ];
     if !triggers.iter().any(|t| lower.contains(t)) {
         return None;
+    }
+    if let Some(first_path) = bound_paths.first() {
+        let stem = slugify_rel_for_invariant(&path_basename(first_path));
+        if !stem.is_empty() {
+            return Some(format!("auto-correction:{stem}"));
+        }
     }
     let slug: String = lower
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == ' ' || *c == '-')
         .collect::<String>()
         .split_whitespace()
+        .filter(|w| w.len() >= 2)
         .take(5)
         .collect::<Vec<_>>()
         .join("-");
@@ -1658,25 +2232,38 @@ pub fn auto_capture_repeated_user_correction(
     prompt: &str,
 ) -> Option<String> {
     let trimmed = prompt.trim();
-    if trimmed.len() < 12 || trimmed.len() > 2000 {
+    if trimmed.len() < 12 || trimmed.len() > 6000 {
         return None;
     }
-    let rk = detect_repeated_correction_key(trimmed)?;
+    let bound_paths = extract_prompt_and_session_paths(root, session_id, trimmed);
+    let rk = detect_repeated_correction_key(trimmed, &bound_paths)?;
     let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
     if !fb_path.exists() {
         return None;
     }
     let raw = fs::read_to_string(&fb_path).unwrap_or_default();
-    let snippet: String = trimmed.chars().take(240).collect();
+    let cleaned_for_symptom = strip_standing_directive_boilerplate(trimmed);
+    let compact_symptom: String = cleaned_for_symptom
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(240)
+        .collect();
+    let snippet = if compact_symptom.len() >= 12 {
+        compact_symptom
+    } else {
+        trimmed.chars().take(240).collect()
+    };
     if raw.contains(&snippet) {
         return None;
     }
-    let _ = crate::error_log::run_feedback(&[
+    let mut fb_args = vec![
         "add".to_string(),
         "--source".to_string(),
         "user-correction".to_string(),
         "--symptom".to_string(),
-        snippet.clone(),
+        snippet,
         "--invariant".to_string(),
         rk.clone(),
         "--repeated".to_string(),
@@ -1684,56 +2271,59 @@ pub fn auto_capture_repeated_user_correction(
         format!("session:{session_id}"),
         "--root".to_string(),
         root.to_string_lossy().to_string(),
-    ]);
+        "--quiet".to_string(),
+    ];
+    if !bound_paths.is_empty() {
+        fb_args.push("--path".to_string());
+        fb_args.push(bound_paths.join(","));
+    }
+    let _ = crate::error_log::run_feedback(&fb_args);
     let notice = format!(
-        "[AUTO-RATCHET] Đã tự động ghi nhận lời sửa lặp lại (key='{rk}', repeated=true) vào FEEDBACK.jsonl. Bắt buộc đóng bằng cơ chế tự động L0-L3 (ast-ratchets.json / guard / test), cấm đóng bằng văn bản (.md)."
+        "[AUTO-RATCHET] Đã tự động ghi nhận phản hồi/lỗi lặp của người dùng (key='{rk}', repeated=true, paths={:?}) vào FEEDBACK.jsonl. Bắt buộc khóa bằng cơ chế tự động L0-L3 (test / guard / ast-ratchets.json) kèm `cogain-fast feedback add --invariant <khóa-chuẩn>` + `feedback triage --status done`, cấm đóng bằng văn bản (.md).",
+        bound_paths
     );
     enqueue_session_notices(root, session_id, std::slice::from_ref(&notice));
     Some(rk)
 }
 
 pub fn reset_session_turn_counters(root: &Path, session_id: &str, user_prompt: Option<&str>) {
-    let mut val = read_single_session(root, session_id);
-    let sess = ensure_session_obj(&mut val, session_id);
-    sess.insert("continuationArmed".to_string(), json!(false));
-    sess.insert("mainDirectFiles".to_string(), json!([]));
-    sess.insert("mainDirectLines".to_string(), json!(0));
-    if let Some(p) = user_prompt {
-        sess.insert("userPrompt".to_string(), json!(p));
-    }
-    write_single_session(root, session_id, &val);
+    mutate_single_session(root, session_id, |sess| {
+        sess.insert("continuationArmed".to_string(), json!(false));
+        sess.insert("mainDirectFiles".to_string(), json!([]));
+        sess.insert("mainDirectLines".to_string(), json!(0));
+        if let Some(p) = user_prompt {
+            sess.insert("userPrompt".to_string(), json!(p));
+        }
+    });
     if let Some(p) = user_prompt {
         let _ = auto_capture_repeated_user_correction(root, session_id, p);
     }
 }
 
 pub fn update_session_todo_state(root: &Path, session_id: &str, open_count: usize) {
-    let mut val = read_single_session(root, session_id);
-    let sess = ensure_session_obj(&mut val, session_id);
-    sess.insert("todoOpenCount".to_string(), json!(open_count));
-    write_single_session(root, session_id, &val);
+    mutate_single_session(root, session_id, |sess| {
+        sess.insert("todoOpenCount".to_string(), json!(open_count));
+    });
 }
 
 pub fn record_session_slice_completed(root: &Path, session_id: &str, slice_ref: &str) {
-    let mut val = read_single_session(root, session_id);
-    let sess = ensure_session_obj(&mut val, session_id);
-    if let Some(arr) = sess
-        .entry("completedSlices")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-    {
-        if !arr.iter().any(|v| v.as_str() == Some(slice_ref)) {
-            arr.push(json!(slice_ref));
+    mutate_single_session(root, session_id, |sess| {
+        if let Some(arr) = sess
+            .entry("completedSlices")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+        {
+            if !arr.iter().any(|v| v.as_str() == Some(slice_ref)) {
+                arr.push(json!(slice_ref));
+            }
         }
-    }
-    write_single_session(root, session_id, &val);
+    });
 }
 
 pub fn arm_session_continuation(root: &Path, session_id: &str, armed: bool) {
-    let mut val = read_single_session(root, session_id);
-    let sess = ensure_session_obj(&mut val, session_id);
-    sess.insert("continuationArmed".to_string(), json!(armed));
-    write_single_session(root, session_id, &val);
+    mutate_single_session(root, session_id, |sess| {
+        sess.insert("continuationArmed".to_string(), json!(armed));
+    });
 }
 
 pub fn record_session_swarm_active(
@@ -1745,62 +2335,56 @@ pub fn record_session_swarm_active(
     if names.is_empty() {
         return;
     }
-    let mut val = read_single_session(root, session_id);
-    let sess = ensure_session_obj(&mut val, session_id);
-    let arr = sess
-        .entry("activeSwarmWorkers")
-        .or_insert_with(|| json!([]))
-        .as_array_mut();
-    if let Some(list) = arr {
-        if active {
-            for n in names {
-                let norm = n.trim().to_ascii_lowercase();
-                if !norm.is_empty() && !list.iter().any(|v| v.as_str() == Some(&norm)) {
-                    list.push(json!(norm));
+    mutate_single_session(root, session_id, |sess| {
+        let arr = sess
+            .entry("activeSwarmWorkers")
+            .or_insert_with(|| json!([]))
+            .as_array_mut();
+        if let Some(list) = arr {
+            if active {
+                for n in names {
+                    let norm = n.trim().to_ascii_lowercase();
+                    if !norm.is_empty() && !list.iter().any(|v| v.as_str() == Some(&norm)) {
+                        list.push(json!(norm));
+                    }
                 }
+            } else {
+                let drop_set: HashSet<String> = names
+                    .iter()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                list.retain(|v| v.as_str().map(|s| !drop_set.contains(s)).unwrap_or(true));
             }
-        } else {
-            let drop_set: HashSet<String> = names
-                .iter()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
-                .collect();
-            list.retain(|v| {
-                v.as_str()
-                    .map(|s| !drop_set.contains(s))
-                    .unwrap_or(true)
-            });
         }
-    }
-    write_single_session(root, session_id, &val);
+    });
 }
 
 pub fn record_session_bg_task(root: &Path, session_id: &str, task_id: &str, active: bool) {
     if task_id.trim().is_empty() {
         return;
     }
-    let mut val = read_single_session(root, session_id);
-    let sess = ensure_session_obj(&mut val, session_id);
-    let now = now_ms();
-    let cutoff = now.saturating_sub(30 * 60 * 1000);
-    let arr = sess
-        .entry("activeBackgroundTasks")
-        .or_insert_with(|| json!([]))
-        .as_array_mut();
-    if let Some(list) = arr {
-        list.retain(|item| {
-            let ts = item.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0) as u128;
-            let keep_id = item.get("id").and_then(|x| x.as_str()).unwrap_or("");
-            ts >= cutoff && !keep_id.is_empty() && keep_id != task_id
-        });
-        if active {
-            list.push(json!({
-                "id": task_id,
-                "updatedAt": now as u64,
-            }));
+    mutate_single_session(root, session_id, |sess| {
+        let now = now_ms();
+        let cutoff = now.saturating_sub(30 * 60 * 1000);
+        let arr = sess
+            .entry("activeBackgroundTasks")
+            .or_insert_with(|| json!([]))
+            .as_array_mut();
+        if let Some(list) = arr {
+            list.retain(|item| {
+                let ts = item.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0) as u128;
+                let keep_id = item.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                ts >= cutoff && !keep_id.is_empty() && keep_id != task_id
+            });
+            if active {
+                list.push(json!({
+                    "id": task_id,
+                    "updatedAt": now as u64,
+                }));
+            }
         }
-    }
-    write_single_session(root, session_id, &val);
+    });
 }
 
 pub fn get_compaction_summary(root: &Path, session_id: &str) -> String {
@@ -1980,26 +2564,25 @@ pub fn record_session_ui_evidence(root: &Path, session_id: &str, paths: &[String
     if paths.is_empty() {
         return;
     }
-    let mut val = read_single_session(root, session_id);
-    let sess = ensure_session_obj(&mut val, session_id);
-    let arr = sess
-        .entry("uiEvidencePaths")
-        .or_insert_with(|| json!([]))
-        .as_array_mut();
-    if let Some(list) = arr {
-        for p in paths {
-            let abs = if Path::new(p).is_absolute() {
-                PathBuf::from(p)
-            } else {
-                root.join(p)
-            };
-            let rel = to_posix_rel(root, &abs);
-            if !list.iter().any(|v| v.as_str() == Some(&rel)) {
-                list.push(json!(rel));
+    mutate_single_session(root, session_id, |sess| {
+        let arr = sess
+            .entry("uiEvidencePaths")
+            .or_insert_with(|| json!([]))
+            .as_array_mut();
+        if let Some(list) = arr {
+            for p in paths {
+                let abs = if Path::new(p).is_absolute() {
+                    PathBuf::from(p)
+                } else {
+                    root.join(p)
+                };
+                let rel = to_posix_rel(root, &abs);
+                if !list.iter().any(|v| v.as_str() == Some(&rel)) {
+                    list.push(json!(rel));
+                }
             }
         }
-    }
-    write_single_session(root, session_id, &val);
+    });
 }
 
 pub fn evaluate_main_stop_gate(
@@ -2084,15 +2667,50 @@ pub fn evaluate_main_stop_gate(
             })
         })
         .unwrap_or(false);
-    if open_todos > 0
-        && sess.get("continuationArmed").and_then(|v| v.as_bool()) == Some(true)
-        && !has_explicit_blocker
-        && !active_swarm
-        && !has_active_bg_task
-    {
-        return Some(format!(
-            "[stop-gate] Còn {open_todos} mục todo đang mở; tiếp tục xử lý hoặc đóng gọn trước khi kết thúc."
-        ));
+    if !has_explicit_blocker && !active_swarm && !has_active_bg_task {
+        if let Some(cf) = sess.get("checkFailures").and_then(|v| v.as_object()) {
+            if !cf.is_empty() {
+                let mut failing: Vec<String> = cf.keys().cloned().collect();
+                failing.sort();
+                let preview = failing.into_iter().take(4).collect::<Vec<_>>().join(", ");
+                return Some(format!(
+                    "[stop-gate] Còn kiểm chứng đỏ chưa được chạy xanh lại ở phạm vi tương đương hoặc rộng hơn: {preview}. Lệnh hạ cấp phạm vi (như 1-app thay cho >=2-app song song, `--quick` thay cho `full`, `--leaf` thay cho full build) không xóa được nợ kiểm chứng đỏ. Hãy sửa triệt để và chạy xanh lại đúng phạm vi, hoặc báo rõ `[blocked]`."
+                ));
+            }
+        }
+        let unchecked_code: Vec<String> = sess
+            .get("dirtyFiles")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .filter(|rel| {
+                        let lower = rel.to_ascii_lowercase();
+                        (lower.ends_with(".cs")
+                            || lower.ends_with(".ts")
+                            || lower.ends_with(".tsx")
+                            || lower.ends_with(".sh"))
+                            && root.join(rel).is_file()
+                    })
+                    .map(|s| s.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !unchecked_code.is_empty() {
+            let preview = unchecked_code
+                .into_iter()
+                .take(4)
+                .collect::<Vec<_>>()
+                .join(" ");
+            return Some(format!(
+                "[stop-gate] Tệp mã/script vừa sửa trực tiếp chưa qua kiểm chứng thực tế: {preview}. Hãy chạy kiểm tra tương ứng (`cogain-lsp check`, `fast-check.sh`, `fast-build.sh`, `bash -n` / `validate-system`) trước khi kết thúc, hoặc báo rõ `[blocked]`."
+            ));
+        }
+        if open_todos > 0 && sess.get("continuationArmed").and_then(|v| v.as_bool()) == Some(true) {
+            return Some(format!(
+                "[stop-gate] Còn {open_todos} mục todo đang mở; tiếp tục xử lý hoặc đóng gọn trước khi kết thúc."
+            ));
+        }
     }
     None
 }
@@ -2132,7 +2750,10 @@ pub fn check_subagent_stop_gate(
             ));
         }
     }
-    if matches!(agent_name, "frontend-specialist" | "backend-specialist") {
+    if matches!(
+        agent_name,
+        "frontend-specialist" | "backend-specialist" | "test-author"
+    ) {
         static SUB_INBOX_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
         static SUB_EXEMPT_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
         let is_exempt = stripped.contains("[blocked]")
@@ -2146,44 +2767,60 @@ pub fn check_subagent_stop_gate(
                 })
                 .is_match(&stripped);
         if !is_exempt {
-            let dirty_files: Vec<String> = sess
-                .get("dirtyFiles")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str())
-                        .filter(|rel| {
-                            let lower = rel.to_ascii_lowercase();
-                            let ext_match = if agent_name == "frontend-specialist" {
-                                lower.ends_with(".ts") || lower.ends_with(".tsx")
-                            } else {
-                                lower.ends_with(".cs")
-                            };
-                            ext_match && root.join(rel).is_file()
-                        })
-                        .map(|s| s.to_string())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !dirty_files.is_empty() {
-                let files_arg: String = dirty_files
-                    .iter()
-                    .take(5)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if agent_name == "frontend-specialist" {
-                    let app_hint = dirty_files
-                        .iter()
-                        .find_map(|p| p.strip_prefix("frontend/").and_then(|r| r.split('/').next()))
-                        .unwrap_or("<app>");
+            if let Some(cf) = sess.get("checkFailures").and_then(|v| v.as_object()) {
+                if !cf.is_empty() {
+                    let mut failing: Vec<String> = cf.keys().cloned().collect();
+                    failing.sort();
+                    let preview = failing.into_iter().take(4).collect::<Vec<_>>().join(", ");
                     return Some(format!(
-                        "[subagent-stop-gate] Tệp TS/TSX vừa sửa chưa qua kiểm tra kiểu/LSP: {files_arg}. Hãy chạy `cogain-lsp check {files_arg}` hoặc `bash frontend/fast-check.sh {app_hint} --quick` (kèm `cogain-fast check-i18n --baseline HEAD --file {files_arg}` nếu sửa text/UI) trước khi bàn giao; nếu bị chặn/dừng dở hãy ghi rõ `[blocked]` hoặc `partial`."
+                        "[subagent-stop-gate] Còn kiểm chứng đỏ chưa được chạy xanh lại ở phạm vi tương đương hoặc rộng hơn: {preview}. Không được hạ cấp lệnh kiểm tra để bỏ qua lỗi; nếu bị chặn hãy ghi rõ `[blocked]` hoặc `partial`."
                     ));
                 }
-                return Some(format!(
-                    "[subagent-stop-gate] Tệp C# vừa sửa chưa qua kiểm tra biên dịch/LSP: {files_arg}. Hãy chạy `cogain-lsp check {files_arg}` hoặc `bash backend/fast-build.sh <Svc>.API.csproj` trước khi bàn giao; nếu bị chặn/dừng dở hãy ghi rõ `[blocked]` hoặc `partial`."
-                ));
+            }
+            if matches!(agent_name, "frontend-specialist" | "backend-specialist") {
+                let dirty_files: Vec<String> = sess
+                    .get("dirtyFiles")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str())
+                            .filter(|rel| {
+                                let lower = rel.to_ascii_lowercase();
+                                let ext_match = if agent_name == "frontend-specialist" {
+                                    lower.ends_with(".ts")
+                                        || lower.ends_with(".tsx")
+                                        || lower.ends_with(".sh")
+                                } else {
+                                    lower.ends_with(".cs") || lower.ends_with(".sh")
+                                };
+                                ext_match && root.join(rel).is_file()
+                            })
+                            .map(|s| s.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !dirty_files.is_empty() {
+                    let files_arg: String = dirty_files
+                        .iter()
+                        .take(5)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if agent_name == "frontend-specialist" {
+                        let app_hint = dirty_files
+                            .iter()
+                            .find_map(|p| {
+                                p.strip_prefix("frontend/").and_then(|r| r.split('/').next())
+                            })
+                            .unwrap_or("<app>");
+                        return Some(format!(
+                            "[subagent-stop-gate] Tệp TS/TSX vừa sửa chưa qua kiểm tra kiểu/LSP: {files_arg}. Hãy chạy `cogain-lsp check {files_arg}` hoặc `bash frontend/fast-check.sh {app_hint} --quick` (kèm `cogain-fast check-i18n --baseline HEAD --file {files_arg}` nếu sửa text/UI) trước khi bàn giao; nếu bị chặn/dừng dở hãy ghi rõ `[blocked]` hoặc `partial`."
+                        ));
+                    }
+                    return Some(format!(
+                        "[subagent-stop-gate] Tệp C# vừa sửa chưa qua kiểm tra biên dịch/LSP: {files_arg}. Hãy chạy `cogain-lsp check {files_arg}` hoặc `bash backend/fast-build.sh <Svc>.API.csproj` trước khi bàn giao; nếu bị chặn/dừng dở hãy ghi rõ `[blocked]` hoặc `partial`."
+                    ));
+                }
             }
         }
     }
@@ -3095,6 +3732,292 @@ mod tests {
             "[blocked] Thiếu endpoint từ backend.",
         );
         assert!(blocked_res.is_none(), "explicit [blocked] marker must exempt stop gate");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inv_learn_01_scope_dominance_lattice_blocks_downgraded_retest_and_allows_superset() {
+        let root = temp_lifecycle_root("inv-learn-01");
+        fs::create_dir_all(root.join("frontend")).unwrap();
+        fs::write(root.join("frontend/fast-check.sh"), "#!/usr/bin/env bash\nexit 0\n").unwrap();
+
+        // 1. Direct edit of runner script (.sh) by Main blocks Stop until verified
+        record_session_edit(&root, "s-dom", "frontend/fast-check.sh");
+        let sh_dirty_blk = evaluate_main_stop_gate(&root, "s-dom", "Đã sửa xong script.", false);
+        assert!(
+            sh_dirty_blk.is_some(),
+            "Main editing .sh without running bash -n / script / validate-system must block Stop"
+        );
+        record_session_check_outcome(
+            &root,
+            "s-dom",
+            "bash -n frontend/fast-check.sh",
+            CheckOutcome::Passed,
+        );
+        assert!(
+            evaluate_main_stop_gate(&root, "s-dom", "Đã kiểm cú pháp.", false).is_none(),
+            "bash -n passing must clear .sh dirty state"
+        );
+
+        // 2. Exact replay of 7-app parallel Full Mode failure -> 1-app & --quick downgrades MUST NOT clear RedDebt!
+        let cmd_7_full =
+            "bash frontend/fast-check.sh --routes bizdoc crm erp helpdesk hrm interactive workflow";
+        record_session_check_outcome(&root, "s-dom", cmd_7_full, CheckOutcome::Failed);
+        assert!(
+            evaluate_main_stop_gate(&root, "s-dom", "Đã xong.", false).is_some(),
+            "7-app full failure must block Stop"
+        );
+
+        // Downgrade A: 1-app --quick
+        record_session_check_outcome(
+            &root,
+            "s-dom",
+            "bash frontend/fast-check.sh bizdoc --quick",
+            CheckOutcome::Passed,
+        );
+        assert!(
+            evaluate_main_stop_gate(&root, "s-dom", "Đã retest 1 app quick.", false).is_some(),
+            "1-app --quick MUST NEVER clear 7-app full failure"
+        );
+
+        // Downgrade B: 1-app full
+        record_session_check_outcome(
+            &root,
+            "s-dom",
+            "bash frontend/fast-check.sh bizdoc",
+            CheckOutcome::Passed,
+        );
+        assert!(
+            evaluate_main_stop_gate(&root, "s-dom", "Đã retest 1 app full.", false).is_some(),
+            "1-app full MUST NEVER clear >=2-app parallel failure"
+        );
+
+        // Downgrade C: 7-app --quick (misses full Vite bundler!)
+        record_session_check_outcome(
+            &root,
+            "s-dom",
+            "bash frontend/fast-check.sh bizdoc crm erp helpdesk hrm interactive workflow --quick",
+            CheckOutcome::Passed,
+        );
+        assert!(
+            evaluate_main_stop_gate(&root, "s-dom", "Đã retest 7 app quick.", false).is_some(),
+            "7-app --quick MUST NEVER clear 7-app full failure"
+        );
+
+        // Superset: --all full mode dominates 7-app full mode -> clears RedDebt!
+        record_session_check_outcome(
+            &root,
+            "s-dom",
+            "bash frontend/fast-check.sh --all",
+            CheckOutcome::Passed,
+        );
+        assert!(
+            evaluate_main_stop_gate(&root, "s-dom", "Đã chạy xanh full toàn bộ.", false).is_none(),
+            "--all full mode must dominate and clear 7-app full failure"
+        );
+
+        // 3. Backend --leaf vs full build & verify --ratchets-only vs --build dominance
+        assert!(!check_scope_dominates(
+            "dotnet-build:HR.API.csproj:leaf",
+            "dotnet-build:HR.API.csproj"
+        ));
+        assert!(check_scope_dominates(
+            "dotnet-build:HR.API.csproj",
+            "dotnet-build:HR.API.csproj:leaf"
+        ));
+        assert!(!check_scope_dominates("verify:ratchets", "verify:all:build"));
+        assert!(!check_scope_dominates("verify:all", "verify:all:build"));
+        assert!(check_scope_dominates("verify:all:build", "verify:files:build"));
+        assert_eq!(
+            classify_check_scope("cogain-fast gitlab-mr verify-gate --target develop"),
+            Some("mr-gate:compile".to_string())
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inv_learn_02_boilerplate_immune_correction_and_cross_session_sibling_repair() {
+        let root = temp_lifecycle_root("inv-learn-02");
+        let fb_dir = root.join(".planning/errors");
+        fs::create_dir_all(&fb_dir).unwrap();
+        let fb_file = fb_dir.join("FEEDBACK.jsonl");
+        fs::write(&fb_file, "").unwrap();
+        fs::create_dir_all(root.join("frontend")).unwrap();
+        fs::write(root.join("frontend/fast-check.sh"), "#!/usr/bin/env bash\n").unwrap();
+
+        // 1. Negative corpus (including exact FB-20261215-04 100x boilerplate!) -> 0% false positive
+        let negatives = [
+            "đề xuất ổn. mục tiêu là refactor ổn định lại nên cần rà soát lại luôn nhé. Hãy diễn đạt lại mục tiêu thực sự của tôi bằng ngôn ngữ của bạn.\nTôi tin rằng có thể đạt được kết quả tốt hơn hiện tại 100 lần.\nNếu tôi phải sửa bạn lần thứ hai vì cùng một vấn đề, hãy tìm cách biến lời sửa đó thành một cơ chế kiểm tra tự động.",
+            "bạn tiếp tục nghiên cứu sâu [pre-mr-compile-gate] Kiểm tra biên dịch cô lập cho commit 35853352. Nếu tôi phải sửa bạn lần thứ hai vì cùng một vấn đề, hãy tìm cách biến lời sửa đó thành một cơ chế kiểm tra tự động.",
+            "gọi 1 phiên omp astra review sâu cấp độ để tối ưu điên rồ đột phá",
+            "đồng bộ về worktree chính giúp tôi",
+            "Tạo API quản lý phiếu điều chỉnh lương nhân viên và kiểm tra lỗi đầu vào",
+        ];
+        for neg in negatives {
+            assert!(
+                detect_repeated_correction_key(neg, &[]).is_none(),
+                "Boilerplate/normal prompt must NOT trigger false positive: {neg}"
+            );
+        }
+
+        // 2. Positive corpus (real user critiques) -> 100% captured
+        let positives = [
+            "Edit: frontend/fast-check.sh\nmày sửa sao mà có lỗi này 1 phiên khác đang làm phải sửa cho mày nè? mày có trhwjc sự test không?",
+            "vấn đề nó nằm ở việc học liên tục tôi không muốn xuất hiện lỗi như vậy nữa đâu nehs",
+            "trong export của hồ sơ công / nhân viên hình như đang làm quá đà. trước đó tôi chỉ nói là gom hồ sơ sức khoẻ đào tạo vào thôi.",
+            "Tôi nhìn vô nha. mấy phiên gần đây gần như là thường xuyên gặp lỗi khi giao việc như này luôn.",
+        ];
+        for pos in positives {
+            assert!(
+                detect_repeated_correction_key(pos, &[]).is_some(),
+                "Real user correction MUST be detected: {pos}"
+            );
+        }
+
+        // 3. Cross-Session Sibling Repair Escape + Curated Feedback Coalescing
+        record_session_edit(&root, "agy-origin", "frontend/fast-check.sh");
+        record_session_check_outcome(
+            &root,
+            "omp-sibling",
+            "bash frontend/fast-check.sh --routes workflow helpdesk",
+            CheckOutcome::Failed,
+        );
+        record_session_edit(&root, "omp-sibling", "frontend/fast-check.sh");
+
+        let (recs_after_escape, _) = crate::error_log::read_feedback_records_pub(&fb_file).unwrap();
+        assert_eq!(
+            recs_after_escape.len(),
+            1,
+            "Sibling repair must auto-record 1 escaped feedback item"
+        );
+        assert_eq!(recs_after_escape[0]["escaped"], json!(true));
+        assert_eq!(recs_after_escape[0]["repeated"], json!(true));
+        assert_eq!(
+            recs_after_escape[0]["recurrence_key"],
+            json!("escaped-sibling-repair:frontend-fast-check-sh")
+        );
+        assert!(
+            drain_session_notices(&root, "agy-origin")
+                .iter()
+                .any(|n| n.contains("[CONTINUOUS-LEARNING ESCAPE]")),
+            "Origin session must be notified that a sibling had to repair its file"
+        );
+
+        // Curated `feedback add` on the same file coalesces the auto-draft instead of leaving an orphan!
+        let rc = crate::error_log::run_feedback(&[
+            "add".to_string(),
+            "--source".to_string(),
+            "user-correction".to_string(),
+            "--path".to_string(),
+            "frontend/fast-check.sh".to_string(),
+            "--invariant".to_string(),
+            "shell-errexit-tail-trap".to_string(),
+            "--symptom".to_string(),
+            "Hàm remove_active_pid kết thúc bằng [ ] && dưới set -e".to_string(),
+            "--expected".to_string(),
+            "Cấm kết thúc hàm shell bằng [ ] && dưới set -e".to_string(),
+            "--root".to_string(),
+            root.to_string_lossy().to_string(),
+        ]);
+        assert_eq!(rc, 0);
+        let (recs_coalesced, _) = crate::error_log::read_feedback_records_pub(&fb_file).unwrap();
+        assert_eq!(
+            recs_coalesced.len(),
+            1,
+            "Curated feedback add must upgrade auto/escaped draft in place (0 orphans!)"
+        );
+        assert_eq!(
+            recs_coalesced[0]["recurrence_key"],
+            json!("shell-errexit-tail-trap")
+        );
+        assert_eq!(recs_coalesced[0]["repeated"], json!(true));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tla_proven_parallel_hooks_never_lose_dirty_files_or_red_debt_and_default_build_does_not_dominate() {
+        let root = temp_lifecycle_root("tla-parallel-hooks");
+        fs::create_dir_all(root.join("frontend/bizdoc/src")).unwrap();
+        for idx in 0..8 {
+            let f = format!("frontend/bizdoc/src/Comp{idx}.tsx");
+            fs::write(root.join(&f), "export const x = 1;\n").unwrap();
+        }
+
+        // 1. Default `fast-build.sh` (0-arg changed mode) MUST NEVER clear explicit `.csproj` failure!
+        assert!(
+            !check_scope_dominates("dotnet-build:default", "dotnet-build:HR.API.csproj"),
+            "InvNoLostRedDebt: dotnet-build:default must never erase dotnet-build:HR.API.csproj"
+        );
+        assert!(
+            check_scope_dominates("dotnet-build:CogainSolution.sln", "dotnet-build:HR.API.csproj"),
+            "Explicit .sln build dominates individual .csproj"
+        );
+
+        // 2. 16 concurrent threads hammering update_steps + continuation + dispatch + edits + failing checks simultaneously
+        std::thread::scope(|sc| {
+            for idx in 0..8 {
+                let r = &root;
+                sc.spawn(move || {
+                    record_session_edit(r, "s-tla", &format!("frontend/bizdoc/src/Comp{idx}.tsx"));
+                    record_session_check_outcome(
+                        r,
+                        "s-tla",
+                        &format!("dotnet build backend/src/Services/S{idx}/S{idx}.API.csproj"),
+                        CheckOutcome::Failed,
+                    );
+                });
+                sc.spawn(move || {
+                    for step in 0..10 {
+                        update_session_todo_state(r, "s-tla", step % 4);
+                        arm_session_continuation(r, "s-tla", step % 2 == 0);
+                        record_session_dispatch(r, "s-tla", "backend-specialist", None);
+                    }
+                });
+            }
+        });
+
+        let sess = read_single_session(&root, "s-tla");
+        let dirty = sess["dirtyFiles"].as_array().unwrap();
+        let cf = sess["checkFailures"].as_object().unwrap();
+        assert_eq!(
+            dirty.len(),
+            8,
+            "InvStopGateSoundness: parallel update_steps must lose 0 dirtyFiles, got {dirty:?}"
+        );
+        assert_eq!(
+            cf.len(),
+            8,
+            "InvNoLostRedDebt: parallel update_steps must lose 0 checkFailures, got {cf:?}"
+        );
+        assert!(
+            evaluate_main_stop_gate(&root, "s-tla", "Đã xong.", false).is_some(),
+            "InvStopGateSoundness: Stop gate MUST block!"
+        );
+
+        // 3. Ad-hoc script detector ignores quoted `--symptom "...node -e..."` while catching real `node --input-type=module -e`
+        assert!(!clause_is_adhoc_inline_script(
+            r#"cogain-fast feedback add --symptom "chạy node -e 2.72s thay vì Rust""#
+        ));
+        assert!(clause_is_adhoc_inline_script(
+            r#"node --input-type=module -e 'import {scan} from "./check.mjs"'"#
+        ));
+        assert!(clause_is_adhoc_inline_script(r#"python3 -c "print(1)""#));
+
+        // 4. Concurrent feature edit WITHOUT checkFailures must NOT create false-positive escaped-sibling-repair!
+        let fb_dir = root.join(".planning/errors");
+        fs::create_dir_all(&fb_dir).unwrap();
+        let fb_file = fb_dir.join("FEEDBACK.jsonl");
+        fs::write(&fb_file, "").unwrap();
+        record_session_edit(&root, "feat-a", "frontend/bizdoc/src/Comp0.tsx");
+        record_session_edit(&root, "feat-b", "frontend/bizdoc/src/Comp0.tsx");
+        let (recs, _) = crate::error_log::read_feedback_records_pub(&fb_file).unwrap();
+        assert!(
+            recs.is_empty(),
+            "Concurrent feature overlap with 0 checkFailures must NOT pollute FEEDBACK.jsonl: {recs:?}"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

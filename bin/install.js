@@ -13,6 +13,9 @@ let coreMode = false;
 let updateMode = false;
 let dryRun = false;
 let noUpdater = false;
+let forceRemoteUpdater = false;
+const cachedRealSourceDir = fs.realpathSync(sourceDir);
+const realParentCache = new Map([[sourceDir, cachedRealSourceDir]]);
 
 function printHelp() {
   console.log(`NguyenTD Agent Kit - Bộ cài đặt quy tắc, kỹ năng và điều phối Agent
@@ -41,6 +44,8 @@ for (let i = 0; i < rawArgs.length; i++) {
     dryRun = true;
   } else if (arg === '--no-updater' || arg === '--skip-updater') {
     noUpdater = true;
+  } else if (arg === '--with-updater') {
+    forceRemoteUpdater = true;
   } else if (arg === '--target' || arg === '-t') {
     i++;
     if (i < rawArgs.length) targetDir = path.resolve(rawArgs[i]);
@@ -103,13 +108,21 @@ function reportError(message) {
   console.error(`✖ ${message}`);
 }
 
+function resolveCachedRealDir(dir) {
+  let cached = realParentCache.get(dir);
+  if (!cached) {
+    cached = fs.realpathSync(dir);
+    realParentCache.set(dir, cached);
+  }
+  return cached;
+}
+
 function ensureTargetOutsideKit() {
   if (!fs.existsSync(targetDir)) {
     if (!dryRun) fs.mkdirSync(targetDir, { recursive: true });
   }
-  const realSource = fs.realpathSync(sourceDir);
   const realTarget = fs.realpathSync(targetDir);
-  if (isWithin(realSource, realTarget)) {
+  if (isWithin(cachedRealSourceDir, realTarget)) {
     throw new Error('Thư mục cài đặt không được là thư mục kit hoặc nằm bên trong kit.');
   }
 }
@@ -144,24 +157,25 @@ function sourceKind(source) {
     throw error;
   }
 
-  const realParent = fs.realpathSync(path.dirname(source));
-  if (!isWithin(fs.realpathSync(sourceDir), realParent)) {
+  const parentDir = path.dirname(source);
+  const realParent = resolveCachedRealDir(parentDir);
+  if (!isWithin(cachedRealSourceDir, realParent)) {
     throw new Error(`Thư mục cha của nguồn nằm ngoài kit: ${source}`);
   }
 
   if (stats.isSymbolicLink()) {
     const linkTarget = fs.readlinkSync(source);
     if (path.isAbsolute(linkTarget)) throw new Error(`Liên kết nguồn không dùng đường dẫn tương đối: ${source}`);
-    const resolvedTarget = path.resolve(path.dirname(source), linkTarget);
+    const resolvedTarget = path.resolve(parentDir, linkTarget);
     if (!isWithin(sourceDir, resolvedTarget)) throw new Error(`Liên kết nguồn trỏ ra ngoài kit: ${source}`);
     const realTarget = fs.realpathSync(resolvedTarget);
-    if (!isWithin(fs.realpathSync(sourceDir), realTarget)) {
+    if (!isWithin(cachedRealSourceDir, realTarget)) {
       throw new Error(`Liên kết nguồn dẫn ra ngoài kit: ${source}`);
     }
     return { kind: 'link', linkTarget };
   }
   if (stats.isDirectory()) return { kind: 'directory' };
-  if (stats.isFile()) return { kind: 'file', mode: stats.mode };
+  if (stats.isFile()) return { kind: 'file', mode: stats.mode, size: stats.size };
   throw new Error(`Loại mục nguồn không được hỗ trợ: ${source}`);
 }
 
@@ -191,7 +205,11 @@ function ensureSafeDestinationAncestors(destination) {
   }
 }
 
-function filesEqual(source, destination) {
+function filesEqual(source, destination, expectedSize) {
+  if (typeof expectedSize === 'number') {
+    const dstStat = fs.statSync(destination);
+    if (dstStat.size !== expectedSize) return false;
+  }
   const sourceBytes = fs.readFileSync(source);
   const destinationBytes = fs.readFileSync(destination);
   return sourceBytes.equals(destinationBytes);
@@ -244,7 +262,7 @@ function installEntry(source, destination, relativePath, skipsPrivate) {
     return result;
   }
   if (existing) {
-    if (existing.kind === 'file' && filesEqual(source, destination)) return new Set(['identical']);
+    if (existing.kind === 'file' && filesEqual(source, destination, sourceEntry.size)) return new Set(['identical']);
     // Ở chế độ --core, không ghi đè AGENTS.md riêng của dự án khác để bảo toàn hướng dẫn nội bộ dự án đó.
     if (updateMode && existing.kind === 'file' && !(coreMode && projectEntryFiles.has(relativePath))) {
       backupExistingEntry(destination, relativePath, existing.kind);
@@ -299,11 +317,19 @@ function installItems(items, skipsPrivate) {
   if (!coreMode) {
     installRootSymlinks();
   }
+  const ensureRustScript = path.join(targetDir, '.agent', 'scripts', 'ensure-rust-tools.sh');
+  if (!coreMode && !dryRun && !hasErrors && fs.existsSync(ensureRustScript)) {
+    try {
+      execFileSync('bash', [ensureRustScript, '--quiet'], { cwd: targetDir, stdio: 'inherit' });
+    } catch (err) {
+      console.warn('⚠ Lưu ý khi kiểm tra/cài cogain-fast:', err.message);
+    }
+  }
   const wiringScript = path.join(targetDir, '.agent', 'scripts', 'install-harness-wiring.sh');
   if (!coreMode && !dryRun && !hasErrors && fs.existsSync(wiringScript)) {
-    console.log('\n🔗 Đang thiết lập cấu hình harness wiring (.claude, .gemini, .cursor, .vscode)...');
     try {
-      execFileSync('bash', [wiringScript], { cwd: targetDir, stdio: 'inherit' });
+      execFileSync('bash', [wiringScript, '--quiet'], { cwd: targetDir, stdio: 'inherit' });
+      console.log('✔ Đã đồng bộ cấu hình harness wiring (.claude, .codex, .agents, .omp).');
     } catch (err) {
       console.warn('⚠ Lỗi khi chạy install-harness-wiring.sh:', err.message);
     }
@@ -363,6 +389,9 @@ function triggerAgentUpdater(targetDir) {
   }
 
   if (!binCmd) {
+    if (!forceRemoteUpdater) {
+      return;
+    }
     binCmd = 'npx';
     binArgs = ['-y', 'github:dinhnguyen2k/agent-updater'];
   }

@@ -325,11 +325,55 @@ pub fn inspect_mr_spec_drift(_root: &Path, _base_sha: &str, _sha: &str) -> Value
     json!({ "status": "clean", "touchedSpecs": [] })
 }
 
+fn locate_tla2tools_jar() -> Option<PathBuf> {
+    if let Ok(env_p) = std::env::var("TLA2TOOLS_JAR") {
+        let p = PathBuf::from(env_p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let h = PathBuf::from(&home);
+        let primary = h.join(".local/share/cogain-agent/tools/tla2tools.jar");
+        if primary.is_file() {
+            return Some(primary);
+        }
+        let vscode_ext = h.join(".vscode-server/extensions");
+        if let Ok(rd) = fs::read_dir(&vscode_ext) {
+            let mut candidates: Vec<PathBuf> = rd
+                .flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("tlaplus.vscode-ide-")
+                })
+                .flat_map(|e| {
+                    [
+                        e.path().join("tools/tla2tools.jar"),
+                        e.path().join("out/tools/tla2tools.jar"),
+                    ]
+                })
+                .filter(|p| p.is_file())
+                .collect();
+            candidates.sort();
+            if let Some(last) = candidates.pop() {
+                return Some(last);
+            }
+        }
+    }
+    None
+}
+
 pub fn run_spec(args: &[String]) -> i32 {
     if has_help(args) {
-        println!("cogain-fast spec <status|check> [--root <dir>]");
+        println!(
+            "cogain-fast spec <status|check> [--spec <file.tla>] [--root <dir>] [--json]"
+        );
         return EXIT_OK;
     }
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    let want_json = args.iter().any(|a| a == "--json");
+    let filter_spec = flag_val(args, "--spec");
     let root = match resolve_target_root(flag_val(args, "--root")) {
         Ok(r) => r,
         Err((m, c)) => {
@@ -340,11 +384,147 @@ pub fn run_spec(args: &[String]) -> i32 {
     let mut specs = Vec::new();
     for ent in WalkBuilder::new(root.join(".agent")).hidden(false).build().flatten() {
         if ent.path().extension().and_then(|s| s.to_str()) == Some("tla") {
-            specs.push(to_posix_rel(&root, ent.path()));
+            let fname = ent.file_name().to_string_lossy();
+            if fname.contains("_TTrace_") {
+                continue;
+            }
+            let rel = to_posix_rel(&root, ent.path());
+            if let Some(f) = filter_spec {
+                if !rel.contains(f) {
+                    continue;
+                }
+            }
+            specs.push(rel);
         }
     }
-    println!("{}", serde_json::to_string_pretty(&json!({ "schema_version": SCHEMA_VERSION, "tla_specs": specs })).unwrap());
-    EXIT_OK
+    specs.sort();
+
+    let jar_opt = locate_tla2tools_jar();
+    if sub == "status" {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "schema_version": SCHEMA_VERSION,
+                "tlc_jar": jar_opt.as_ref().map(|p| p.to_string_lossy()),
+                "tla_specs": specs
+            }))
+            .unwrap()
+        );
+        return EXIT_OK;
+    }
+    if sub != "check" {
+        eprintln!("✖ Subcommand không hợp lệ '{sub}'. Cần: status | check");
+        return EXIT_INVALID_ARGS;
+    }
+    let Some(jar_path) = jar_opt else {
+        eprintln!("✖ Không tìm thấy tla2tools.jar (đặt TLA2TOOLS_JAR hoặc cài tại ~/.local/share/cogain-agent/tools/tla2tools.jar).");
+        return EXIT_FAIL;
+    };
+    if specs.is_empty() {
+        eprintln!("✖ Không tìm thấy tệp .tla nào dưới .agent/specs/");
+        return EXIT_FAIL;
+    }
+
+    let mut all_ok = true;
+    let mut results = Vec::new();
+    let scratch_base = std::env::temp_dir().join(format!("cogain-tlc-{}", std::process::id()));
+
+    for (idx, rel) in specs.iter().enumerate() {
+        let abs_tla = root.join(rel);
+        let abs_cfg = abs_tla.with_extension("cfg");
+        let work_dir = scratch_base.join(format!("run-{idx}"));
+        let _ = fs::create_dir_all(&work_dir);
+        let t0 = std::time::Instant::now();
+
+        let mut cmd = Command::new("java");
+        cmd.args(["-XX:+UseParallelGC", "-Xmx1g", "-cp"])
+            .arg(&jar_path)
+            .args([
+                "tlc2.TLC",
+                "-workers",
+                "auto",
+                "-cleanup",
+                "-noGenerateSpecTE",
+                "-metadir",
+            ])
+            .arg(work_dir.join("states"));
+        if abs_cfg.is_file() {
+            cmd.arg("-config").arg(&abs_cfg);
+        }
+        if let Some(parent) = abs_tla.parent() {
+            cmd.current_dir(parent);
+        }
+        cmd.arg(abs_tla.file_name().unwrap());
+
+        let out = match cmd.output() {
+            Ok(o) => o,
+            Err(e) => {
+                all_ok = false;
+                results.push(json!({
+                    "spec": rel,
+                    "ok": false,
+                    "error": format!("Không chạy được java TLC: {e}")
+                }));
+                continue;
+            }
+        };
+        let elapsed_ms = t0.elapsed().as_millis();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let ok = out.status.success()
+            && stdout.contains("Model checking completed. No error has been found.");
+        if !ok {
+            all_ok = false;
+        }
+        let stats_line = stdout
+            .lines()
+            .rfind(|l| l.contains("states generated") && l.contains("distinct states found"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !want_json {
+            if ok {
+                println!("✔ [TLC PASS] {rel} ({elapsed_ms}ms) — {stats_line}");
+            } else {
+                eprintln!("✖ [TLC FAIL] {rel} ({elapsed_ms}ms)\n{stdout}\n{stderr}");
+            }
+        }
+        results.push(json!({
+            "spec": rel,
+            "ok": ok,
+            "elapsed_ms": elapsed_ms,
+            "stats": stats_line,
+            "exit_code": out.status.code(),
+            "output_tail": if ok {
+                String::new()
+            } else {
+                format!("{stdout}\n{stderr}")
+                    .lines()
+                    .rev()
+                    .take(35)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        }));
+    }
+    let _ = fs::remove_dir_all(&scratch_base);
+
+    if want_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "schema_version": SCHEMA_VERSION,
+                "status": if all_ok { "ok" } else { "failed" },
+                "tlc_jar": jar_path.to_string_lossy(),
+                "results": results
+            }))
+            .unwrap()
+        );
+    }
+    if all_ok { EXIT_OK } else { EXIT_FAIL }
 }
 
 pub fn run_ui_mcp(args: &[String]) -> i32 {

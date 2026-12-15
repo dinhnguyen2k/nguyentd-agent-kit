@@ -51,6 +51,7 @@ Cách dùng:
 
 Subcommands:
   query-key-graph     Quét song song producer/consumer TanStack Query bằng oxc_parser
+  hook-debt           Quét song song nợ hook app-local bọc trùng @shared/services (~20ms Rust oxc_parser, thay node -e)
   arch-graph          Phân tích đồ thị phụ thuộc FE/BE, sở hữu Shared, vòng lặp & xếp hạng dọn nợ
   docs-sync           Đồng bộ tài liệu kiến trúc (--check|--post-merge)
   codemod             AST Codemod (list | preview | apply | verify-fixtures) cho 5 transform chuẩn Cogain
@@ -171,6 +172,7 @@ fn main() {
         "verify" => transforms::run_verify(&args[1..]),
         "ship" => transforms::run_ship(&args[1..]),
         "query-key-graph" => query_key_graph::run(&args[1..]),
+        "hook-debt" => query_key_graph::run_hook_debt(&args[1..]),
         "arch-graph" => arch_graph::run(&args[1..]),
         "docs-sync" => lean_ops::run_docs_sync(&args[1..]),
         "codemod" => codemod::run(&args[1..]),

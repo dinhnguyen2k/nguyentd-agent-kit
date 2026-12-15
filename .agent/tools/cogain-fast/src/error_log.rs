@@ -135,7 +135,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--json" => {}
+            "--json" | "--quiet" => {}
             "--apply" => apply = true,
             "--dry-run" => apply = false,
             "--query" if i + 1 < args.len() => {
@@ -384,24 +384,16 @@ fn utc_now_iso_and_ymd() -> (String, String) {
 }
 
 fn atomic_write_lines(path: &Path, lines: &[String]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join(format!(".{}.{}.tmp", path.file_name().and_then(|s| s.to_str()).unwrap_or("feedback"), std::process::id()));
-    let mode = fs::metadata(path).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644);
+    let mode = fs::metadata(path)
+        .map(|m| m.permissions().mode() & 0o777)
+        .unwrap_or(0o644);
     let mut content = lines.join("\n");
     if !content.is_empty() {
         content.push('\n');
     }
-    fs::write(&tmp, content.as_bytes())?;
-    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
+    crate::common::atomic_write_bytes(path, content.as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
     Ok(())
 }
 
@@ -421,23 +413,29 @@ fn read_feedback_records(path: &Path) -> Result<(Vec<Value>, usize), String> {
     Ok((items, malformed))
 }
 
-fn verify_control_ref_exists(
+pub(crate) fn read_feedback_records_pub(path: &Path) -> Result<(Vec<Value>, usize), String> {
+    read_feedback_records(path)
+}
+
+fn verify_single_control_ref_segment(
     root: &Path,
     eff_layer: &str,
     control_type: &str,
-    control_ref: &str,
+    segment: &str,
+    enforce_zero_prose: bool,
 ) -> Result<(), String> {
-    let trimmed = control_ref.trim();
+    let trimmed = segment.trim();
     if trimmed.is_empty() {
-        return Err("--control-ref không được rỗng khi control.type != 'none'".to_string());
+        return Err("--control-ref không được chứa phân đoạn rỗng".to_string());
     }
     let is_mechanical_layer = matches!(eff_layer, "L0" | "L1" | "L2" | "L3");
     let (rel_part, frag_opt) = trimmed
         .split_once('#')
-        .map(|(a, b)| (a.trim_start_matches('/'), Some(b.trim())))
+        .map(|(a, b)| (a.trim().trim_start_matches('/'), Some(b.trim())))
         .unwrap_or((trimmed.trim_start_matches('/'), None));
     let rel_lower = rel_part.to_ascii_lowercase();
-    if is_mechanical_layer
+    if enforce_zero_prose
+        && is_mechanical_layer
         && (rel_lower.ends_with(".md")
             || rel_lower.ends_with(".markdown")
             || rel_lower.ends_with(".txt"))
@@ -498,9 +496,28 @@ fn verify_control_ref_exists(
             }
         }
     }
-    let rel_no_frag = trimmed.split('#').next().unwrap_or(trimmed).trim_start_matches('/');
-    if !rel_no_frag.is_empty() && root.join(rel_no_frag).exists() {
-        return Ok(());
+    if !rel_part.is_empty() {
+        let disk_path = root.join(rel_part);
+        if disk_path.exists() {
+            if let Some(frag) = frag_opt.filter(|s| !s.is_empty()) {
+                if disk_path.is_file() {
+                    let raw = fs::read_to_string(&disk_path).map_err(|e| {
+                        format!("Không đọc được control.ref '{}': {e}", disk_path.display())
+                    })?;
+                    if !raw.contains(frag) {
+                        return Err(format!(
+                            "Tệp '{}' tồn tại nhưng KHÔNG chứa ký hiệu/rule '#{frag}' được khai báo trong control.ref.",
+                            rel_part
+                        ));
+                    }
+                } else {
+                    return Err(format!(
+                        "control.ref '{trimmed}' có hậu tố '#{frag}' nhưng '{rel_part}' không phải tệp."
+                    ));
+                }
+            }
+            return Ok(());
+        }
     }
     if control_type == "exemplar" {
         let ex_path = root.join(".agent/contracts/archetype-exemplars.json");
@@ -519,7 +536,10 @@ fn verify_control_ref_exists(
                 let in_fix = v
                     .get("cases")
                     .and_then(|x| x.as_array())
-                    .map(|arr| arr.iter().any(|f| f.get("id").and_then(|s| s.as_str()) == Some(trimmed)))
+                    .map(|arr| {
+                        arr.iter()
+                            .any(|f| f.get("id").and_then(|s| s.as_str()) == Some(trimmed))
+                    })
                     .unwrap_or(false);
                 if in_fix {
                     return Ok(());
@@ -530,6 +550,145 @@ fn verify_control_ref_exists(
     Err(format!(
         "Không tìm thấy bằng chứng control.ref '{trimmed}' (type={control_type}) trên đĩa hoặc contract registry."
     ))
+}
+
+pub(crate) fn verify_control_ref_with_policy(
+    root: &Path,
+    eff_layer: &str,
+    control_type: &str,
+    control_ref: &str,
+    enforce_zero_prose: bool,
+) -> Result<(), String> {
+    let trimmed = control_ref.trim();
+    if trimmed.is_empty() {
+        return Err("--control-ref không được rỗng khi control.type != 'none'".to_string());
+    }
+    let segments: Vec<&str> = trimmed
+        .split(';')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return Err("--control-ref không được rỗng khi control.type != 'none'".to_string());
+    }
+    for seg in segments {
+        verify_single_control_ref_segment(root, eff_layer, control_type, seg, enforce_zero_prose)?;
+    }
+    Ok(())
+}
+
+fn verify_control_ref_exists(
+    root: &Path,
+    eff_layer: &str,
+    control_type: &str,
+    control_ref: &str,
+) -> Result<(), String> {
+    verify_control_ref_with_policy(root, eff_layer, control_type, control_ref, true)
+}
+
+fn paths_overlap_for_recall(fb_path: &str, target_path: &str) -> bool {
+    let fp = fb_path.trim().trim_start_matches("./").trim_matches('/');
+    let tp = target_path.trim().trim_start_matches("./").trim_matches('/');
+    if fp.is_empty() || tp.is_empty() {
+        return false;
+    }
+    if fp == tp || tp.starts_with(&format!("{fp}/")) || fp.starts_with(&format!("{tp}/")) {
+        return true;
+    }
+    let fp_parent = fp.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    let tp_parent = tp.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    !fp_parent.is_empty()
+        && fp_parent == tp_parent
+        && fp_parent.matches('/').count() >= 2
+}
+
+/// Tra cứu nhanh (< 1ms) các bất biến đã học trong FEEDBACK.jsonl khớp với danh sách tệp mục tiêu.
+/// `open_only = true`: chỉ lấy bài học đang mở (`open | triaged | approved`) chưa kết tinh để cảnh báo ngay khi chạm tệp.
+/// `open_only = false`: lấy cả bài học `open` lẫn bất biến `repeated/escaped` đã đóng để bơm vào X-Ray/Auto-Briefing.
+pub fn query_active_learned_invariants(
+    root: &Path,
+    target_paths: &[String],
+    open_only: bool,
+    max_items: usize,
+) -> Vec<String> {
+    if target_paths.is_empty() || max_items == 0 {
+        return Vec::new();
+    }
+    let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
+    let Ok((records, _)) = read_feedback_records(&fb_path) else {
+        return Vec::new();
+    };
+    let mut open_hits: Vec<String> = Vec::new();
+    let mut closed_hits: Vec<String> = Vec::new();
+
+    for rec in records.iter().rev() {
+        let status = rec.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if status == "wontfix" {
+            continue;
+        }
+        let is_open = matches!(status, "open" | "triaged" | "approved");
+        if open_only && !is_open {
+            continue;
+        }
+        let is_rep_or_esc = rec.get("repeated").and_then(|v| v.as_bool()).unwrap_or(false)
+            || rec.get("escaped").and_then(|v| v.as_bool()).unwrap_or(false);
+        if !is_open && !is_rep_or_esc {
+            continue;
+        }
+        let fb_paths: Vec<&str> = rec
+            .pointer("/scope/paths")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|x| x.as_str()).collect())
+            .unwrap_or_default();
+        if fb_paths.is_empty() {
+            continue;
+        }
+        let matched = fb_paths.iter().any(|fp| {
+            target_paths
+                .iter()
+                .any(|tp| paths_overlap_for_recall(fp, tp))
+        });
+        if !matched {
+            continue;
+        }
+        let id = rec.get("id").and_then(|v| v.as_str()).unwrap_or("FB");
+        let rk = rec
+            .get("recurrence_key")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        let summary_src = rec
+            .get("expected")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| rec.get("symptom").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        let compact: String = summary_src
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(150)
+            .collect();
+        if compact.is_empty() {
+            continue;
+        }
+        let tag = if is_open { "OPEN-DEBT" } else { "INVARIANT" };
+        let line = format!("[{tag} {id} | {rk}] {compact}");
+        if is_open {
+            if !open_hits.contains(&line) {
+                open_hits.push(line);
+            }
+        } else if !closed_hits.contains(&line) {
+            closed_hits.push(line);
+        }
+        if open_hits.len() >= max_items {
+            break;
+        }
+    }
+    open_hits.extend(closed_hits);
+    open_hits.truncate(max_items);
+    open_hits
 }
 
 fn feedback_error(want_json: bool, status: &str, msg: &str, code: i32) -> i32 {
@@ -555,6 +714,7 @@ pub fn run_feedback(args: &[String]) -> i32 {
         return EXIT_OK;
     }
     let want_json = args.iter().any(|a| a == "--json");
+    let quiet = args.iter().any(|a| a == "--quiet");
     let sub = args.first().map(|s| s.as_str()).unwrap_or("");
     if !matches!(sub, "add" | "triage" | "list" | "stats") {
         return feedback_error(
@@ -588,7 +748,7 @@ pub fn run_feedback(args: &[String]) -> i32 {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--json" => {}
+            "--json" | "--quiet" => {}
             "--repeated" => repeated_opt = Some(true),
             "--escaped" => escaped_opt = Some(true),
             "--no-escaped" => escaped_opt = Some(false),
@@ -685,6 +845,15 @@ pub fn run_feedback(args: &[String]) -> i32 {
         Err((msg, code)) => return feedback_error(want_json, "error", &msg, code),
     };
     let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
+    let fb_lock_path = root.join(".planning/errors/.feedback.lock");
+    let _fb_guard = if matches!(sub, "add" | "triage") {
+        match crate::common::acquire_file_lock(&fb_lock_path, 5_000, 30_000) {
+            Ok(g) => Some(g),
+            Err(msg) => return feedback_error(want_json, "error", &msg, EXIT_FAIL),
+        }
+    } else {
+        None
+    };
     let (mut records, malformed) = match read_feedback_records(&fb_path) {
         Ok(v) => v,
         Err(msg) => return feedback_error(want_json, "error", &msg, EXIT_FAIL),
@@ -731,48 +900,147 @@ pub fn run_feedback(args: &[String]) -> i32 {
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string());
+            let is_curated_rk = norm_rk
+                .as_deref()
+                .is_some_and(|rk| !rk.starts_with("auto-") && !rk.starts_with("escaped-sibling-repair:"));
+            // Nếu phiên hiện tại vừa tạo bản nháp tự động `auto-*` / `escaped-sibling-repair:*` đang `open`,
+            // lệnh `feedback add --invariant <khóa-chuẩn>` trong cùng ngày/phiên hoặc trùng tệp sẽ nâng cấp trực tiếp bản nháp đó,
+            // tránh để lại bản ghi `auto-*` mồ côi vĩnh viễn như FB-20261215-02.
+            let coalesce_idx = if is_curated_rk {
+                records.iter().rposition(|r| {
+                    if r.get("status").and_then(|v| v.as_str()) != Some("open") {
+                        return false;
+                    }
+                    let old_rk = r
+                        .get("recurrence_key")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !(old_rk.starts_with("auto-") || old_rk.starts_with("escaped-sibling-repair:")) {
+                        return false;
+                    }
+                    let same_day = r
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|id| id.starts_with(&prefix));
+                    let same_event = event_ref.as_deref().is_some_and(|ev| {
+                        r.get("event_ref").and_then(|v| v.as_str()) == Some(ev)
+                    });
+                    let same_path = !paths.is_empty()
+                        && r.pointer("/scope/paths")
+                            .and_then(|v| v.as_array())
+                            .is_some_and(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.as_str())
+                                    .any(|fp| paths.iter().any(|tp| paths_overlap_for_recall(fp, tp)))
+                            });
+                    same_event || (same_day && same_path)
+                })
+            } else {
+                None
+            };
+
             // Path B: nếu đã có bản ghi trước cùng khóa invariant -> tự động đánh dấu repeated=true ngay lúc add.
             let prior_ids: Vec<String> = match norm_rk.as_deref() {
                 Some(rk) => records
                     .iter()
-                    .filter(|r| r.get("recurrence_key").and_then(|v| v.as_str()) == Some(rk))
-                    .filter_map(|r| r.get("id").and_then(|v| v.as_str()).map(String::from))
+                    .enumerate()
+                    .filter(|(idx, r)| {
+                        Some(*idx) != coalesce_idx
+                            && r.get("recurrence_key").and_then(|v| v.as_str()) == Some(rk)
+                    })
+                    .filter_map(|(_, r)| r.get("id").and_then(|v| v.as_str()).map(String::from))
                     .collect(),
                 None => Vec::new(),
             };
             let auto_repeated = !prior_ids.is_empty();
-            // Path A (--repeated từ lời nhắc của user) hoặc Path B (trùng khóa invariant trước đó)
-            let is_repeated = repeated_opt.unwrap_or(false) || auto_repeated;
+            let coalesced_repeated = coalesce_idx
+                .and_then(|idx| records[idx].get("repeated").and_then(|v| v.as_bool()))
+                .unwrap_or(false);
+            // Path A (--repeated từ lời nhắc của user / bản nháp auto-*) hoặc Path B (trùng khóa invariant trước đó)
+            let is_repeated = repeated_opt.unwrap_or(false) || auto_repeated || coalesced_repeated;
 
-            let rec = json!({
-                "v": 1,
-                "id": new_id,
-                "at": now_iso,
-                "source": src,
-                "escaped": escaped,
-                "scope": {
-                    "paths": paths,
-                    "archetype": archetype
-                },
-                "symptom": sym,
-                "expected": expected.map(|e| redact_secrets(e.trim())),
-                "layer": Value::Null,
-                "layer_reason": Value::Null,
-                "control": Value::Null,
-                "acceptance": [],
-                "recurrence_key": norm_rk,
-                "repeated": is_repeated,
-                "status": "open",
-                "closed_at": Value::Null,
-                "errors_ref": errors_ref,
-                "event_ref": event_ref
-            });
-            records.push(rec.clone());
+            let rec = if let Some(cidx) = coalesce_idx {
+                let existing_id = records[cidx]
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&new_id)
+                    .to_string();
+                let mut merged_paths = paths.clone();
+                if let Some(old_arr) = records[cidx]
+                    .pointer("/scope/paths")
+                    .and_then(|v| v.as_array())
+                {
+                    for op in old_arr.iter().filter_map(|x| x.as_str()) {
+                        if !merged_paths.iter().any(|p| p == op) {
+                            merged_paths.push(op.to_string());
+                        }
+                    }
+                }
+                let merged_ev = event_ref.or_else(|| {
+                    records[cidx]
+                        .get("event_ref")
+                        .and_then(|v| v.as_str())
+                        .map(String::from)
+                });
+                let updated = json!({
+                    "v": 1,
+                    "id": existing_id,
+                    "at": now_iso,
+                    "source": src,
+                    "escaped": escaped || records[cidx].get("escaped").and_then(|v| v.as_bool()).unwrap_or(false),
+                    "scope": {
+                        "paths": merged_paths,
+                        "archetype": archetype
+                    },
+                    "symptom": sym,
+                    "expected": expected.map(|e| redact_secrets(e.trim())),
+                    "layer": Value::Null,
+                    "layer_reason": Value::Null,
+                    "control": Value::Null,
+                    "acceptance": [],
+                    "recurrence_key": norm_rk,
+                    "repeated": is_repeated,
+                    "status": "open",
+                    "closed_at": Value::Null,
+                    "errors_ref": errors_ref,
+                    "event_ref": merged_ev
+                });
+                records[cidx] = updated.clone();
+                updated
+            } else {
+                let fresh = json!({
+                    "v": 1,
+                    "id": new_id,
+                    "at": now_iso,
+                    "source": src,
+                    "escaped": escaped,
+                    "scope": {
+                        "paths": paths,
+                        "archetype": archetype
+                    },
+                    "symptom": sym,
+                    "expected": expected.map(|e| redact_secrets(e.trim())),
+                    "layer": Value::Null,
+                    "layer_reason": Value::Null,
+                    "control": Value::Null,
+                    "acceptance": [],
+                    "recurrence_key": norm_rk,
+                    "repeated": is_repeated,
+                    "status": "open",
+                    "closed_at": Value::Null,
+                    "errors_ref": errors_ref,
+                    "event_ref": event_ref
+                });
+                records.push(fresh.clone());
+                fresh
+            };
             let lines: Vec<String> = records.iter().map(|r| serde_json::to_string(r).unwrap()).collect();
             if let Err(e) = atomic_write_lines(&fb_path, &lines) {
                 return feedback_error(want_json, "error", &format!("Lỗi ghi FEEDBACK.jsonl: {e}"), EXIT_FAIL);
             }
-            if want_json {
+            if quiet {
+                // Gọi nội bộ từ hook: tuyệt đối không in ra stdout/stderr để bảo toàn giao thức JSON của hook.
+            } else if want_json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&json!({
@@ -1521,6 +1789,47 @@ mod tests {
         assert_eq!(stats3["repeated_total"], json!(2));
         assert_eq!(stats3["repeated_proven_done_count"], json!(1));
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tla_proven_concurrent_feedback_adds_preserve_all_records_and_unique_ids() {
+        use std::collections::HashSet;
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let tmp = std::env::temp_dir().join(format!("cogain-fb-conc-{uniq}"));
+        fs::create_dir_all(tmp.join(".planning/errors")).unwrap();
+        let root_str = tmp.to_string_lossy().to_string();
+
+        std::thread::scope(|sc| {
+            for idx in 0..8 {
+                let r = root_str.clone();
+                sc.spawn(move || {
+                    let rc = run_feedback(&[
+                        "add".to_string(),
+                        "--source".to_string(),
+                        "user-correction".to_string(),
+                        "--symptom".to_string(),
+                        format!("Concurrent symptom #{idx}"),
+                        "--invariant".to_string(),
+                        format!("conc-inv-{idx}"),
+                        "--root".to_string(),
+                        r,
+                        "--quiet".to_string(),
+                    ]);
+                    assert_eq!(rc, EXIT_OK);
+                });
+            }
+        });
+
+        let fb_file = tmp.join(".planning/errors/FEEDBACK.jsonl");
+        let (loaded, malformed) = read_feedback_records(&fb_file).unwrap();
+        assert_eq!(malformed, 0);
+        assert_eq!(loaded.len(), 8, "InvNoLostFeedback: 0 lost updates across 8 concurrent writers");
+        let ids: HashSet<String> = loaded
+            .iter()
+            .filter_map(|r| r.get("id").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        assert_eq!(ids.len(), 8, "InvUniqueFeedbackIds: all 8 allocated FB-IDs must be unique");
         let _ = fs::remove_dir_all(&tmp);
     }
 }

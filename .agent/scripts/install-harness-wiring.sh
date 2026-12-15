@@ -11,6 +11,17 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
+
+# Fast-path thuần Rust (~3ms, 1 tiến trình duy nhất thay vì ~510ms fork subshell Bash):
+FAST_BIN="${COGAIN_FAST_BIN:-${XDG_DATA_HOME:-$HOME/.local/share}/cogain-agent/bin/cogain-fast}"
+if [[ "${COGAIN_WIRING_NO_RUST:-0}" != "1" && -x "$FAST_BIN" ]]; then
+  _rc=0
+  "$FAST_BIN" sh-accel install-wiring --root "$ROOT" "$@" || _rc=$?
+  if [[ $_rc -ne 2 ]]; then
+    exit $_rc
+  fi
+fi
+
 CHECK_ONLY=0
 [[ "${1:-}" == "--check" ]] && CHECK_ONLY=1
 fail=0
