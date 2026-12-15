@@ -914,6 +914,7 @@ Cách dùng:
 
     let matched_paths: Vec<PathBuf> = if use_changed {
         git_changed_files(&root)
+            .unwrap_or_default()
             .into_iter()
             .filter(|r| !is_slice_noise_or_secret(r))
             .map(|r| root.join(r))
@@ -1611,34 +1612,38 @@ pub fn compile_csharp_dto_to_ts_zod(cs_src: &str) -> String {
 // 4. VERIFY: Single-Pass Affected Verifier (AST Ratchets + Parallel Build/Check)
 // ============================================================================
 
-fn git_changed_files(root: &Path) -> Vec<String> {
+fn git_changed_files(root: &Path) -> Result<Vec<String>, String> {
     let mut set = BTreeSet::new();
-    if let Ok(out) = Command::new("git")
+    let out = Command::new("git")
         .arg("-C")
         .arg(root)
         .args(["status", "--porcelain=v1", "-z", "-uall"])
         .output()
-    {
-        if out.status.success() {
-            let fields: Vec<&[u8]> = out.stdout.split(|&b| b == 0).collect();
-            let mut idx = 0usize;
-            while idx < fields.len() {
-                let raw = String::from_utf8_lossy(fields[idx]);
-                if raw.len() > 3 {
-                    let status = &raw[..2];
-                    let path = raw[3..].replace('\\', "/");
-                    if !status.contains('D') && !path.is_empty() {
-                        set.insert(path);
-                    }
-                    if (status.contains('R') || status.contains('C')) && idx + 1 < fields.len() {
-                        idx += 1;
-                    }
-                }
+        .map_err(|e| format!("Không chạy được `git status`: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!(
+            "`git status` thất bại (exit={:?}): {stderr}",
+            out.status.code()
+        ));
+    }
+    let fields: Vec<&[u8]> = out.stdout.split(|&b| b == 0).collect();
+    let mut idx = 0usize;
+    while idx < fields.len() {
+        let raw = String::from_utf8_lossy(fields[idx]);
+        if raw.len() > 3 {
+            let status = &raw[..2];
+            let path = raw[3..].replace('\\', "/");
+            if !status.contains('D') && !path.is_empty() {
+                set.insert(path);
+            }
+            if (status.contains('R') || status.contains('C')) && idx + 1 < fields.len() {
                 idx += 1;
             }
         }
+        idx += 1;
     }
-    set.into_iter().collect()
+    Ok(set.into_iter().collect())
 }
 
 pub fn run_verify(args: &[String]) -> i32 {
@@ -1679,7 +1684,25 @@ Cách dùng:
     let changed = if explicit_mode {
         explicit_files
     } else {
-        git_changed_files(&root)
+        match git_changed_files(&root) {
+            Ok(files) => files,
+            Err(err) => {
+                if want_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "schema_version": SCHEMA_VERSION,
+                            "ok": false,
+                            "error": err,
+                        }))
+                        .unwrap()
+                    );
+                } else {
+                    eprintln!("✖ Không xác định được tệp thay đổi (fail-closed): {err}");
+                }
+                return EXIT_FAIL;
+            }
+        }
     };
 
     let suite = match load_ratchet_suite(&root) {
@@ -1757,79 +1780,116 @@ Cách dùng:
         }
     }
 
+    // Unified Target Planner (INV-05): dùng đúng 1 nguồn chân lý `select_mr_ci_targets_from_files`
+    // để `verify --build` == `MR gate`: sửa BuildingBlocks bung đủ *.API + *.Migrations + OcelotApiGw;
+    // sửa frontend/shared bung đủ 7 FE apps.
+    let (planned_targets, _) = crate::shell_accel::select_mr_ci_targets_from_files(&changed, |rel| {
+        root.join(rel).is_file()
+    });
+    let mut planned_be_csprojs: Vec<String> = Vec::new();
     let mut affected_services = BTreeSet::new();
     let mut affected_building_blocks = BTreeSet::new();
     let mut affected_fe_apps = BTreeSet::new();
-    for rel in &changed {
-        if let Some(rest) = rel.strip_prefix("backend/src/Services/") {
-            if let Some(svc) = rest.split('/').next() {
-                affected_services.insert(svc.to_string());
+    for t in &planned_targets {
+        match t {
+            crate::shell_accel::CiTarget::BackendCsproj(p) => {
+                planned_be_csprojs.push(p.clone());
+                if let Some(rest) = p.strip_prefix("backend/src/Services/") {
+                    if let Some(svc) = rest.split('/').next() {
+                        affected_services.insert(svc.to_string());
+                    }
+                } else if p.starts_with("backend/src/ApiGateways/") {
+                    affected_services.insert("OcelotApiGw".to_string());
+                }
             }
-        } else if let Some(rest) = rel.strip_prefix("backend/src/BuildingBlocks/") {
+            crate::shell_accel::CiTarget::FrontendApp(app) => {
+                affected_fe_apps.insert(app.clone());
+            }
+            crate::shell_accel::CiTarget::FrontendLockfile => {}
+        }
+    }
+    for rel in &changed {
+        if let Some(rest) = rel.strip_prefix("backend/src/BuildingBlocks/") {
             if let Some(bb) = rest.split('/').next() {
                 affected_building_blocks.insert(bb.to_string());
             }
-        } else if let Some(rest) = rel.strip_prefix("frontend/") {
-            if let Some(app) = rest.split('/').next() {
-                if matches!(
-                    app,
-                    "bizdoc"
-                        | "crm"
-                        | "erp"
-                        | "helpdesk"
-                        | "hrm"
-                        | "interactive"
-                        | "workflow"
-                        | "shared"
-                ) {
-                    affected_fe_apps.insert(app.to_string());
-                }
-            }
+        } else if rel.starts_with("frontend/shared/") {
+            affected_fe_apps.insert("shared".to_string());
         }
     }
 
     let mut build_ok = true;
     let mut steps_run = Vec::new();
     if run_build && !ratchets_only {
-        for svc in &affected_services {
-            let csproj = format!("{svc}.API.csproj");
-            let st = Command::new("bash")
-                .args(["backend/fast-build.sh", &csproj])
-                .current_dir(&root)
-                .status();
-            let ok = st.map(|s| s.success()).unwrap_or(false);
+        if !planned_be_csprojs.is_empty() {
+            let (ok, label) = match crate::compile_engine::build_backend_targets_unified(
+                &root,
+                &planned_be_csprojs,
+                &[],
+                false,
+            ) {
+                Ok((ok, label)) => (ok, label),
+                Err(err) => (false, format!("error: {err}")),
+            };
             build_ok &= ok;
-            steps_run.push(json!({ "step": format!("fast-build {csproj}"), "ok": ok }));
-        }
-        if affected_services.is_empty() {
-            for bb in &affected_building_blocks {
-                let csproj_rel = format!("backend/src/BuildingBlocks/{bb}/{bb}.csproj");
-                if root.join(&csproj_rel).is_file() {
-                    let st = Command::new("bash")
-                        .args(["backend/fast-build.sh", &csproj_rel])
-                        .current_dir(&root)
-                        .status();
-                    let ok = st.map(|s| s.success()).unwrap_or(false);
-                    build_ok &= ok;
-                    steps_run.push(json!({ "step": format!("fast-build {csproj_rel}"), "ok": ok }));
-                }
-            }
+            steps_run.push(json!({
+                "step": format!("build-be unified ({} targets: {label})", planned_be_csprojs.len()),
+                "ok": ok
+            }));
         }
         if !affected_fe_apps.is_empty() {
-            let mut fc_args = vec!["frontend/fast-check.sh".to_string()];
-            fc_args.extend(affected_fe_apps.iter().cloned());
-            fc_args.push("--quick".to_string());
-            let st = Command::new("bash")
-                .args(&fc_args)
-                .current_dir(&root)
-                .status();
-            let ok = st.map(|s| s.success()).unwrap_or(false);
+            let fe_list: Vec<String> = affected_fe_apps.iter().cloned().collect();
+            let fe_opts = crate::compile_engine::CheckFeOptions {
+                root: root.clone(),
+                apps: fe_list.clone(),
+                check_all: false,
+                quick: true,
+                generate_routes: false,
+                typecheck_mode: crate::compile_engine::TypecheckMode::Tsgo,
+                cold: false,
+                prod_parity: false,
+                no_daemon: false,
+                skip_cone_receipt: false,
+            };
+            let code = crate::compile_engine::run_check_fe_options(&fe_opts);
+            let ok = code == EXIT_OK;
             build_ok &= ok;
-            steps_run.push(json!({ "step": fc_args.join(" "), "ok": ok }));
+            steps_run.push(json!({
+                "step": format!("check-fe {} --quick", fe_list.join(" ")),
+                "ok": ok
+            }));
         }
     }
 
     let all_ok = ratchet_failures.is_empty() && coverage_errors.is_empty() && build_ok;
+    if all_ok && run_build && !ratchets_only && !changed.is_empty() {
+        let hashes = crate::verification_evidence::compute_file_hashes(&root, &changed);
+        if !hashes.is_empty() {
+            let tc = crate::shell_accel::cached_local_toolchain_digest(&root);
+            if !planned_be_csprojs.is_empty() {
+                let rec = crate::verification_evidence::ProofRecord::passed(
+                    &root,
+                    crate::verification_evidence::CheckKind::BackendCompile,
+                    format!("verify-be:{}", planned_be_csprojs.len()),
+                    &tc,
+                    hashes.clone(),
+                    vec!["backend/".to_string()],
+                );
+                let _ = crate::verification_evidence::append_proof_record(&root, &rec);
+            }
+            if !affected_fe_apps.is_empty() {
+                let rec = crate::verification_evidence::ProofRecord::passed(
+                    &root,
+                    crate::verification_evidence::CheckKind::ProjectTypes,
+                    format!("verify-fe:{}", affected_fe_apps.iter().cloned().collect::<Vec<_>>().join(",")),
+                    &tc,
+                    hashes,
+                    vec!["frontend/".to_string()],
+                );
+                let _ = crate::verification_evidence::append_proof_record(&root, &rec);
+            }
+        }
+    }
     let elapsed_ms = t0.elapsed().as_millis();
     if want_json {
         println!(
@@ -2084,7 +2144,7 @@ pub fn compile_subagent_auto_briefing(root: &Path, role: &str, prompt: &str) -> 
 
 pub fn sync_clean_merged_worktree_files(root: &Path, target_ref: &str, apply: bool) -> Vec<String> {
     let mut cleaned = Vec::new();
-    for rel in git_changed_files(root) {
+    for rel in git_changed_files(root).unwrap_or_default() {
         let abs = root.join(&rel);
         if !abs.is_file() {
             continue;
@@ -2447,6 +2507,58 @@ mod tests {
         let warm_t2 = load_or_update_repo_facts(&dir, &files_t2, true);
         let cold_t2 = load_or_update_repo_facts(&dir, &files_t2, false);
         assert_eq!(warm_t2, cold_t2, "incremental prune after delete must equal cold scan");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_planner_enforces_inv05_for_building_blocks_and_fe_shared_and_fails_closed_on_non_git_root() {
+        let dir = std::env::temp_dir().join(format!("cogain-verify-inv05-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Non-git directory: git_changed_files MUST return Err (fail-closed), NEVER empty Ok([])!
+        assert!(
+            git_changed_files(&dir).is_err(),
+            "git discovery error on non-git root must fail closed"
+        );
+
+        // 2. Unified planner INV-05: BuildingBlocks change -> fans out to ALL canonical *.API + *.Migrations + OcelotApiGw
+        let (bb_targets, _) = crate::shell_accel::select_mr_ci_targets_from_files(
+            &["backend/src/BuildingBlocks/Cogain.Core/BaseService.cs".to_string()],
+            |_| true,
+        );
+        assert!(
+            bb_targets
+                .iter()
+                .any(|t| matches!(t, crate::shell_accel::CiTarget::BackendCsproj(p) if p.contains("HR.API.csproj"))),
+            "BuildingBlocks change must include HR.API.csproj"
+        );
+        assert!(
+            bb_targets
+                .iter()
+                .any(|t| matches!(t, crate::shell_accel::CiTarget::BackendCsproj(p) if p.contains("OcelotApiGw.csproj"))),
+            "BuildingBlocks change must include OcelotApiGw.csproj"
+        );
+
+        // 3. Unified planner INV-05: frontend/shared change -> fans out to ALL 7 FE apps
+        let (shared_targets, _) = crate::shell_accel::select_mr_ci_targets_from_files(
+            &["frontend/shared/types/table.d.ts".to_string()],
+            |_| true,
+        );
+        let fe_apps: BTreeSet<String> = shared_targets
+            .iter()
+            .filter_map(|t| match t {
+                crate::shell_accel::CiTarget::FrontendApp(a) => Some(a.clone()),
+                _ => None,
+            })
+            .collect();
+        for app in ["bizdoc", "crm", "erp", "helpdesk", "hrm", "interactive", "workflow"] {
+            assert!(
+                fe_apps.contains(app),
+                "frontend/shared change must fan out to {app}, got {fe_apps:?}"
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

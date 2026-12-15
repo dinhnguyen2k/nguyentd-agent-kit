@@ -2,6 +2,7 @@ mod arch_graph;
 mod bench;
 mod codemod;
 mod common;
+mod compile_engine;
 mod contracts;
 mod dispatch_check;
 mod error_log;
@@ -30,6 +31,7 @@ mod transforms;
 mod ui_audit;
 mod ui_evidence;
 mod validate_system;
+mod verification_evidence;
 
 use common::{EXIT_INVALID_ARGS, EXIT_OK};
 use std::env;
@@ -101,6 +103,8 @@ Subcommands:
   session-bench       Benchmark Tầng 2 (telemetry đệ quy transcript AGY/OMP và 8 KPI vận hành)
   sync-kit            Đồng bộ bộ .agent/ sang ~/nguyentd-agent-kit an toàn & kiểm leak
   sh-accel            Tăng tốc thuần Rust cho script cục bộ (restore-stamp|slnf|lpt-sort|fe-fingerprints|health-watch|proc-tick|proc-report)
+  check-fe            Engine kiểm tra Frontend hợp nhất thuần Rust (Persistent Native TS Daemon + Merkle Cone + Vite/rolldown)
+  build-be            Engine biên dịch Backend .NET hợp nhất thuần Rust (Merkle Cone + Unified .slnf MSBuild Graph + Restore Stamp)
 
 Tùy chọn chung:
   -h, --help          Hiển thị trợ giúp và thoát 0
@@ -222,6 +226,8 @@ fn main() {
         "session-bench" => bench::run_session_bench(&args[1..]),
         "sync-kit" => sync_kit::run(&args[1..]),
         "sh-accel" => shell_accel::run(&args[1..]),
+        "check-fe" => compile_engine::run_check_fe(&args[1..]),
+        "build-be" => compile_engine::run_build_be(&args[1..]),
         other => {
             eprintln!("✖ Subcommand không hợp lệ '{other}'. Dùng --help để xem danh sách.");
             EXIT_INVALID_ARGS

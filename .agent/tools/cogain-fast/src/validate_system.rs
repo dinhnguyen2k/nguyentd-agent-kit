@@ -3636,6 +3636,11 @@ fn validate_skill_hygiene_syntax_cli_registry_and_harness_drift(ctx: &mut Valida
         let rel = ctx.rel(&vite_fc);
         js_checks.push((vite_fc, rel));
     }
+    let ts_daemon = ctx.root.join(".agent/harness/fastcheck/ts-native-daemon.mjs");
+    if ts_daemon.exists() {
+        let rel = ctx.rel(&ts_daemon);
+        js_checks.push((ts_daemon, rel));
+    }
 
     // 3. CLI registry validation
     struct CliHelpJob {
@@ -4480,11 +4485,15 @@ fn strip_shell_strings_params_and_comments(line: &str) -> String {
 pub(crate) fn find_shell_errexit_tail_traps(rel_path: &str, content: &str) -> Vec<String> {
     static SET_E_RE: OnceLock<Regex> = OnceLock::new();
     static FN_HDR_RE: OnceLock<Regex> = OnceLock::new();
+    static ARITH_TRAP_RE: OnceLock<Regex> = OnceLock::new();
     let set_e_re = SET_E_RE.get_or_init(|| {
         Regex::new(r"^\s*set\s+(?:-[A-Za-z]*e[A-Za-z]*(?:\s|$)|-o\s+errexit\b)").unwrap()
     });
     let fn_hdr_re = FN_HDR_RE.get_or_init(|| {
         Regex::new(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(\))?\s*\{\s*(?:#.*)?$").unwrap()
+    });
+    let arith_trap_re = ARITH_TRAP_RE.get_or_init(|| {
+        Regex::new(r"^\(\([^)]*(?:\+\+|--)[^)]*\)\)\s*;?$").unwrap()
     });
 
     if !content.lines().any(|l| set_e_re.is_match(l)) {
@@ -4522,6 +4531,12 @@ pub(crate) fn find_shell_errexit_tail_traps(rel_path: &str, content: &str) -> Ve
         }
 
         let skeleton = strip_shell_strings_params_and_comments(raw_line);
+        let skel_trim = skeleton.trim();
+        if arith_trap_re.is_match(skel_trim) {
+            errors.push(format!(
+                "{rel_path}:{line_no}: INV-SH-ERREXIT-02 vi phạm - lệnh số học `{skel_trim}` trả mã thoát 1 khi giá trị biểu thức bằng 0 dưới `set -e`; hãy đổi sang `{skel_trim} || true` hoặc `x=$((x + 1))`."
+            ));
+        }
         let opens = skeleton.chars().filter(|&c| c == '{').count() as i32;
         let closes = skeleton.chars().filter(|&c| c == '}').count() as i32;
         let next_depth = brace_depth + opens - closes;
@@ -4677,6 +4692,10 @@ fn validate_shell_errexit_safety(ctx: &mut ValidatorCtx) {
     let scripts_dir = ctx.root.join(".agent/scripts");
     if scripts_dir.is_dir() {
         sh_files.extend(walk_matching(&scripts_dir, &|p| has_ext(p, ".sh")));
+    }
+    let harness_dir = ctx.root.join(".agent/harness");
+    if harness_dir.is_dir() {
+        sh_files.extend(walk_matching(&harness_dir, &|p| has_ext(p, ".sh")));
     }
     for local_runner in ["backend/fast-build.sh", "frontend/fast-check.sh"] {
         let p = ctx.root.join(local_runner);
@@ -5168,6 +5187,30 @@ remove_active_pid() {
 "#;
         let fixed_errs = find_shell_errexit_tail_traps("frontend/fast-check.sh", fixed_sh);
         assert!(fixed_errs.is_empty(), "GREEN: fixed function must pass with 0 errors: {fixed_errs:?}");
+    }
+
+    #[test]
+    fn inv_sh_errexit_02_catches_bare_arithmetic_increment() {
+        let bad_sh = r#"#!/usr/bin/env bash
+set -euo pipefail
+count=0
+(( count++ ))
+"#;
+        let errs = find_shell_errexit_tail_traps(".agent/scripts/demo.sh", bad_sh);
+        assert_eq!(errs.len(), 1, "RED: bare (( count++ )) must fail under set -e: {errs:?}");
+        assert!(errs[0].contains("INV-SH-ERREXIT-02"));
+
+        let good_sh = r#"#!/usr/bin/env bash
+set -euo pipefail
+count=0
+(( count++ )) || true
+count=$((count + 1))
+for (( i=0; i<3; i++ )); do
+    echo "$i"
+done
+"#;
+        let g_errs = find_shell_errexit_tail_traps(".agent/scripts/demo.sh", good_sh);
+        assert!(g_errs.is_empty(), "GREEN: guarded increment and for-loop must pass: {g_errs:?}");
     }
 
     #[test]

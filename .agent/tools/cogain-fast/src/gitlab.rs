@@ -1478,8 +1478,28 @@ fn verify_pre_mr_compile_gate_inner(
             slnf_rel.to_string()
         };
 
-        let be_envs = [("DOTNET_CLI_TELEMETRY_OPTOUT", "1"), ("DOTNET_NOLOGO", "1")];
-        let be_res = if work_dir.join("backend/fast-build.sh").is_file() {
+        let self_bin = env::current_exe().ok().and_then(|p| {
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if name == "cogain-fast" || name == "cogain-fast.exe" {
+                Some(p.to_string_lossy().to_string())
+            } else {
+                None
+            }
+        });
+        let be_envs = [
+            ("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
+            ("DOTNET_NOLOGO", "1"),
+            ("COGAIN_SKIP_CONE_RECEIPT", "1"),
+        ];
+        let be_res = if let Some(ref bin) = self_bin {
+            run_gate_step_bounded(
+                &work_dir,
+                bin,
+                &["build-be", &build_target, "/nodeReuse:false"],
+                &be_envs,
+                300,
+            )
+        } else if work_dir.join("backend/fast-build.sh").is_file() {
             run_gate_step_bounded(
                 &work_dir,
                 "bash",
@@ -1553,7 +1573,35 @@ fn verify_pre_mr_compile_gate_inner(
     }
 
     if !fe_apps.is_empty() {
-        if work_dir.join("frontend/fast-check.sh").is_file() {
+        let self_bin = env::current_exe().ok().and_then(|p| {
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if name == "cogain-fast" || name == "cogain-fast.exe" {
+                Some(p.to_string_lossy().to_string())
+            } else {
+                None
+            }
+        });
+        if let Some(ref bin) = self_bin {
+            let mut fc_args: Vec<&str> = vec!["check-fe", "--routes"];
+            for app in &fe_apps {
+                fc_args.push(app.as_str());
+            }
+            if let Err(tail) = run_gate_step_bounded(
+                &work_dir,
+                bin,
+                &fc_args,
+                &[("COGAIN_SKIP_CONE_RECEIPT", "1")],
+                300,
+            ) {
+                revoke_and_fail(
+                    &format!(
+                        "Cổng kiểm tra Frontend ({mode}) thất bại trên '{}' trước khi đẩy/merge MR.",
+                        fe_apps.join(", ")
+                    ),
+                    json!({ "mode": mode, "apps": fe_apps, "output_tail": tail }),
+                );
+            }
+        } else if work_dir.join("frontend/fast-check.sh").is_file() {
             let mut fc_args: Vec<&str> = vec!["frontend/fast-check.sh", "--routes"];
             for app in &fe_apps {
                 fc_args.push(app.as_str());

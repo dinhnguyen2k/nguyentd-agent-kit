@@ -567,6 +567,26 @@
       "mode": "read-only",
       "standalone_kit": true,
       "help_check": true
+    },
+    {
+      "id": "check-fe",
+      "owner_skill": "frontend-development",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["check-fe"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "build-be",
+      "owner_skill": "backend-development",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["build-be"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
     }
   ]
 }

@@ -1354,16 +1354,18 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
             let mut notices = Vec::new();
             if matches!(tool_lower.as_str(), "run_command" | "bash" | "schedule") {
                 let tool_out = extract_tool_output_text(payload);
+                let cmd_opt = args
+                    .get("CommandLine")
+                    .or_else(|| args.get("command"))
+                    .and_then(|v| v.as_str());
                 if let Some(tid) = extract_bg_task_id(&tool_out) {
-                    record_session_bg_task(&root, conv_id, &tid, true);
+                    crate::lifecycle::record_session_bg_task_with_cmd(
+                        &root, conv_id, &tid, true, cmd_opt,
+                    );
                 }
                 if matches!(tool_lower.as_str(), "run_command" | "bash") {
                     let outcome = determine_agy_check_outcome(payload, &tool_out);
-                    if let Some(cmd) = args
-                        .get("CommandLine")
-                        .or_else(|| args.get("command"))
-                        .and_then(|v| v.as_str())
-                    {
+                    if let Some(cmd) = cmd_opt {
                         if let Some(premise) = record_session_check_outcome(&root, conv_id, cmd, outcome) {
                             notices.push(premise);
                         }

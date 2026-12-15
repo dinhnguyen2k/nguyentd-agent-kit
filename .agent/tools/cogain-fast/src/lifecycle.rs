@@ -1332,15 +1332,31 @@ fn classify_single_clause_scope(clause: &str) -> Option<String> {
         let target = test_file.or(pkg_dir).unwrap_or_else(|| "default".to_string());
         return Some(format!("vitest:{target}"));
     }
-    if cmd == "fast-check.sh" {
-        let is_quick = rest.iter().any(|t| t == "--quick");
-        let target = if rest.iter().any(|t| t == "--all") {
+    if cmd == "fast-check.sh"
+        || ((cmd == "cogain-fast" || cmd == "cogain-fast.sh")
+            && rest.first().map(|s| s.as_str()) == Some("check-fe"))
+    {
+        let args_slice = if cmd == "fast-check.sh" {
+            rest
+        } else {
+            &rest[1..]
+        };
+        let is_quick = args_slice.iter().any(|t| t == "--quick" || t == "-q");
+        let has_routes = args_slice.iter().any(|t| t == "--routes" || t == "-r");
+        let target = if args_slice.iter().any(|t| t == "--all" || t == "-a") {
             "all".to_string()
         } else {
-            let mut apps: Vec<String> = rest
+            let mut apps: Vec<String> = args_slice
                 .iter()
                 .filter(|t| !t.starts_with('-'))
-                .map(|t| path_basename(t).to_ascii_lowercase())
+                .map(|t| {
+                    let b = path_basename(t).to_ascii_lowercase();
+                    if b == "inter" {
+                        "interactive".to_string()
+                    } else {
+                        b
+                    }
+                })
                 .filter(|t| !t.is_empty())
                 .collect();
             apps.sort();
@@ -1351,11 +1367,15 @@ fn classify_single_clause_scope(clause: &str) -> Option<String> {
                 apps.join(",")
             }
         };
-        return Some(if is_quick {
+        let mut scope = if is_quick {
             format!("fe-check:{target}")
         } else {
             format!("fe-check:{target}:full")
-        });
+        };
+        if has_routes {
+            scope.push_str(":routes");
+        }
+        return Some(scope);
     }
     if cmd == "cogain-lsp" || cmd == "lsp-cli" {
         if rest.first().map(|s| s.as_str()) == Some("check") {
@@ -1379,6 +1399,20 @@ fn classify_single_clause_scope(clause: &str) -> Option<String> {
     }
     if cmd == "cogain-fast" || cmd == "cogain-fast.sh" {
         let sub = rest.first().map(|s| s.as_str()).unwrap_or("");
+        if sub == "build-be" {
+            let be_args = &rest[1..];
+            let is_leaf = be_args.iter().any(|t| t == "--leaf" || t == "--no-dependencies");
+            let target = be_args
+                .iter()
+                .find(|t| t.ends_with(".csproj") || t.ends_with(".sln") || t.ends_with(".slnf"))
+                .map(|t| path_basename(t))
+                .unwrap_or_else(|| "default".to_string());
+            return Some(if is_leaf {
+                format!("dotnet-build:{target}:leaf")
+            } else {
+                format!("dotnet-build:{target}")
+            });
+        }
         if sub == "verify" {
             if rest.iter().any(|t| t == "--ratchets-only") {
                 return Some("verify:ratchets".to_string());
@@ -1453,22 +1487,29 @@ pub fn check_scope_dominates(green: &str, red: &str) -> bool {
     if let (Some(g_rest), Some(r_rest)) =
         (green.strip_prefix("fe-check:"), red.strip_prefix("fe-check:"))
     {
-        fn parse_fe(s: &str) -> (std::collections::BTreeSet<&str>, bool, bool, bool) {
-            let (target_part, is_full) = match s.strip_suffix(":full") {
+        fn parse_fe(s: &str) -> (std::collections::BTreeSet<&str>, bool, bool, bool, bool) {
+            let (s_no_routes, has_routes) = match s.strip_suffix(":routes") {
                 Some(t) => (t, true),
                 None => (s, false),
             };
+            let (target_part, is_full) = match s_no_routes.strip_suffix(":full") {
+                Some(t) => (t, true),
+                None => (s_no_routes, false),
+            };
             if target_part == "all" {
-                (std::collections::BTreeSet::new(), true, true, is_full)
+                (std::collections::BTreeSet::new(), true, true, is_full, has_routes)
             } else {
                 let set: std::collections::BTreeSet<&str> =
                     target_part.split(',').filter(|x| !x.is_empty()).collect();
                 let is_multi = set.len() >= 2;
-                (set, false, is_multi, is_full)
+                (set, false, is_multi, is_full, has_routes)
             }
         }
-        let (g_apps, g_all, g_multi, g_full) = parse_fe(g_rest);
-        let (r_apps, r_all, r_multi, r_full) = parse_fe(r_rest);
+        let (g_apps, g_all, g_multi, g_full, g_routes) = parse_fe(g_rest);
+        let (r_apps, r_all, r_multi, r_full, r_routes) = parse_fe(r_rest);
+        if r_routes && !g_routes {
+            return false;
+        }
         if r_full && !g_full {
             return false;
         }
@@ -1886,8 +1927,10 @@ pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command:
                 }
             }
         }
-        if joined.contains("fast-check.sh") {
-            if tokens.iter().any(|t| t == "--all") {
+        if joined.contains("fast-check.sh")
+            || (joined.contains("cogain-fast") && tokens.iter().any(|t| t == "check-fe"))
+        {
+            if tokens.iter().any(|t| t == "--all" || t == "-a") {
                 for df in &dirty_files {
                     if df.starts_with("frontend/") {
                         matched.push(df.clone());
@@ -1895,7 +1938,9 @@ pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command:
                 }
             } else {
                 for app in fe_apps {
-                    if tokens.iter().any(|t| t == app) {
+                    let matches_app =
+                        tokens.iter().any(|t| t == app || (app == "interactive" && t == "inter"));
+                    if matches_app {
                         let prefix = format!("frontend/{app}/");
                         for df in &dirty_files {
                             if df.starts_with(&prefix) {
@@ -1906,7 +1951,10 @@ pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command:
                 }
             }
         }
-        if joined.contains("dotnet build") || joined.contains("fast-build.sh") {
+        if joined.contains("dotnet build")
+            || joined.contains("fast-build.sh")
+            || (joined.contains("cogain-fast") && tokens.iter().any(|t| t == "build-be"))
+        {
             let mut specific_service_prefixes: Vec<String> = Vec::new();
             for tok in &tokens {
                 if tok.ends_with(".csproj") {
@@ -2360,7 +2408,13 @@ pub fn record_session_swarm_active(
     });
 }
 
-pub fn record_session_bg_task(root: &Path, session_id: &str, task_id: &str, active: bool) {
+pub fn record_session_bg_task_with_cmd(
+    root: &Path,
+    session_id: &str,
+    task_id: &str,
+    active: bool,
+    command: Option<&str>,
+) {
     if task_id.trim().is_empty() {
         return;
     }
@@ -2378,13 +2432,21 @@ pub fn record_session_bg_task(root: &Path, session_id: &str, task_id: &str, acti
                 ts >= cutoff && !keep_id.is_empty() && keep_id != task_id
             });
             if active {
-                list.push(json!({
+                let mut entry = json!({
                     "id": task_id,
                     "updatedAt": now as u64,
-                }));
+                });
+                if let Some(cmd) = command {
+                    entry["command"] = json!(cmd);
+                }
+                list.push(entry);
             }
         }
     });
+}
+
+pub fn record_session_bg_task(root: &Path, session_id: &str, task_id: &str, active: bool) {
+    record_session_bg_task_with_cmd(root, session_id, task_id, active, None);
 }
 
 pub fn get_compaction_summary(root: &Path, session_id: &str) -> String {
@@ -2678,6 +2740,10 @@ pub fn evaluate_main_stop_gate(
                 ));
             }
         }
+        let last_edit_ts = sess
+            .get("lastEditAt")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u128;
         let unchecked_code: Vec<String> = sess
             .get("dirtyFiles")
             .and_then(|v| v.as_array())
@@ -2686,11 +2752,17 @@ pub fn evaluate_main_stop_gate(
                     .filter_map(|v| v.as_str())
                     .filter(|rel| {
                         let lower = rel.to_ascii_lowercase();
-                        (lower.ends_with(".cs")
+                        let is_code = (lower.ends_with(".cs")
                             || lower.ends_with(".ts")
                             || lower.ends_with(".tsx")
                             || lower.ends_with(".sh"))
-                            && root.join(rel).is_file()
+                            && root.join(rel).is_file();
+                        is_code
+                            && !crate::verification_evidence::file_verified_by_proof_ledger(
+                                root,
+                                rel,
+                                last_edit_ts,
+                            )
                     })
                     .map(|s| s.to_string())
                     .collect()
@@ -3805,7 +3877,7 @@ mod tests {
             "7-app --quick MUST NEVER clear 7-app full failure"
         );
 
-        // Superset: --all full mode dominates 7-app full mode -> clears RedDebt!
+        // Downgrade D: --all WITHOUT --routes MUST NOT clear a --routes failure!
         record_session_check_outcome(
             &root,
             "s-dom",
@@ -3813,8 +3885,20 @@ mod tests {
             CheckOutcome::Passed,
         );
         assert!(
-            evaluate_main_stop_gate(&root, "s-dom", "Đã chạy xanh full toàn bộ.", false).is_none(),
-            "--all full mode must dominate and clear 7-app full failure"
+            evaluate_main_stop_gate(&root, "s-dom", "Đã chạy --all thiếu --routes.", false).is_some(),
+            "--all without --routes MUST NEVER clear a --routes failure"
+        );
+
+        // Superset: --all --routes full mode dominates 7-app --routes full mode -> clears RedDebt!
+        record_session_check_outcome(
+            &root,
+            "s-dom",
+            "bash frontend/fast-check.sh --all --routes",
+            CheckOutcome::Passed,
+        );
+        assert!(
+            evaluate_main_stop_gate(&root, "s-dom", "Đã chạy xanh full --routes toàn bộ.", false).is_none(),
+            "--all --routes full mode must dominate and clear 7-app --routes full failure"
         );
 
         // 3. Backend --leaf vs full build & verify --ratchets-only vs --build dominance
@@ -4017,6 +4101,72 @@ mod tests {
         assert!(
             recs.is_empty(),
             "Concurrent feature overlap with 0 checkFailures must NOT pollute FEEDBACK.jsonl: {recs:?}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fe_check_without_routes_never_dominates_routes_failure_and_proof_ledger_unblocks_stop_gate() {
+        let root = temp_lifecycle_root("routes-and-proof");
+        // 1. Scope dominance: fe-check:hrm:full (no --routes) MUST NOT dominate fe-check:hrm:full:routes
+        assert_eq!(
+            classify_check_scope("bash frontend/fast-check.sh --routes hrm"),
+            Some("fe-check:hrm:full:routes".to_string())
+        );
+        assert_eq!(
+            classify_check_scope("cogain-fast check-fe --routes hrm"),
+            Some("fe-check:hrm:full:routes".to_string())
+        );
+        assert!(
+            !check_scope_dominates("fe-check:hrm:full", "fe-check:hrm:full:routes"),
+            "check without --routes must NEVER clear a --routes failure"
+        );
+        assert!(
+            check_scope_dominates("fe-check:hrm:full:routes", "fe-check:hrm:full"),
+            "check WITH --routes MUST dominate a non-routes check"
+        );
+        assert!(
+            !check_scope_dominates("fe-check:all:full", "fe-check:hrm:full:routes"),
+            "--all without --routes must NEVER dominate :routes failure"
+        );
+        assert!(
+            check_scope_dominates("fe-check:all:full:routes", "fe-check:hrm:full:routes"),
+            "--all --routes MUST dominate single-app :routes failure"
+        );
+
+        // 2. Content-Hash Proof Ledger unblocks stop-gate even when session dirtyFiles wasn't cleared
+        //    AND immediately re-blocks after a 1-byte file edit!
+        let f_rel = "frontend/bizdoc/src/proof_demo.tsx";
+        let f_abs = root.join(f_rel);
+        fs::create_dir_all(f_abs.parent().unwrap()).unwrap();
+        fs::write(&f_abs, "export const a = 1;\n").unwrap();
+        record_session_edit(&root, "s-proof", f_rel);
+        assert!(
+            evaluate_main_stop_gate(&root, "s-proof", "Đã xong.", false).is_some(),
+            "dirty file with no proof must block stop-gate"
+        );
+
+        let hashes = crate::verification_evidence::compute_file_hashes(&root, &[f_rel.to_string()]);
+        let rec = crate::verification_evidence::ProofRecord::passed(
+            &root,
+            crate::verification_evidence::CheckKind::FileDiagnostics,
+            "lsp-cli",
+            "test-tc",
+            hashes,
+            vec!["frontend/bizdoc/".to_string()],
+        );
+        let _ = crate::verification_evidence::append_proof_record(&root, &rec);
+        assert!(
+            evaluate_main_stop_gate(&root, "s-proof", "Đã xong.", false).is_none(),
+            "matching SHA-256 ProofRecord must unblock stop-gate automatically"
+        );
+
+        // Mutate 1 byte on disk -> hash mismatch -> stop-gate MUST block again!
+        fs::write(&f_abs, "export const a = 2;\n").unwrap();
+        assert!(
+            evaluate_main_stop_gate(&root, "s-proof", "Đã xong.", false).is_some(),
+            "1-byte edit invalidating SHA-256 proof MUST re-block stop-gate immediately"
         );
 
         let _ = fs::remove_dir_all(&root);

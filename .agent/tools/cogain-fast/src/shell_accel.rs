@@ -221,56 +221,16 @@ fn expand_csproj_closure(roots: Vec<PathBuf>) -> (Vec<PathBuf>, HashMap<PathBuf,
     (visited, raw_by_path)
 }
 
-fn run_restore_stamp(args: &[String]) -> i32 {
-    let mut backend_dir_raw = String::new();
-    let mut target_raw = String::new();
-    let mut leaf_mode = false;
-    let mut sdk_ver = String::from("unknown");
-    let mut props = String::new();
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--backend-dir" if i + 1 < args.len() => {
-                backend_dir_raw = args[i + 1].clone();
-                i += 2;
-            }
-            "--target" if i + 1 < args.len() => {
-                target_raw = args[i + 1].clone();
-                i += 2;
-            }
-            "--leaf" if i + 1 < args.len() => {
-                leaf_mode = args[i + 1] == "true";
-                i += 2;
-            }
-            "--sdk" if i + 1 < args.len() => {
-                sdk_ver = args[i + 1].clone();
-                i += 2;
-            }
-            "--props" if i + 1 < args.len() => {
-                props = args[i + 1].clone();
-                i += 2;
-            }
-            "-h" | "--help" => {
-                println!("Usage: cogain-fast sh-accel restore-stamp --backend-dir <dir> --target <path> --leaf <bool> --sdk <ver> --props <str>");
-                return EXIT_OK;
-            }
-            other => {
-                eprintln!("❌ restore-stamp: tham số không hợp lệ: {other}");
-                return EXIT_INVALID_ARGS;
-            }
-        }
-    }
-
-    if backend_dir_raw.is_empty() || target_raw.is_empty() {
-        eprintln!("❌ restore-stamp: thiếu --backend-dir hoặc --target");
-        return EXIT_INVALID_ARGS;
-    }
-
-    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let backend_dir = normalize_path(&cwd.join(&backend_dir_raw));
+pub(crate) fn compute_restore_stamp_in_process(
+    backend_dir: &Path,
+    target_path: &Path,
+    leaf_mode: bool,
+    sdk_ver: &str,
+    props: &str,
+) -> (bool, String, PathBuf) {
+    let backend_dir = normalize_path(backend_dir);
     let repo_root = backend_dir.parent().unwrap_or(&backend_dir).to_path_buf();
-    let mut target = normalize_path(&cwd.join(&target_raw));
+    let mut target = normalize_path(target_path);
 
     if target.is_dir() {
         if let Ok(rd) = fs::read_dir(&target) {
@@ -382,6 +342,60 @@ fn run_restore_stamp(args: &[String]) -> i32 {
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
     let skip = assets_ok && prev_digest == digest;
+    (skip, digest, stamp_file)
+}
+
+fn run_restore_stamp(args: &[String]) -> i32 {
+    let mut backend_dir_raw = String::new();
+    let mut target_raw = String::new();
+    let mut leaf_mode = false;
+    let mut sdk_ver = String::from("unknown");
+    let mut props = String::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--backend-dir" if i + 1 < args.len() => {
+                backend_dir_raw = args[i + 1].clone();
+                i += 2;
+            }
+            "--target" if i + 1 < args.len() => {
+                target_raw = args[i + 1].clone();
+                i += 2;
+            }
+            "--leaf" if i + 1 < args.len() => {
+                leaf_mode = args[i + 1] == "true";
+                i += 2;
+            }
+            "--sdk" if i + 1 < args.len() => {
+                sdk_ver = args[i + 1].clone();
+                i += 2;
+            }
+            "--props" if i + 1 < args.len() => {
+                props = args[i + 1].clone();
+                i += 2;
+            }
+            "-h" | "--help" => {
+                println!("Usage: cogain-fast sh-accel restore-stamp --backend-dir <dir> --target <path> --leaf <bool> --sdk <ver> --props <str>");
+                return EXIT_OK;
+            }
+            other => {
+                eprintln!("❌ restore-stamp: tham số không hợp lệ: {other}");
+                return EXIT_INVALID_ARGS;
+            }
+        }
+    }
+
+    if backend_dir_raw.is_empty() || target_raw.is_empty() {
+        eprintln!("❌ restore-stamp: thiếu --backend-dir hoặc --target");
+        return EXIT_INVALID_ARGS;
+    }
+
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let backend_dir = normalize_path(&cwd.join(&backend_dir_raw));
+    let target = normalize_path(&cwd.join(&target_raw));
+    let (skip, digest, stamp_file) =
+        compute_restore_stamp_in_process(&backend_dir, &target, leaf_mode, &sdk_ver, &props);
     println!("SKIP={}", if skip { 1 } else { 0 });
     println!("DIGEST={digest}");
     println!("STAMP_FILE={}", stamp_file.display());
@@ -1578,7 +1592,7 @@ fn find_tsgo_meta() -> String {
     String::from("tsgo-none")
 }
 
-fn cached_runtime_versions() -> (String, String, String, String) {
+pub(crate) fn cached_runtime_versions() -> (String, String, String, String) {
     static MEM_CACHE: OnceLock<(String, String, String, String, String)> = OnceLock::new();
     let tsgo_meta = find_tsgo_meta();
     let key = format!(
@@ -1643,6 +1657,17 @@ fn cached_runtime_versions() -> (String, String, String, String) {
     (dotnet_ver, node_ver, pnpm_ver, tsgo_id)
 }
 
+fn current_exe_fingerprint() -> &'static str {
+    static FP: OnceLock<String> = OnceLock::new();
+    FP.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| fs::read(p).ok())
+            .map(|b| sha256_hex(&b)[..16].to_string())
+            .unwrap_or_else(|| "unknown-exe".to_string())
+    })
+}
+
 pub(crate) fn cached_local_toolchain_digest(repo_root: &Path) -> String {
     const REL_PATHS: &[&str] = &[
         "backend/fast-build.sh",
@@ -1651,12 +1676,14 @@ pub(crate) fn cached_local_toolchain_digest(repo_root: &Path) -> String {
         "backend/.editorconfig",
         "frontend/fast-check.sh",
         ".agent/harness/fastcheck/vite.fastcheck.config.mjs",
+        ".agent/harness/fastcheck/ts-native-daemon.mjs",
     ];
     let (dotnet_ver, node_ver, pnpm_ver, tsgo_id) = cached_runtime_versions();
+    let exe_fp = current_exe_fingerprint();
     let mut hasher = Sha256::new();
     hasher.update(
         format!(
-            "epoch={POLICY_EPOCH}\0dotnet={dotnet_ver}\0node={node_ver}\0pnpm={pnpm_ver}\0tsgo={tsgo_id}\0"
+            "epoch={POLICY_EPOCH}\0exe={exe_fp}\0dotnet={dotnet_ver}\0node={node_ver}\0pnpm={pnpm_ver}\0tsgo={tsgo_id}\0"
         )
         .as_bytes(),
     );
@@ -2492,7 +2519,7 @@ where
     (targets.into_values().collect(), apps_needing_routes)
 }
 
-fn is_canonical_ci_csproj(rel_posix: &str) -> bool {
+pub(crate) fn is_canonical_ci_csproj(rel_posix: &str) -> bool {
     rel_posix.ends_with(".API.csproj")
         || rel_posix.ends_with(".Migrations.csproj")
         || rel_posix.ends_with("OcelotApiGw.csproj")

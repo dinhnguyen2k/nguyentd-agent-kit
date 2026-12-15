@@ -1,0 +1,470 @@
+use crate::common::{lexically_normalize, now_ms};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+
+const PROOF_SCHEMA_VERSION: u32 = 1;
+const MAX_PROOF_RECORDS: usize = 256;
+
+/// 4 loại bằng chứng kiểm chứng tách biệt hoàn toàn — không bao giờ trộn chung thành 1 cờ `passed: true`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CheckKind {
+    /// Chẩn đoán cục bộ theo tệp (Warm LSP / native file check) — CẤM dùng để chứng nhận merge.
+    FileDiagnostics,
+    /// Kiểm tra kiểu toàn project (đủ 6 nhóm chẩn đoán compiler).
+    ProjectTypes,
+    /// Chứng nhận bundler (phân biệt rõ fast vs prod-parity và capability routes).
+    Bundle { prod_parity: bool, routes: bool },
+    /// Biên dịch target .NET kèm phạm vi dependency.
+    BackendCompile,
+}
+
+/// Trạng thái kết thúc chuẩn hóa — tách biệt hoàn toàn `Task completed` khỏi `Verification passed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalOutcome {
+    Pending,
+    Passed,
+    Failed,
+    Cancelled,
+    Unavailable,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequiredCheck {
+    pub kind: CheckKind,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProofRecord {
+    pub schema_version: u32,
+    pub recorded_at_ms: u128,
+    pub root: String,
+    pub kind: CheckKind,
+    pub target: String,
+    pub outcome: TerminalOutcome,
+    pub toolchain_digest: String,
+    #[serde(default)]
+    pub file_hashes: BTreeMap<String, String>,
+    #[serde(default)]
+    pub scope_prefixes: Vec<String>,
+}
+
+impl ProofRecord {
+    pub fn passed(
+        root: &Path,
+        kind: CheckKind,
+        target: impl Into<String>,
+        toolchain_digest: impl Into<String>,
+        file_hashes: BTreeMap<String, String>,
+        scope_prefixes: Vec<String>,
+    ) -> Self {
+        let canon = fs::canonicalize(root).unwrap_or_else(|_| lexically_normalize(root));
+        Self {
+            schema_version: PROOF_SCHEMA_VERSION,
+            recorded_at_ms: now_ms(),
+            root: canon.to_string_lossy().replace('\\', "/"),
+            kind,
+            target: target.into(),
+            outcome: TerminalOutcome::Passed,
+            toolchain_digest: toolchain_digest.into(),
+            file_hashes,
+            scope_prefixes,
+        }
+    }
+}
+
+/// Quan hệ bao phủ có kiểu (`passed ⊒ required`):
+/// - `FileDiagnostics` TUYỆT ĐỐI KHÔNG bao phủ `ProjectTypes` hoặc `Bundle`.
+/// - `Bundle { prod_parity: false }` KHÔNG bao phủ `Bundle { prod_parity: true }`.
+/// - `Bundle { routes: false }` KHÔNG bao phủ `Bundle { routes: true }`.
+#[allow(dead_code)]
+pub fn check_kind_satisfies(passed: &CheckKind, required: &CheckKind) -> bool {
+    match (passed, required) {
+        (CheckKind::FileDiagnostics, CheckKind::FileDiagnostics) => true,
+        (CheckKind::ProjectTypes, CheckKind::FileDiagnostics | CheckKind::ProjectTypes) => true,
+        (
+            CheckKind::Bundle {
+                prod_parity: gp,
+                routes: gr,
+            },
+            CheckKind::Bundle {
+                prod_parity: rp,
+                routes: rr,
+            },
+        ) => (!*rp || *gp) && (!*rr || *gr),
+        (CheckKind::BackendCompile, CheckKind::BackendCompile) => true,
+        _ => false,
+    }
+}
+
+/// Công thức cốt lõi cho MR gate & stop-gate: `required_checks - valid_passed_checks`.
+/// Trả về danh sách các yêu cầu CÒN THIẾU; chỉ đạt khi kết quả rỗng.
+#[allow(dead_code)]
+pub fn evaluate_missing_coverage(
+    required: &[RequiredCheck],
+    evidence: &[ProofRecord],
+    expected_toolchain: Option<&str>,
+) -> Vec<RequiredCheck> {
+    required
+        .iter()
+        .filter(|req| {
+            !evidence.iter().any(|ev| {
+                ev.schema_version == PROOF_SCHEMA_VERSION
+                    && ev.outcome == TerminalOutcome::Passed
+                    && ev.target == req.target
+                    && check_kind_satisfies(&ev.kind, &req.kind)
+                    && expected_toolchain
+                        .map(|tc| ev.toolchain_digest == tc)
+                        .unwrap_or(true)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Ranh giới toán học của `FileDiagnostics` / Warm LSP (5 phản ví dụ):
+/// Chỉ tin nhánh file-level khi thay đổi cục bộ trong thân `.ts/.tsx` thuộc 1 app,
+/// KHÔNG đổi export signature, KHÔNG chạm `.d.ts`, `tsconfig*`, `package.json`, `vite.config.*`,
+/// `routeTree*`, `src/routes/**`, `frontend/shared/**`, hoặc CSS/style.
+#[allow(dead_code)]
+pub fn can_trust_file_diagnostics_only(
+    changed_files: &[String],
+    export_surface_changed: bool,
+) -> bool {
+    if export_surface_changed || changed_files.is_empty() {
+        return false;
+    }
+    let mut apps = BTreeSet::new();
+    for raw in changed_files {
+        let f = raw.replace('\\', "/");
+        let lower = f.to_ascii_lowercase();
+        if !(lower.ends_with(".ts") || lower.ends_with(".tsx")) {
+            return false;
+        }
+        if lower.ends_with(".d.ts")
+            || lower.contains("routetree.gen.")
+            || lower.contains("/routes/")
+            || lower.starts_with("frontend/shared/")
+            || lower.contains("tsconfig")
+            || lower.ends_with("vite.config.ts")
+            || lower.ends_with("package.json")
+        {
+            return false;
+        }
+        if let Some(rest) = f.strip_prefix("frontend/") {
+            if let Some(app) = rest.split('/').next() {
+                apps.insert(app.to_string());
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    apps.len() == 1
+}
+
+/// Tính SHA-256 nội dung tệp trên đĩa (dùng cho Proof Stamp bất biến theo nội dung, chống stale mtime/size).
+pub fn sha256_file_hex(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    Some(hex::encode(hasher.finalize()))
+}
+
+pub fn proof_ledger_path(root: &Path) -> std::path::PathBuf {
+    root.join(".agent")
+        .join("scratch")
+        .join(".runtime")
+        .join("verify-proofs.jsonl")
+}
+
+/// Ghi 1 ProofRecord đã xác thực vào sổ bằng chứng (tự cắt gọn giữ tối đa MAX_PROOF_RECORDS dòng gần nhất).
+pub fn append_proof_record(root: &Path, record: &ProofRecord) -> Result<(), String> {
+    if record.outcome != TerminalOutcome::Passed {
+        return Ok(());
+    }
+    let path = proof_ledger_path(root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
+    }
+    let line = serde_json::to_string(record).map_err(|e| format!("serialize proof: {e}"))?;
+    let mut existing: Vec<String> = fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    existing.push(line);
+    if existing.len() > MAX_PROOF_RECORDS {
+        let drop_n = existing.len() - MAX_PROOF_RECORDS;
+        existing.drain(0..drop_n);
+    }
+    let tmp = path.with_extension(format!("jsonl.tmp.{}", std::process::id()));
+    {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp)
+            .map_err(|e| format!("open tmp proof: {e}"))?;
+        for l in &existing {
+            writeln!(f, "{l}").map_err(|e| format!("write proof: {e}"))?;
+        }
+    }
+    fs::rename(&tmp, &path).map_err(|e| format!("rename proof: {e}"))
+}
+
+pub fn load_proof_records(root: &Path) -> Vec<ProofRecord> {
+    let path = proof_ledger_path(root);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let canon = fs::canonicalize(root)
+        .unwrap_or_else(|_| lexically_normalize(root))
+        .to_string_lossy()
+        .replace('\\', "/");
+    raw.lines()
+        .filter_map(|l| serde_json::from_str::<ProofRecord>(l).ok())
+        .filter(|r| r.schema_version == PROOF_SCHEMA_VERSION && r.root == canon)
+        .collect()
+}
+
+/// Kiểm tra xem tệp `rel_path` hiện tại trên đĩa đã có bằng chứng `Passed` khớp chính xác SHA-256 nội dung
+/// (chống tuyệt đối sửa thêm 1 byte sau khi check xanh, và miễn nhiễm mọi lỗi parse `toolResult` / background task).
+pub fn file_verified_by_proof_ledger(root: &Path, rel_path: &str, min_ts_ms: u128) -> bool {
+    let norm_rel = rel_path.replace('\\', "/");
+    let abs = root.join(&norm_rel);
+    let Some(current_sha) = sha256_file_hex(&abs) else {
+        return false;
+    };
+    let current_mtime_ms: Option<u128> = fs::metadata(&abs)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis());
+
+    let records = load_proof_records(root);
+    for rec in records.iter().rev() {
+        if rec.outcome != TerminalOutcome::Passed || rec.recorded_at_ms < min_ts_ms {
+            continue;
+        }
+        // 1. Khớp chính xác content hash của chính file -> chứng minh mạnh nhất (kể cả cùng mtime/size).
+        if let Some(proof_sha) = rec.file_hashes.get(&norm_rel) {
+            if proof_sha == &current_sha {
+                return true;
+            }
+            // File đã bị sửa khác nội dung so với lúc chứng nhận này -> không tin bản ghi này.
+            continue;
+        }
+        // 2. Bằng chứng mức project (ProjectTypes / Bundle / BackendCompile) phủ prefix và file không mới hơn proof.
+        let is_project_proof = matches!(
+            rec.kind,
+            CheckKind::ProjectTypes | CheckKind::Bundle { .. } | CheckKind::BackendCompile
+        );
+        if is_project_proof
+            && rec.scope_prefixes.iter().any(|p| norm_rel.starts_with(p))
+            && current_mtime_ms.is_some_and(|mt| mt <= rec.recorded_at_ms)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Tạo map SHA-256 cho danh sách đường dẫn tương đối thuộc repo.
+pub fn compute_file_hashes(root: &Path, rel_paths: &[String]) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for rel in rel_paths {
+        let norm = rel.replace('\\', "/");
+        if let Some(h) = sha256_file_hex(&root.join(&norm)) {
+            map.insert(norm, h);
+        }
+    }
+    map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_tmp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "cogain-ev-test-{name}-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn inv_file_diagnostics_never_satisfies_project_or_bundle_merge_gate() {
+        assert!(!check_kind_satisfies(
+            &CheckKind::FileDiagnostics,
+            &CheckKind::ProjectTypes
+        ));
+        assert!(!check_kind_satisfies(
+            &CheckKind::FileDiagnostics,
+            &CheckKind::Bundle {
+                prod_parity: false,
+                routes: false
+            }
+        ));
+        assert!(check_kind_satisfies(
+            &CheckKind::ProjectTypes,
+            &CheckKind::FileDiagnostics
+        ));
+    }
+
+    #[test]
+    fn inv_bundle_monotonic_prod_parity_and_routes() {
+        let fast_no_routes = CheckKind::Bundle {
+            prod_parity: false,
+            routes: false,
+        };
+        let fast_with_routes = CheckKind::Bundle {
+            prod_parity: false,
+            routes: true,
+        };
+        let prod_with_routes = CheckKind::Bundle {
+            prod_parity: true,
+            routes: true,
+        };
+        assert!(!check_kind_satisfies(&fast_no_routes, &fast_with_routes));
+        assert!(!check_kind_satisfies(&fast_with_routes, &prod_with_routes));
+        assert!(check_kind_satisfies(&prod_with_routes, &fast_with_routes));
+        assert!(check_kind_satisfies(&prod_with_routes, &fast_no_routes));
+    }
+
+    #[test]
+    fn inv_evaluate_missing_coverage_rejects_non_passed_and_wrong_toolchain() {
+        let tmp = unique_tmp_dir("cov");
+        let req = vec![
+            RequiredCheck {
+                kind: CheckKind::ProjectTypes,
+                target: "hrm".into(),
+            },
+            RequiredCheck {
+                kind: CheckKind::Bundle {
+                    prod_parity: true,
+                    routes: true,
+                },
+                target: "hrm".into(),
+            },
+        ];
+        let mut p1 = ProofRecord::passed(
+            &tmp,
+            CheckKind::ProjectTypes,
+            "hrm",
+            "tc-v1",
+            BTreeMap::new(),
+            vec![],
+        );
+        let mut p2 = ProofRecord::passed(
+            &tmp,
+            CheckKind::Bundle {
+                prod_parity: true,
+                routes: true,
+            },
+            "hrm",
+            "tc-v1",
+            BTreeMap::new(),
+            vec![],
+        );
+        p2.outcome = TerminalOutcome::Cancelled;
+        assert_eq!(
+            evaluate_missing_coverage(&req, &[p1.clone(), p2.clone()], Some("tc-v1")).len(),
+            1
+        );
+        p2.outcome = TerminalOutcome::Passed;
+        assert!(evaluate_missing_coverage(&req, &[p1.clone(), p2.clone()], Some("tc-v1")).is_empty());
+        assert_eq!(
+            evaluate_missing_coverage(&req, &[p1.clone(), p2], Some("tc-v2")).len(),
+            2
+        );
+        p1.schema_version = 999;
+        assert_eq!(
+            evaluate_missing_coverage(&req, &[p1], Some("tc-v1")).len(),
+            2
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn inv_proof_ledger_detects_one_byte_post_proof_edit_even_same_size() {
+        let tmp = unique_tmp_dir("sha256");
+        let rel = "frontend/hrm/src/demo.ts";
+        let abs = tmp.join(rel);
+        fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        fs::write(&abs, "export const x = 1;\n").unwrap();
+
+        let hashes = compute_file_hashes(&tmp, &[rel.to_string()]);
+        let rec = ProofRecord::passed(
+            &tmp,
+            CheckKind::FileDiagnostics,
+            "hrm",
+            "tc-1",
+            hashes,
+            vec!["frontend/hrm/".to_string()],
+        );
+        let ts = rec.recorded_at_ms;
+        append_proof_record(&tmp, &rec).unwrap();
+        assert!(file_verified_by_proof_ledger(&tmp, rel, ts));
+
+        // Sửa đúng 1 byte (cùng độ dài file!) -> proof cũ PHẢI bị vô hiệu hóa ngay lập tức
+        fs::write(&abs, "export const x = 2;\n").unwrap();
+        assert!(!file_verified_by_proof_ledger(&tmp, rel, ts));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn inv_warm_lsp_boundary_truth_table_blocks_all_five_counterexamples() {
+        assert!(can_trust_file_diagnostics_only(
+            &["frontend/hrm/src/components/foo.tsx".into()],
+            false
+        ));
+        assert!(!can_trust_file_diagnostics_only(
+            &["frontend/hrm/src/lib/foo.ts".into()],
+            true
+        ));
+        assert!(!can_trust_file_diagnostics_only(
+            &["frontend/hrm/src/types/global.d.ts".into()],
+            false
+        ));
+        assert!(!can_trust_file_diagnostics_only(
+            &["frontend/hrm/src/routeTree.gen.ts".into()],
+            false
+        ));
+        assert!(!can_trust_file_diagnostics_only(
+            &["frontend/hrm/tsconfig.app.json".into()],
+            false
+        ));
+        assert!(!can_trust_file_diagnostics_only(
+            &["frontend/hrm/src/routes/_app/index.tsx".into()],
+            false
+        ));
+        assert!(!can_trust_file_diagnostics_only(
+            &["frontend/hrm/src/index.css".into()],
+            false
+        ));
+        assert!(!can_trust_file_diagnostics_only(
+            &["frontend/shared/lib/auth-util.ts".into()],
+            false
+        ));
+        assert!(!can_trust_file_diagnostics_only(
+            &[
+                "frontend/hrm/src/a.ts".into(),
+                "frontend/bizdoc/src/b.ts".into()
+            ],
+            false
+        ));
+    }
+}

@@ -120,6 +120,13 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+pub fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
 pub fn collect_files(target: &Path, extensions: &[&str], skip_dts: bool) -> Vec<PathBuf> {
     if !target.exists() {
         return Vec::new();

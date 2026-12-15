@@ -138,6 +138,163 @@ fn is_ts_unused_diag(d: &Value) -> bool {
     code.is_some_and(|c| TS_UNUSED_CODES.contains(&c))
 }
 
+/// Bỏ comment `//`, `/* ... */` và trailing comma trong JSONC (`tsconfig*.json`).
+fn strip_jsonc_comments_and_trailing_commas(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut no_comments = String::with_capacity(src.len());
+    let mut i = 0;
+    let mut in_str = false;
+    let mut esc = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            no_comments.push(b as char);
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            no_comments.push('"');
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        no_comments.push(b as char);
+        i += 1;
+    }
+    let nb = no_comments.as_bytes();
+    let mut out = String::with_capacity(nb.len());
+    let mut j = 0;
+    in_str = false;
+    esc = false;
+    while j < nb.len() {
+        let b = nb[j];
+        if in_str {
+            out.push(b as char);
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            j += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push('"');
+            j += 1;
+            continue;
+        }
+        if b == b',' {
+            let mut k = j + 1;
+            while k < nb.len() && nb[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < nb.len() && (nb[k] == b'}' || nb[k] == b']') {
+                j += 1;
+                continue;
+            }
+        }
+        out.push(b as char);
+        j += 1;
+    }
+    out
+}
+
+/// Phân tích `(noUnusedLocals, noUnusedParameters)` đệ quy dọc theo chuỗi `"extends"` tối đa 4 cấp,
+/// tôn trọng override tường minh ở file con (ví dụ con đặt `false` thắng cha `true`).
+fn resolve_tsconfig_unused_flags(cfg_path: &Path, depth: u8) -> (Option<bool>, Option<bool>, bool) {
+    if depth > 4 {
+        return (None, None, false);
+    }
+    let Ok(text) = fs::read_to_string(cfg_path) else {
+        return (None, None, false);
+    };
+    let cleaned = strip_jsonc_comments_and_trailing_commas(&text);
+    let Ok(val) = serde_json::from_str::<Value>(&cleaned) else {
+        return (None, None, false);
+    };
+    let co = val.get("compilerOptions").and_then(|v| v.as_object());
+    let has_co = co.is_some();
+    let mut locals = co
+        .and_then(|o| o.get("noUnusedLocals"))
+        .and_then(|v| v.as_bool());
+    let mut params = co
+        .and_then(|o| o.get("noUnusedParameters"))
+        .and_then(|v| v.as_bool());
+
+    if locals.is_none() || params.is_none() {
+        let mut bases: Vec<String> = Vec::new();
+        if let Some(ext) = val.get("extends") {
+            if let Some(s) = ext.as_str() {
+                bases.push(s.to_string());
+            } else if let Some(arr) = ext.as_array() {
+                for item in arr.iter().rev() {
+                    if let Some(s) = item.as_str() {
+                        bases.push(s.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(parent_dir) = cfg_path.parent() {
+            for ext in bases {
+                let mut next_path = parent_dir.join(&ext);
+                if !next_path.is_file() && !ext.ends_with(".json") {
+                    let with_json = parent_dir.join(format!("{ext}.json"));
+                    if with_json.is_file() {
+                        next_path = with_json;
+                    }
+                }
+                if next_path.is_file() {
+                    let (p_locals, p_params, _) =
+                        resolve_tsconfig_unused_flags(&next_path, depth + 1);
+                    if locals.is_none() {
+                        locals = p_locals;
+                    }
+                    if params.is_none() {
+                        params = p_params;
+                    }
+                }
+            }
+        }
+    }
+    (locals, params, has_co)
+}
+
+fn tsconfig_unused_enforced_recursive(cfg_path: &Path, depth: u8) -> Option<bool> {
+    let (locals, params, has_co) = resolve_tsconfig_unused_flags(cfg_path, depth);
+    if locals == Some(true) || params == Some(true) {
+        return Some(true);
+    }
+    if locals.is_some() || params.is_some() || has_co {
+        return Some(false);
+    }
+    None
+}
+
 /// Tìm tsconfig sở hữu file (đi ngược lên tới root) và cho biết có bật noUnusedLocals/noUnusedParameters không.
 fn ts_unused_enforced(root: &Path, abs: &Path) -> bool {
     let mut dir = abs.parent();
@@ -145,13 +302,10 @@ fn ts_unused_enforced(root: &Path, abs: &Path) -> bool {
         let in_src = abs.starts_with(d.join("src"));
         let primary = if in_src { "tsconfig.app.json" } else { "tsconfig.node.json" };
         for name in [primary, "tsconfig.json"] {
-            if let Ok(text) = fs::read_to_string(d.join(name)) {
-                if text.contains("\"compilerOptions\"") {
-                    return text.lines().any(|l| {
-                        let l = l.trim();
-                        (l.starts_with("\"noUnusedLocals\"") || l.starts_with("\"noUnusedParameters\""))
-                            && l.contains("true")
-                    });
+            let cfg_path = d.join(name);
+            if cfg_path.is_file() {
+                if let Some(enforced) = tsconfig_unused_enforced_recursive(&cfg_path, 0) {
+                    return enforced;
                 }
             }
         }
@@ -1781,6 +1935,27 @@ pub fn run_cli(args: &[String]) -> i32 {
                     eprintln!("✖ [cogain-lsp check] {reason}");
                     return EXIT_FAIL;
                 }
+                let rel_files: Vec<String> = requested_check_files
+                    .iter()
+                    .map(|req| {
+                        let abs = if Path::new(req).is_absolute() {
+                            PathBuf::from(req)
+                        } else {
+                            root.join(req)
+                        };
+                        to_posix_rel(&root, &abs)
+                    })
+                    .collect();
+                let hashes = crate::verification_evidence::compute_file_hashes(&root, &rel_files);
+                let rec = crate::verification_evidence::ProofRecord::passed(
+                    &root,
+                    crate::verification_evidence::CheckKind::FileDiagnostics,
+                    "lsp-check",
+                    crate::shell_accel::cached_local_toolchain_digest(&root),
+                    hashes,
+                    vec![],
+                );
+                let _ = crate::verification_evidence::append_proof_record(&root, &rec);
                 EXIT_OK
             } else if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
                 EXIT_OK
@@ -2081,5 +2256,42 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn ts_unused_enforced_follows_tsconfig_extends_chain() {
+        let tmp = std::env::temp_dir().join(format!("cogain-tsconfig-extends-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("frontend/hrm/src")).unwrap();
+        // Base config enforces noUnusedLocals=true; child extends base without repeating the flag.
+        fs::write(
+            tmp.join("frontend/tsconfig.base.json"),
+            r#"{ "compilerOptions": { "noUnusedLocals": true, "noUnusedParameters": false } }"#,
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("frontend/hrm/tsconfig.app.json"),
+            r#"{ "extends": "../tsconfig.base.json", "compilerOptions": { "strict": true } }"#,
+        )
+        .unwrap();
+        let file = tmp.join("frontend/hrm/src/demo.ts");
+        fs::write(&file, "export const x = 1;\n").unwrap();
+
+        assert!(
+            ts_unused_enforced(&tmp, &file),
+            "noUnusedLocals inherited via extends must return true"
+        );
+
+        // Child explicit override=false wins over base=true
+        fs::write(
+            tmp.join("frontend/hrm/tsconfig.app.json"),
+            r#"{ "extends": "../tsconfig.base.json", "compilerOptions": { "noUnusedLocals": false, "noUnusedParameters": false } }"#,
+        )
+        .unwrap();
+        assert!(
+            !ts_unused_enforced(&tmp, &file),
+            "explicit child override=false must override base=true"
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
