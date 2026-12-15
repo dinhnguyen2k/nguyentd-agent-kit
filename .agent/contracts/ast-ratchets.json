@@ -44,8 +44,8 @@
       "lang": "tsx",
       "path_contains": ["frontend/"],
       "exclude_contains": [".test."],
-      "forbidden_pattern": "useEffect\\s*\\([\\s\\S]{0,400}?\\[[^\\]]*\\btable\\b[^\\]]*\\]\\s*\\)",
-      "message": "Không đưa instance `table` của useReactTable vào dependency array của useEffect gây vòng lặp render vô tận.",
+      "forbidden_pattern": "useEffect\\s*\\([\\s\\S]{0,400}?(?:onTableInstanceReady|set[A-Z][A-Za-z0-9_]*|resetRowSelection)[\\s\\S]{0,240}?\\[[^\\]]*\\btable\\b[^\\]]*\\]\\s*\\)",
+      "message": "Không đưa instance `table` của useReactTable vào dependency array của useEffect gọi setState/onTableInstanceReady/resetRowSelection gây vòng lặp render vô tận.",
       "red_snippet": "useEffect(() => { table.resetRowSelection(); }, [data, table]);",
       "green_snippet": "useEffect(() => { setRowSelection({}); }, [queryKey]);"
     },
@@ -103,12 +103,12 @@
       "layer": "L2",
       "lang": "ts",
       "path_contains": ["frontend/"],
-      "exclude_contains": [".test."],
-      "required_when_pattern": "useRefDocSelector\\s*\\(",
-      "required_pattern": "sourceDocumentId|refDocumentId|referenceDocumentId",
-      "message": "Màn hình dùng useRefDocSelector bắt buộc ánh xạ đủ khóa ID chứng từ tham chiếu trong form/schema.",
-      "red_snippet": "const refDoc = useRefDocSelector({ typeField: 'sourceDocumentType' });",
-      "green_snippet": "const refDoc = useRefDocSelector({ typeField: 'sourceDocumentType', idField: 'sourceDocumentId' });"
+      "exclude_contains": ["use-ref-doc-selector.ts", ".test."],
+      "required_when_pattern": "useRefDocSelector\\s*\\([\\s\\S]*?z\\.object\\s*\\(|z\\.object\\s*\\([\\s\\S]*?useRefDocSelector\\s*\\(",
+      "required_pattern": "createdById[\\s\\S]*?createdOrganizationId|createdOrganizationId[\\s\\S]*?createdById|showCreator\\s*[:=]\\s*\\{?\\s*false",
+      "message": "Form định nghĩa schema z.object cùng useRefDocSelector bắt buộc khai báo createdById và createdOrganizationId trong schema/payload để zodResolver không lọc mất người lập và phòng ban.",
+      "red_snippet": "const schema = z.object({ productionOrderId: z.string() }); const { selectorProps } = useRefDocSelector({ form, workItemCategoryCode: 'GIR' });",
+      "green_snippet": "const schema = z.object({ productionOrderId: z.string(), createdById: z.string().nullable().optional(), createdOrganizationId: z.string().nullable().optional() }); const { selectorProps } = useRefDocSelector({ form, workItemCategoryCode: 'GIR' });"
     },
     {
       "id": "E16-no-zod-min1-swallowed-by-empty-catch",

@@ -126,19 +126,6 @@ fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
             _ => None,
         };
     }
-    for (needle, role) in [
-        ("backend-specialist", "backend-specialist"),
-        ("frontend-specialist", "frontend-specialist"),
-        ("test-author", "test-author"),
-        ("verifier", "verifier"),
-        ("researcher", "researcher"),
-        ("code-reviewer", "reviewer"),
-        ("reviewer", "reviewer"),
-    ] {
-        if head.contains(needle) {
-            return Some(role);
-        }
-    }
     None
 }
 
@@ -221,15 +208,9 @@ fn load_agy_conv_state(root: &Path, conv_id: &str) -> Value {
 
 fn save_agy_conv_state(root: &Path, conv_id: &str, val: &Value) {
     let p = agy_conv_path(root, conv_id);
-    if let Some(parent) = p.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let tmp = p.with_extension(format!("json.{}.tmp", std::process::id()));
-    if let Ok(mut f) = OpenOptions::new().create(true).truncate(true).write(true).open(&tmp) {
-        let _ = f.write_all(serde_json::to_string_pretty(val).unwrap_or_default().as_bytes());
-        let _ = f.write_all(b"\n");
-        let _ = fs::rename(&tmp, &p);
-    }
+    let mut bytes = serde_json::to_vec_pretty(val).unwrap_or_default();
+    bytes.push(b'\n');
+    let _ = crate::common::atomic_write_bytes(&p, &bytes);
 }
 
 fn cache_agy_conv_role(root: &Path, conv_id: &str, role: &str, worker_name: Option<&str>) {
@@ -246,49 +227,186 @@ fn cache_agy_conv_role(root: &Path, conv_id: &str, role: &str, worker_name: Opti
     save_agy_conv_state(root, conv_id, &state);
 }
 
-fn resolve_role_from_transcript_path(transcript: &Path) -> Option<(String, Option<String>)> {
+fn clean_agy_transcript_arg_str(val: Option<&Value>) -> String {
+    let Some(raw) = val.and_then(|v| v.as_str()) else {
+        return String::new();
+    };
+    if raw.starts_with('"') {
+        if let Ok(decoded) = serde_json::from_str::<String>(raw) {
+            return decoded;
+        }
+    }
+    raw.trim_matches('"').to_string()
+}
+
+fn read_transcript_tail_lines(path: &Path, max_bytes: u64) -> Vec<String> {
+    let Ok(mut f) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len > max_bytes {
+        let _ = f.seek(SeekFrom::End(-(max_bytes as i64)));
+    }
+    let mut buf = String::new();
+    if f.read_to_string(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let mut iter = buf.lines();
+    if len > max_bytes {
+        let _ = iter.next(); // bỏ dòng đầu có thể bị cắt dở giữa chừng
+    }
+    iter.map(|l| l.trim())
+        .filter(|l| l.starts_with('{'))
+        .map(|l| l.to_string())
+        .collect()
+}
+
+pub(crate) fn infer_subagent_role_from_parent_lines(
+    parent_lines: &[String],
+    child_cid: &str,
+    child_sys_content: &str,
+) -> Option<String> {
+    let mut pending_calls: std::collections::VecDeque<(String, String)> =
+        std::collections::VecDeque::new();
+    let mut all_invoke_calls: Vec<(String, String)> = Vec::new();
+    let mut last_wave_roles: Vec<String> = Vec::new();
+
+    for line in parent_lines {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match v.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+            "PLANNER_RESPONSE" => {
+                pending_calls.clear();
+                let mut wave_roles = Vec::new();
+                if let Some(tcs) = v.get("tool_calls").and_then(|x| x.as_array()) {
+                    for tc in tcs {
+                        let tname = tc
+                            .get("name")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let args = tc.get("args");
+                        let tn = clean_agy_transcript_arg_str(
+                            args.and_then(|a| a.get("TypeName").or_else(|| a.get("typeName"))),
+                        )
+                        .to_ascii_lowercase();
+                        let pr = clean_agy_transcript_arg_str(
+                            args.and_then(|a| a.get("Prompt").or_else(|| a.get("prompt"))),
+                        );
+                        pending_calls.push_back((tname.clone(), tn.clone()));
+                        if tname == "invoke_subagent" && is_known_role(&tn) {
+                            wave_roles.push(tn.clone());
+                            all_invoke_calls.push((tn, pr));
+                        }
+                    }
+                }
+                if !wave_roles.is_empty() {
+                    last_wave_roles = wave_roles;
+                }
+            }
+            "GENERIC" => {
+                if let Some((tname, tn)) = pending_calls.pop_front() {
+                    if tname == "invoke_subagent" && is_known_role(&tn) && !child_cid.is_empty() {
+                        let g_content = v.get("content").and_then(|x| x.as_str()).unwrap_or("");
+                        if g_content.contains(child_cid) {
+                            return Some(tn);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Pass 2: đối sánh tiền tố Prompt khi các lệnh invoke_subagent song song đang khởi chạy (trước khi GENERIC ghi xong)
+    let child_body = child_sys_content
+        .split_once("content=")
+        .map(|(_, rest)| rest)
+        .unwrap_or(child_sys_content)
+        .trim_end()
+        .strip_suffix("</SYSTEM_MESSAGE>")
+        .unwrap_or(child_sys_content)
+        .trim();
+    let child_prefix: String = child_body.chars().take(80).collect();
+    if child_prefix.chars().count() >= 12 {
+        for (tn, pr) in all_invoke_calls.iter().rev() {
+            let pr_prefix: String = pr.trim().chars().take(80).collect();
+            if pr_prefix == child_prefix {
+                return Some(tn.clone());
+            }
+        }
+    }
+
+    // Pass 3: nếu đợt invoke_subagent cuối cùng đồng nhất 1 TypeName duy nhất (ví dụ 3 backend-specialist song song)
+    if !last_wave_roles.is_empty() {
+        let first = &last_wave_roles[0];
+        if last_wave_roles.iter().all(|r| r == first) {
+            return Some(first.clone());
+        }
+    }
+    None
+}
+
+fn resolve_role_and_parent_from_brain(
+    brain_dir: &Path,
+    child_cid: &str,
+    transcript: &Path,
+) -> (Option<String>, Option<(String, Option<String>)>) {
     static BOARD_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let re = BOARD_RE.get_or_init(|| {
+    static SENDER_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let board_re = BOARD_RE.get_or_init(|| {
         Regex::new(r"recorded on the board as #\d+ for @([a-z0-9_-]+)").unwrap()
     });
+    let sender_re = SENDER_RE.get_or_init(|| {
+        Regex::new(r"\bsender=([A-Za-z0-9_-]{4,128})\b").unwrap()
+    });
+    let mut detected_parent: Option<String> = None;
     for line in read_transcript_head_lines(transcript, 5, 256 * 1024) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         let step_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
         if step_type == "USER_INPUT" {
-            return Some(("main".to_string(), None));
+            return (None, Some(("main".to_string(), None)));
         }
         if step_type == "SYSTEM_MESSAGE" {
             let content = v.get("content").and_then(|x| x.as_str()).unwrap_or("");
-            if let Some(cap) = re.captures(content) {
+            if detected_parent.is_none() {
+                if let Some(sc) = sender_re.captures(content).and_then(|c| c.get(1)) {
+                    let p = sc.as_str().to_string();
+                    if p != child_cid && !p.contains('/') {
+                        detected_parent = Some(p);
+                    }
+                }
+            }
+            if let Some(cap) = board_re.captures(content) {
                 let wname = cap[1].to_string();
                 if let Some(role) = infer_role_from_swarm_name(&wname, content) {
-                    return Some((role.to_string(), Some(wname)));
+                    return (detected_parent, Some((role.to_string(), Some(wname))));
                 }
             }
-            if content.to_ascii_lowercase().contains("[role:") {
-                if let Some(role) = infer_role_from_swarm_name("", content) {
-                    return Some((role.to_string(), None));
-                }
-            }
-            // Fallback for invoke_subagent system prompt when role marker appears in head lines
             if let Some(role) = infer_role_from_swarm_name("", content) {
-                if matches!(
-                    role,
-                    "verifier"
-                        | "researcher"
-                        | "reviewer"
-                        | "backend-specialist"
-                        | "frontend-specialist"
-                        | "test-author"
-                ) {
-                    return Some((role.to_string(), None));
+                return (detected_parent, Some((role.to_string(), None)));
+            }
+            if let Some(ref pcid) = detected_parent {
+                let parent_transcript = brain_dir
+                    .join(pcid)
+                    .join(".system_generated/logs/transcript.jsonl");
+                let tail = read_transcript_tail_lines(&parent_transcript, 256 * 1024);
+                if let Some(role) = infer_subagent_role_from_parent_lines(&tail, child_cid, content) {
+                    return (detected_parent, Some((role, None)));
                 }
             }
         }
     }
-    None
+    (detected_parent, None)
+}
+
+#[cfg(test)]
+fn resolve_role_from_transcript_path(transcript: &Path) -> Option<(String, Option<String>)> {
+    let dummy_brain = transcript.parent().unwrap_or_else(|| Path::new("/nonexistent"));
+    resolve_role_and_parent_from_brain(dummy_brain, "", transcript).1
 }
 
 fn resolve_agy_conversation_role(root: &Path, conv_id: &str) -> Option<String> {
@@ -301,21 +419,36 @@ fn resolve_agy_conversation_role(root: &Path, conv_id: &str) -> Option<String> {
             return None;
         }
         if is_known_role(cached) {
+            if let Some(pcid) = state.get("parentCid").and_then(|v| v.as_str()) {
+                bind_session_parent(root, conv_id, pcid);
+            }
             return Some(cached.to_string());
         }
     }
     let home = std::env::var("HOME").ok()?;
-    let transcript = PathBuf::from(home)
-        .join(".gemini/antigravity-cli/brain")
+    let brain_dir = PathBuf::from(home).join(".gemini/antigravity-cli/brain");
+    let transcript = brain_dir
         .join(conv_id)
         .join(".system_generated/logs/transcript.jsonl");
-    match resolve_role_from_transcript_path(&transcript) {
+    let (parent_opt, role_opt) =
+        resolve_role_and_parent_from_brain(&brain_dir, conv_id, &transcript);
+    if let Some(ref pcid) = parent_opt {
+        bind_session_parent(root, conv_id, pcid);
+    }
+    match role_opt {
         Some((role, _)) if role == "main" => {
             cache_agy_conv_role(root, conv_id, "main", None);
             None
         }
         Some((role, wname)) => {
             cache_agy_conv_role(root, conv_id, &role, wname.as_deref());
+            if let Some(ref pcid) = parent_opt {
+                let mut st = load_agy_conv_state(root, conv_id);
+                if let Some(obj) = st.as_object_mut() {
+                    obj.insert("parentCid".to_string(), json!(pcid));
+                    save_agy_conv_state(root, conv_id, &st);
+                }
+            }
             Some(role)
         }
         None => None,
@@ -400,8 +533,11 @@ fn extract_agy_tool(payload: &Value) -> (String, Value) {
 }
 
 fn extract_contract_ref_and_ver(text: &str) -> (Option<String>, Option<u64>) {
-    let ref_re = Regex::new(r"(?m)^contract_ref:[ \t]*(\S+)").unwrap();
-    let ver_re = Regex::new(r"(?m)^contract_version:[ \t]*([1-9]\d*)").unwrap();
+    static REF_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static VER_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let ref_re = REF_RE.get_or_init(|| Regex::new(r"(?m)^contract_ref:[ \t]*(\S+)").unwrap());
+    let ver_re =
+        VER_RE.get_or_init(|| Regex::new(r"(?m)^contract_version:[ \t]*([1-9]\d*)").unwrap());
     let cref = ref_re
         .captures(text)
         .and_then(|c| c.get(1))
@@ -414,9 +550,10 @@ fn extract_contract_ref_and_ver(text: &str) -> (Option<String>, Option<u64>) {
 }
 
 fn check_dispatch_gate_text(root: &Path, text: &str) -> Result<(), String> {
+    static FENCE_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let (cref_opt, cver_opt) = extract_contract_ref_and_ver(text);
-    let has_fence = Regex::new(r"(?m)^```(?:json[ \t]+)?dispatch-contract[ \t]*\r?$")
-        .unwrap()
+    let has_fence = FENCE_RE
+        .get_or_init(|| Regex::new(r"(?m)^```(?:json[ \t]+)?dispatch-contract[ \t]*\r?$").unwrap())
         .is_match(text);
     if let (Some(cref), Some(cver)) = (cref_opt, cver_opt) {
         if !has_fence {
@@ -433,18 +570,7 @@ fn check_dispatch_gate_text(root: &Path, text: &str) -> Result<(), String> {
             return Ok(());
         }
     }
-    let has_scope = Regex::new(r"(?i)\ballowed_paths\b|\bcontract_ref:")
-        .unwrap()
-        .is_match(text);
-    let has_acc = Regex::new(r"(?i)\bacceptance\b|tiêu\s+chí\s+nghiệm\s+thu")
-        .unwrap()
-        .is_match(text);
-    if !has_scope || !has_acc {
-        return Err(
-            "Giao việc cho specialist viết code bắt buộc phải ghi rõ phạm vi đường dẫn (`allowed_paths` hoặc `contract_ref:`) VÀ tiêu chí nghiệm thu (`acceptance` hoặc `Tiêu chí nghiệm thu`).".to_string()
-        );
-    }
-    Ok(())
+    crate::dispatch_check::validate_coding_dispatch_brief_text(text)
 }
 
 fn compute_swarm_names(args: &Value) -> Vec<String> {
@@ -610,7 +736,10 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
             let base_name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let brief = args.get("brief").and_then(|v| v.as_str()).unwrap_or("");
             let inferred_role = infer_role_from_swarm_name(base_name, brief);
-            let needs_coding_scope = inferred_role.map(is_coding_specialist).unwrap_or(true);
+            let needs_coding_scope = match inferred_role {
+                Some(r) => is_coding_specialist(r),
+                None => !crate::dispatch_check::is_explicit_readonly_brief(brief),
+            };
             if needs_coding_scope {
                 if let Err(reason) = check_dispatch_gate_text(&root, brief) {
                     record_hook_friction(&root, "dispatch-gate-deny", "main", "dispatch-gate", base_name, &reason);
@@ -778,8 +907,15 @@ fn has_payload_error(payload: &Value) -> bool {
 fn extract_tool_output_text(payload: &Value) -> String {
     let Some(val) = payload
         .get("toolResult")
+        .or_else(|| payload.get("tool_result"))
         .or_else(|| payload.get("tool_response"))
+        .or_else(|| payload.get("toolResponse"))
+        .or_else(|| payload.get("tool_output"))
+        .or_else(|| payload.get("toolOutput"))
+        .or_else(|| payload.get("result"))
         .or_else(|| payload.get("output"))
+        .or_else(|| payload.pointer("/toolCall/result"))
+        .or_else(|| payload.pointer("/toolCall/output"))
     else {
         return String::new();
     };
@@ -927,6 +1063,8 @@ fn has_active_bg_task_in_transcript_str(text: &str) -> bool {
     static FINISHED_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     static KILLED_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     static STATUS_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static SUB_CREATED_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static SUB_MSG_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
 
     let started_re = STARTED_RE.get_or_init(|| {
         Regex::new(r"(?i)Tool is running as a background task with task id:\s*([a-z0-9-]+/task-\d+|task-\d+)").unwrap()
@@ -940,8 +1078,16 @@ fn has_active_bg_task_in_transcript_str(text: &str) -> bool {
     let status_re = STATUS_RE.get_or_init(|| {
         Regex::new(r"(?i)Task:\s*([^\s\r\n]+)\r?\nStatus:\s*(?:DONE|FAILED|CANCELLED|ERROR)").unwrap()
     });
+    let sub_created_re = SUB_CREATED_RE.get_or_init(|| {
+        Regex::new(r#"(?s)Created the following subagent:\s*\{\s*"conversationId"\s*:\s*"([A-Za-z0-9_-]{4,128})""#)
+            .unwrap()
+    });
+    let sub_msg_re = SUB_MSG_RE.get_or_init(|| {
+        Regex::new(r"\bsender=([A-Za-z0-9_-]{4,128})\b").unwrap()
+    });
 
     let mut active: HashSet<String> = HashSet::new();
+    let mut active_subs: HashSet<String> = HashSet::new();
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -962,6 +1108,20 @@ fn has_active_bg_task_in_transcript_str(text: &str) -> bool {
                 for caps in started_re.captures_iter(content) {
                     if let Some(m) = caps.get(1) {
                         active.insert(m.as_str().to_string());
+                    }
+                }
+                for caps in sub_created_re.captures_iter(content) {
+                    if let Some(m) = caps.get(1) {
+                        active_subs.insert(m.as_str().to_string());
+                    }
+                }
+                if content.contains("Terminated") || content.contains("Killed") || content.contains("terminated") {
+                    active_subs.retain(|cid| !content.contains(cid.as_str()));
+                }
+            } else if entry_type == "SYSTEM_MESSAGE" {
+                for caps in sub_msg_re.captures_iter(content) {
+                    if let Some(m) = caps.get(1) {
+                        active_subs.remove(m.as_str());
                     }
                 }
             }
@@ -987,7 +1147,7 @@ fn has_active_bg_task_in_transcript_str(text: &str) -> bool {
             }
         }
     }
-    !active.is_empty()
+    !active.is_empty() || !active_subs.is_empty()
 }
 
 fn has_active_bg_task_in_transcript(conv_id: &str) -> bool {
@@ -1066,6 +1226,11 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                     bind_session_parent(&root, child_cid, conv_id);
                     if is_known_role(tn) {
                         cache_agy_conv_role(&root, child_cid, tn, None);
+                        let mut st = load_agy_conv_state(&root, child_cid);
+                        if let Some(obj) = st.as_object_mut() {
+                            obj.insert("parentCid".to_string(), json!(conv_id));
+                            save_agy_conv_state(&root, child_cid, &st);
+                        }
                     }
                 }
             }
@@ -1181,18 +1346,13 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 .unwrap_or(true);
             for chk in &checks {
                 if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
+                    let Some(rel) = crate::lifecycle::resolve_repo_rel_edit_path(&root, fp) else {
+                        continue;
+                    };
                     record_session_edit(&root, conv_id, fp);
-                    if is_main_direct {
-                        let abs = if Path::new(fp).is_absolute() {
-                            PathBuf::from(fp)
-                        } else {
-                            root.join(fp)
-                        };
-                        let rel = to_posix_rel(&root, &abs);
-                        if is_app_source_for_main_limit(&rel) {
-                            let delta = count_edit_delta_lines(chk);
-                            record_main_direct_edit(&root, conv_id, &rel, delta);
-                        }
+                    if is_main_direct && is_app_source_for_main_limit(&rel) {
+                        let delta = count_edit_delta_lines(chk);
+                        record_main_direct_edit(&root, conv_id, &rel, delta);
                     }
                     touched_files.push(fp.to_string());
                 }
@@ -1264,7 +1424,57 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
             json!({})
         }
         "PreInvocation" => {
-            let drained = drain_session_notices(&root, conv_id);
+            let mut drained = drain_session_notices(&root, conv_id);
+            // Zero-Turn Subagent Auto-Hydration: trên lượt đầu của subagent/swarm worker, biên dịch gói X-Ray tất định (<20ms, <=3.5KB)
+            let inv_num = payload
+                .get("invocationNum")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1);
+            if inv_num <= 1 && !conv_id.is_empty() && conv_id != "default" {
+                let mut state = load_agy_conv_state(&root, conv_id);
+                let already_briefed = state
+                    .get("autoBriefed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !already_briefed {
+                    if let Some(role) = resolve_agy_conversation_role(&root, conv_id) {
+                        state = load_agy_conv_state(&root, conv_id);
+                        if !state.is_object() {
+                            state = json!({});
+                        }
+                        if let Some(obj) = state.as_object_mut() {
+                            obj.insert("autoBriefed".to_string(), json!(true));
+                            obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
+                        }
+                        save_agy_conv_state(&root, conv_id, &state);
+                        if let Ok(home) = std::env::var("HOME") {
+                            let transcript = PathBuf::from(home)
+                                .join(".gemini/antigravity-cli/brain")
+                                .join(conv_id)
+                                .join(".system_generated/logs/transcript.jsonl");
+                            let head_lines = read_transcript_head_lines(&transcript, 4, 256 * 1024);
+                            let mut init_brief = String::new();
+                            for hl in head_lines {
+                                if let Ok(v) = serde_json::from_str::<Value>(&hl) {
+                                    if v.get("type").and_then(|x| x.as_str()) == Some("SYSTEM_MESSAGE") {
+                                        if let Some(c) = v.get("content").and_then(|x| x.as_str()) {
+                                            init_brief.push_str(c);
+                                            init_brief.push('\n');
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(briefing) = crate::transforms::compile_subagent_auto_briefing(
+                                &root,
+                                &role,
+                                &init_brief,
+                            ) {
+                                drained.insert(0, briefing);
+                            }
+                        }
+                    }
+                }
+            }
             if drained.is_empty() {
                 json!({})
             } else {
@@ -1422,8 +1632,10 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
             let mut edited_any = false;
             for chk in &checks {
                 if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
-                    record_session_edit(&root, session_id, fp);
-                    edited_any = true;
+                    if crate::lifecycle::resolve_repo_rel_edit_path(&root, fp).is_some() {
+                        record_session_edit(&root, session_id, fp);
+                        edited_any = true;
+                    }
                 }
             }
             if edited_any {
@@ -1656,6 +1868,35 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
             let rem = inspect_plan_dir_remaining(&root, plan_dir, &completed, &dispatched);
             json!({ "remainingSlices": rem })
         }
+        "subagent_brief" => {
+            let agent = payload.get("agentName").and_then(|v| v.as_str()).unwrap_or("");
+            let prompt = payload.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+            let contract_extra = payload
+                .get("contractText")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let mut combined = prompt.to_string();
+            if !contract_extra.trim().is_empty() {
+                combined.push('\n');
+                combined.push_str(contract_extra);
+            }
+            if let (Some(cref), _) = extract_contract_ref_and_ver(&combined) {
+                let cp = root.join(&cref);
+                if cp.is_file() {
+                    if let Ok(disk_c) = fs::read_to_string(&cp) {
+                        combined.push('\n');
+                        combined.push_str(&disk_c);
+                    }
+                }
+            }
+            if let Some(briefing) =
+                crate::transforms::compile_subagent_auto_briefing(&root, agent, &combined)
+            {
+                json!({ "ok": true, "briefing": briefing })
+            } else {
+                json!({ "ok": true })
+            }
+        }
         "tool_result" => {
             let tool_name = payload.get("toolName").and_then(|v| v.as_str()).unwrap_or("");
             let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
@@ -1671,21 +1912,32 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
             let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
             let checks = normalize_tool_checks(tool_name, &input, &base_cwd);
             let is_sub = payload.get("isSub").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mut edited_any = false;
             for chk in &checks {
                 if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
-                    record_session_edit(&root, sid, fp);
-                    if !is_sub {
-                        let abs = if Path::new(fp).is_absolute() {
-                            PathBuf::from(fp)
-                        } else {
-                            root.join(fp)
-                        };
-                        let rel = to_posix_rel(&root, &abs);
-                        if is_app_source_for_main_limit(&rel) {
-                            let delta = count_edit_delta_lines(chk);
-                            record_main_direct_edit(&root, sid, &rel, delta);
+                    if crate::lifecycle::resolve_repo_rel_edit_path(&root, fp).is_some() {
+                        record_session_edit(&root, sid, fp);
+                        edited_any = true;
+                        if !is_sub {
+                            let abs = if Path::new(fp).is_absolute() {
+                                PathBuf::from(fp)
+                            } else {
+                                root.join(fp)
+                            };
+                            let rel = to_posix_rel(&root, &abs);
+                            if is_app_source_for_main_limit(&rel) {
+                                let delta = count_edit_delta_lines(chk);
+                                record_main_direct_edit(&root, sid, &rel, delta);
+                            }
                         }
                     }
+                }
+            }
+            if edited_any {
+                if let Some(warn) =
+                    detect_recent_other_sessions(&root, sid, 20 * 60 * 1000, true)
+                {
+                    notices.push(warn);
                 }
             }
             if !checks.is_empty() {
@@ -2305,6 +2557,260 @@ mod tests {
         crate::lifecycle::record_session_edit(&root, "child-ta-001", "backend/tests/SampleTests.cs");
         let false_warn = crate::lifecycle::detect_recent_other_sessions(&root, "parent-conv", 20 * 60 * 1000, false);
         assert!(false_warn.is_none(), "child session must not trigger concurrent-session-warning on parent: {false_warn:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn semantic_dispatch_gate_replays_live_sessions_and_blocks_vague_prompts() {
+        let root = unique_temp_repo("semantic-dispatch");
+
+        // 1. Exact replay of rejected c05ffa3f BE & FE briefs + natural headings + swarm readonly worker -> MUST ALLOW
+        let live_valid_briefs = [
+            "### `allowed_paths`\n- `backend/scripts/seed_dev_delivery_acceptance_report.cjs`\n- `backend/src/Services/ServiceDesk/ServiceDesk.Services/Implement/SalesOrders/SalesOrderService.cs`\n### Yêu cầu Thực thi Chi tiết & Bất biến Phải Khóa\n- Xóa 2 endpoint thừa Approve và Process; giữ bất biến 1-1 Báo giá -> SalesOrder.\n### Kiểm chứng Bắt buộc Trước Khi Báo Cáo (`permitted_checks`)\n- `bash backend/fast-build.sh ServiceDesk.API.csproj`",
+            "### Allowed Paths\n- frontend/bizdoc/src/routes/_app/sale/sale-order/-components/sale-order-form.tsx\n### Yêu cầu thay đổi\n- Bỏ form.watch('details') ở gốc form, bật disableEntryAnimation.\n### Validation:\n- bash frontend/fast-check.sh bizdoc --quick",
+            "Phạm vi sửa:\n- backend/src/Services/HR/HR.Services/Implement/EmployeeService.cs\nBất biến cần khóa: giữ nguyên nullability mã nhân viên và chạy cogain-fast verify xanh.",
+        ];
+        for (idx, prompt) in live_valid_briefs.iter().enumerate() {
+            let res = evaluate_agy_pre(&json!({
+                "cwd": root.to_string_lossy(),
+                "conversationId": "parent-replay",
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": if idx == 1 { "frontend-specialist" } else { "backend-specialist" },
+                        "Role": "Replay Worker",
+                        "Prompt": prompt
+                    }
+                }
+            }));
+            assert_eq!(
+                res["decision"].as_str(),
+                Some("allow"),
+                "live valid brief #{idx} must NEVER be falsely denied: {res}"
+            );
+        }
+
+        // Custom swarm audit worker explicitly marked read-only -> MUST ALLOW without allowed_paths
+        let ro_swarm = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": "parent-replay",
+            "toolCall": {
+                "name": "swarm",
+                "args": {
+                    "action": "add",
+                    "name": "custom-opus-check",
+                    "brief": "Nhiệm vụ CHỈ ĐỌC, CẤM sửa file. Kiểm toán luồng giao dịch SalesOrder và trả phản ví dụ."
+                }
+            }
+        }));
+        assert_eq!(ro_swarm["decision"].as_str(), Some("allow"), "read-only swarm worker must allow: {ro_swarm}");
+
+        // 2. Genuinely unscoped or criteria-free lazy prompts -> MUST DENY with specific actionable hint
+        let bad_no_scope = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": "parent-replay",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "backend-specialist",
+                    "Role": "Lazy Worker",
+                    "Prompt": "Bất biến cần khóa: giữ nguyên API và chạy bash backend/fast-build.sh HR.API.csproj pass"
+                }
+            }
+        }));
+        assert_eq!(bad_no_scope["decision"].as_str(), Some("deny"));
+        assert!(bad_no_scope["reason"].as_str().unwrap_or("").contains("thiếu phạm vi đường dẫn"));
+
+        let bad_no_criteria = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": "parent-replay",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "frontend-specialist",
+                    "Role": "Lazy Worker",
+                    "Prompt": "Sửa nhanh giao diện tệp frontend/bizdoc/src/App.tsx giúp tôi nhé"
+                }
+            }
+        }));
+        assert_eq!(bad_no_criteria["decision"].as_str(), Some("deny"));
+        assert!(bad_no_criteria["reason"].as_str().unwrap_or("").contains("thiếu tiêu chí nghiệm thu"));
+
+        // 3. Active invoke_subagent child in transcript blocks premature Stop-gate until sender=<cid> arrives
+        let sub_running_log = concat!(
+            r#"{"type":"GENERIC","content":"Created At: 2026-12-14\nCreated the following subagent:\n{\n  \"conversationId\":  \"592e9404-1720-430e-9ec4-d3c18fa88913\"\n}"}"#,
+            "\n"
+        );
+        assert!(has_active_bg_task_in_transcript_str(sub_running_log));
+        let sub_finished_log = format!(
+            "{sub_running_log}{}\n",
+            r#"{"type":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-14T17:00:00Z sender=592e9404-1720-430e-9ec4-d3c18fa88913 content=Done\n</SYSTEM_MESSAGE>"}"#
+        );
+        assert!(!has_active_bg_task_in_transcript_str(&sub_finished_log));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn agy_parent_transcript_resolves_parallel_subagents_without_cross_role_poisoning_and_omp_auto_briefs() {
+        let brain = std::env::temp_dir().join(format!("cogain-agy-brain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&brain);
+        let parent_cid = "c05ffa3f-parent";
+        let be_cid = "2008bf4c-be";
+        let ta_cid = "6f16a395-ta";
+
+        let parent_log = brain.join(parent_cid).join(".system_generated/logs/transcript.jsonl");
+        let be_log = brain.join(be_cid).join(".system_generated/logs/transcript.jsonl");
+        let ta_log = brain.join(ta_cid).join(".system_generated/logs/transcript.jsonl");
+        fs::create_dir_all(parent_log.parent().unwrap()).unwrap();
+        fs::create_dir_all(be_log.parent().unwrap()).unwrap();
+        fs::create_dir_all(ta_log.parent().unwrap()).unwrap();
+
+        let be_prompt = "Chuẩn hóa toàn bộ câu thông báo lỗi trả về cho client trên 10 tệp Backend sang Tiếng Việt.";
+        // Phản ví dụ thực tế sáng 15/12: test-author có nhắc chữ "backend-specialist" ở cuối prompt nhưng KHÔNG được nhận nhầm thành backend-specialist!
+        let ta_prompt = "Đồng bộ các kiểm thử đơn vị và kiểm thử kiến trúc. Khi backend-specialist hoàn tất sửa production thì chạy dotnet test.";
+
+        let planner_step = json!({
+            "step_index": 644,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                { "name": "update_steps", "args": { "steps": "[]" } },
+                {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "Model": "\"inherit\"",
+                        "TypeName": "\"backend-specialist\"",
+                        "Prompt": serde_json::to_string(be_prompt).unwrap()
+                    }
+                },
+                {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "Model": "\"inherit\"",
+                        "TypeName": "\"test-author\"",
+                        "Prompt": serde_json::to_string(ta_prompt).unwrap()
+                    }
+                }
+            ]
+        });
+
+        // 1. In-flight race test (BEFORE GENERIC results are written to parent transcript!)
+        fs::write(&parent_log, format!("{planner_step}\n")).unwrap();
+        fs::write(
+            &be_log,
+            format!(
+                "{}\n",
+                json!({
+                    "step_index": 0,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": format!("<SYSTEM_MESSAGE>\n[Message] sender={parent_cid} content={be_prompt}\n</SYSTEM_MESSAGE>")
+                })
+            ),
+        )
+        .unwrap();
+        fs::write(
+            &ta_log,
+            format!(
+                "{}\n",
+                json!({
+                    "step_index": 0,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": format!("<SYSTEM_MESSAGE>\n[Message] sender={parent_cid} content={ta_prompt}\n</SYSTEM_MESSAGE>")
+                })
+            ),
+        )
+        .unwrap();
+
+        let (p1, r_be_inflight) = resolve_role_and_parent_from_brain(&brain, be_cid, &be_log);
+        assert_eq!(p1.as_deref(), Some(parent_cid));
+        assert_eq!(r_be_inflight.map(|x| x.0).as_deref(), Some("backend-specialist"));
+
+        let (p2, r_ta_inflight) = resolve_role_and_parent_from_brain(&brain, ta_cid, &ta_log);
+        assert_eq!(p2.as_deref(), Some(parent_cid));
+        assert_eq!(
+            r_ta_inflight.map(|x| x.0).as_deref(),
+            Some("test-author"),
+            "test-author mentioning backend-specialist must NEVER be cross-poisoned"
+        );
+
+        // 2. Post-GENERIC exact conversationId match + snake_case tool_result extraction
+        let g0 = json!({ "step_index": 645, "type": "GENERIC", "content": "OK" });
+        let g1 = json!({ "step_index": 646, "type": "GENERIC", "content": format!("Created the following subagent:\n{{\n  \"conversationId\": \"{be_cid}\"\n}}") });
+        let g2 = json!({ "step_index": 647, "type": "GENERIC", "content": format!("Created the following subagent:\n{{\n  \"conversationId\": \"{ta_cid}\"\n}}") });
+        fs::write(&parent_log, format!("{planner_step}\n{g0}\n{g1}\n{g2}\n")).unwrap();
+
+        let (_, r_ta_exact) = resolve_role_and_parent_from_brain(&brain, ta_cid, &ta_log);
+        assert_eq!(r_ta_exact.map(|x| x.0).as_deref(), Some("test-author"));
+
+        assert!(extract_tool_output_text(&json!({
+            "tool_result": format!("Created the following subagent: {{\"conversationId\":\"{be_cid}\"}}")
+        }))
+        .contains(be_cid));
+
+        // 3. OMP virtual local:// URI never pollutes dirtyFiles & OMP subagent_brief compiles AUTO-XRAY + flags exact same-file collision
+        let root = unique_temp_repo("omp-live-gaps");
+        fs::create_dir_all(root.join("backend/src/Services/ServiceDesk")).unwrap();
+        fs::write(
+            root.join("backend/src/Services/ServiceDesk/SalesOrderRefSourceRegistry.cs"),
+            "public sealed class SalesOrderRefSourceRegistry {\n    public Task ResolveAsync() => Task.CompletedTask;\n}\n",
+        )
+        .unwrap();
+
+        let _ = evaluate_omp_lifecycle(&json!({
+            "op": "tool_result",
+            "cwd": root.to_string_lossy(),
+            "sessionId": "omp-sess-1",
+            "toolName": "write",
+            "input": { "path": "local://so-ref-cache-contract.md", "content": "# contract" }
+        }));
+        let sessions = crate::lifecycle::read_all_active_sessions(&root);
+        let omp_dirty = sessions
+            .get("omp-sess-1")
+            .and_then(|s| s.get("dirtyFiles"))
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        assert_eq!(omp_dirty, 0, "local:// virtual URI must never enter dirtyFiles");
+
+        let brief_res = evaluate_omp_lifecycle(&json!({
+            "op": "subagent_brief",
+            "cwd": root.to_string_lossy(),
+            "sessionId": "omp-sub-1",
+            "agentName": "backend-specialist",
+            "prompt": "Thực thi theo local://so-ref-cache-contract.md",
+            "contractText": "allowed_paths:\n- backend/src/Services/ServiceDesk/SalesOrderRefSourceRegistry.cs"
+        }));
+        assert!(
+            brief_res["briefing"]
+                .as_str()
+                .unwrap_or("")
+                .contains("[COGAIN AUTO-XRAY BRIEFING"),
+            "OMP subagent must receive AUTO-XRAY briefing from local:// contract: {brief_res}"
+        );
+
+        // Concurrent same-file collision between AGY and OMP
+        crate::lifecycle::record_session_edit(
+            &root,
+            "agy-sess-1",
+            "backend/src/Services/ServiceDesk/SalesOrderRefSourceRegistry.cs",
+        );
+        let omp_edit_res = evaluate_omp_lifecycle(&json!({
+            "op": "tool_result",
+            "cwd": root.to_string_lossy(),
+            "sessionId": "omp-sess-1",
+            "toolName": "write",
+            "input": {
+                "path": "backend/src/Services/ServiceDesk/SalesOrderRefSourceRegistry.cs",
+                "content": "// updated"
+            }
+        }));
+        let notices_str = serde_json::to_string(&omp_edit_res["notices"]).unwrap();
+        assert!(
+            notices_str.contains("XUNG ĐỘT TRÙNG TỆP") && notices_str.contains("SalesOrderRefSourceRegistry.cs"),
+            "OMP must immediately warn on direct same-file concurrent edit: {notices_str}"
+        );
+
+        let _ = fs::remove_dir_all(&brain);
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -9,7 +9,7 @@ use crate::ui_evidence::validate_ui_evidence_files;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ pub const LSP_CIRCUIT_REL: &str = ".agent/scratch/.runtime/lsp-circuit.json";
 pub const WARM_LSP_CIRCUIT_REL: &str = ".agent/scratch/.runtime/warm-lsp-circuit.json";
 pub const STATE_TTL_MS: u128 = 24 * 60 * 60 * 1000;
 pub const LSP_CIRCUIT_TTL_MS: u128 = 4 * 60 * 1000;
-pub const LSP_PROBE_TIMEOUT_MS: u64 = 18 * 1000;
+pub const LSP_PROBE_TIMEOUT_MS: u64 = 2_500;
 
 fn now_ms() -> u128 {
     SystemTime::now()
@@ -534,13 +534,63 @@ pub fn safe_session_filename(session_id: &str) -> String {
                 '_'
             }
         })
-        .take(128)
+        .take(96)
         .collect();
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         "default".to_string()
+    } else if cleaned != sid {
+        let h = crate::common::sha256_hex(sid.as_bytes());
+        format!("{cleaned}-{}", &h[..8])
     } else {
         cleaned
     }
+}
+
+fn session_lock_path(root: &Path, session_id: &str) -> PathBuf {
+    sessions_dir(root).join(format!(".{}.lock", safe_session_filename(session_id)))
+}
+
+fn mutate_single_session<F, R>(root: &Path, session_id: &str, f: F) -> R
+where
+    F: FnOnce(&mut serde_json::Map<String, Value>) -> R,
+{
+    let lock_p = session_lock_path(root, session_id);
+    let _lock = crate::common::acquire_file_lock(&lock_p, 2_000, 15_000).ok();
+    let mut val = read_single_session(root, session_id);
+    let out = {
+        let sess = ensure_session_obj(&mut val, session_id);
+        f(sess)
+    };
+    write_single_session(root, session_id, &val);
+    out
+}
+
+pub fn resolve_repo_rel_edit_path(root: &Path, file_path: &str) -> Option<String> {
+    let raw = file_path.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let trimmed = raw.strip_prefix("file://").unwrap_or(raw);
+    if trimmed.contains("://") {
+        return None;
+    }
+    let abs = if Path::new(trimmed).is_absolute() {
+        PathBuf::from(trimmed)
+    } else {
+        root.join(trimmed)
+    };
+    let rel = to_posix_rel(root, &abs);
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.starts_with("../")
+        || rel == ".."
+        || rel.contains("://")
+        || rel.starts_with(".agent/scratch/")
+        || rel.starts_with(".agent/reports/")
+    {
+        return None;
+    }
+    Some(rel)
 }
 
 fn sessions_dir(root: &Path) -> PathBuf {
@@ -611,15 +661,9 @@ pub fn read_single_session(root: &Path, session_id: &str) -> Value {
 
 pub fn write_single_session(root: &Path, session_id: &str, sess: &Value) {
     let p = session_file_path(root, session_id);
-    if let Some(parent) = p.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let tmp = p.with_extension(format!("json.{}.tmp", std::process::id()));
-    if let Ok(mut f) = OpenOptions::new().create(true).truncate(true).write(true).open(&tmp) {
-        let _ = f.write_all(serde_json::to_string_pretty(sess).unwrap_or_default().as_bytes());
-        let _ = f.write_all(b"\n");
-        let _ = fs::rename(&tmp, &p);
-    }
+    let mut bytes = serde_json::to_vec_pretty(sess).unwrap_or_default();
+    bytes.push(b'\n');
+    let _ = crate::common::atomic_write_bytes(&p, &bytes);
 }
 
 pub fn read_all_active_sessions(root: &Path) -> serde_json::Map<String, Value> {
@@ -681,73 +725,68 @@ fn ensure_session_obj<'a>(val: &'a mut Value, session_id: &str) -> &'a mut serde
 }
 
 pub fn record_session_edit(root: &Path, session_id: &str, file_path: &str) {
-    let mut val = read_single_session(root, session_id);
-    let sess = ensure_session_obj(&mut val, session_id);
-    let abs = if Path::new(file_path).is_absolute() {
-        PathBuf::from(file_path)
-    } else {
-        root.join(file_path)
+    let Some(rel) = resolve_repo_rel_edit_path(root, file_path) else {
+        return;
     };
-    let rel = to_posix_rel(root, &abs);
-    if rel.starts_with("frontend/") {
-        sess.insert("frontendEdited".to_string(), json!(true));
-    }
-    if rel.starts_with("backend/") {
-        sess.insert("backendEdited".to_string(), json!(true));
-    }
-    let dirty = sess.entry("dirtyFiles").or_insert_with(|| json!([]));
-    if let Some(arr) = dirty.as_array_mut() {
-        if !arr.iter().any(|v| v.as_str() == Some(&rel)) {
-            arr.push(json!(rel));
+    mutate_single_session(root, session_id, |sess| {
+        if rel.starts_with("frontend/") {
+            sess.insert("frontendEdited".to_string(), json!(true));
         }
-    }
-    let edited = sess.entry("editedFiles").or_insert_with(|| json!([]));
-    if let Some(arr) = edited.as_array_mut() {
-        if !arr.iter().any(|v| v.as_str() == Some(&rel)) {
-            arr.push(json!(rel));
-            if arr.len() > 80 {
-                let excess = arr.len() - 80;
-                arr.drain(0..excess);
+        if rel.starts_with("backend/") {
+            sess.insert("backendEdited".to_string(), json!(true));
+        }
+        let dirty = sess.entry("dirtyFiles").or_insert_with(|| json!([]));
+        if let Some(arr) = dirty.as_array_mut() {
+            if !arr.iter().any(|v| v.as_str() == Some(&rel)) {
+                arr.push(json!(rel.clone()));
             }
         }
-    }
-    let prev_rev = sess
-        .get("editRevision")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    sess.insert(
-        "editRevision".to_string(),
-        json!(prev_rev.saturating_add(1)),
-    );
-    write_single_session(root, session_id, &val);
+        let edited = sess.entry("editedFiles").or_insert_with(|| json!([]));
+        if let Some(arr) = edited.as_array_mut() {
+            if !arr.iter().any(|v| v.as_str() == Some(&rel)) {
+                arr.push(json!(rel));
+                if arr.len() > 80 {
+                    let excess = arr.len() - 80;
+                    arr.drain(0..excess);
+                }
+            }
+        }
+        let prev_rev = sess
+            .get("editRevision")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        sess.insert(
+            "editRevision".to_string(),
+            json!(prev_rev.saturating_add(1)),
+        );
+    });
 }
 
 pub fn enqueue_session_notices(root: &Path, session_id: &str, notices: &[String]) {
     if notices.is_empty() {
         return;
     }
-    let mut val = read_single_session(root, session_id);
-    let sess = ensure_session_obj(&mut val, session_id);
-    let arr = sess
-        .entry("pendingNotices")
-        .or_insert_with(|| json!([]))
-        .as_array_mut();
-    if let Some(list) = arr {
-        for n in notices {
-            let trimmed = n.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if !list.iter().any(|v| v.as_str() == Some(trimmed)) {
-                list.push(json!(trimmed));
-                if list.len() > 8 {
-                    let excess = list.len() - 8;
-                    list.drain(0..excess);
+    mutate_single_session(root, session_id, |sess| {
+        let arr = sess
+            .entry("pendingNotices")
+            .or_insert_with(|| json!([]))
+            .as_array_mut();
+        if let Some(list) = arr {
+            for n in notices {
+                let trimmed = n.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if !list.iter().any(|v| v.as_str() == Some(trimmed)) {
+                    list.push(json!(trimmed));
+                    if list.len() > 8 {
+                        let excess = list.len() - 8;
+                        list.drain(0..excess);
+                    }
                 }
             }
         }
-    }
-    write_single_session(root, session_id, &val);
+    });
 }
 
 pub fn drain_session_notices(root: &Path, session_id: &str) -> Vec<String> {
@@ -755,6 +794,8 @@ pub fn drain_session_notices(root: &Path, session_id: &str) -> Vec<String> {
     if !p.exists() {
         return Vec::new();
     }
+    let lock_p = session_lock_path(root, session_id);
+    let _lock = crate::common::acquire_file_lock(&lock_p, 2_000, 15_000).ok();
     let mut val = read_single_session(root, session_id);
     let drained: Vec<String> = val
         .get("pendingNotices")
@@ -776,15 +817,10 @@ pub fn drain_session_notices(root: &Path, session_id: &str) -> Vec<String> {
 }
 
 pub fn record_main_direct_edit(root: &Path, session_id: &str, file_path: &str, delta_lines: u64) {
-    let mut val = read_single_session(root, session_id);
-    let sess = ensure_session_obj(&mut val, session_id);
-    let abs = if Path::new(file_path).is_absolute() {
-        PathBuf::from(file_path)
-    } else {
-        root.join(file_path)
+    let Some(rel) = resolve_repo_rel_edit_path(root, file_path) else {
+        return;
     };
-    let rel = to_posix_rel(root, &abs);
-    {
+    mutate_single_session(root, session_id, |sess| {
         let files = sess
             .entry("mainDirectFiles")
             .or_insert_with(|| json!([]))
@@ -794,16 +830,15 @@ pub fn record_main_direct_edit(root: &Path, session_id: &str, file_path: &str, d
                 arr.push(json!(rel));
             }
         }
-    }
-    let prev_lines = sess
-        .get("mainDirectLines")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    sess.insert(
-        "mainDirectLines".to_string(),
-        json!(prev_lines.saturating_add(delta_lines)),
-    );
-    write_single_session(root, session_id, &val);
+        let prev_lines = sess
+            .get("mainDirectLines")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        sess.insert(
+            "mainDirectLines".to_string(),
+            json!(prev_lines.saturating_add(delta_lines)),
+        );
+    });
 }
 
 pub fn get_main_direct_stats(root: &Path, session_id: &str) -> (Vec<String>, u64) {
@@ -976,6 +1011,9 @@ fn classify_single_clause_scope(clause: &str) -> Option<String> {
     }
     let cmd = path_basename(&raw_tokens[idx]);
     let rest = &raw_tokens[idx + 1..];
+    if rest.iter().any(|t| t == "-h" || t == "--help" || t == "--version") {
+        return None;
+    }
 
     if cmd == "dotnet" {
         let sub = rest.first().map(|s| s.as_str()).unwrap_or("");
@@ -1085,6 +1123,18 @@ fn classify_single_clause_scope(clause: &str) -> Option<String> {
     }
     if cmd == "cogain-fast" || cmd == "cogain-fast.sh" {
         if rest.first().map(|s| s.as_str()) == Some("verify") {
+            if rest.iter().any(|t| t == "--ratchets-only") {
+                return Some("verify:ratchets".to_string());
+            }
+            let has_explicit_files = rest.iter().any(|t| {
+                t == "--files"
+                    || (!t.starts_with('-')
+                        && t != "verify"
+                        && (t.ends_with(".cs") || t.ends_with(".ts") || t.ends_with(".tsx")))
+            });
+            if has_explicit_files {
+                return Some("verify:files".to_string());
+            }
             return Some("verify:all".to_string());
         }
         if rest.first().map(|s| s.as_str()) == Some("check-i18n") {
@@ -1151,68 +1201,69 @@ pub fn record_session_check_outcome(
     };
 
     if outcome == CheckOutcome::Passed {
-        let mut val = read_single_session(root, session_id);
-        let sess = ensure_session_obj(&mut val, session_id);
-        if let Some(cf) = sess.get_mut("checkFailures").and_then(|v| v.as_object_mut()) {
-            for sc in &scopes {
-                cf.remove(sc);
+        mutate_single_session(root, session_id, |sess| {
+            if let Some(cf) = sess.get_mut("checkFailures").and_then(|v| v.as_object_mut()) {
+                for sc in &scopes {
+                    cf.remove(sc);
+                }
+                cf.remove(&composite_key);
             }
-            cf.remove(&composite_key);
-        }
-        write_single_session(root, session_id, &val);
+        });
         mark_session_checked_from_command(root, session_id, command);
         return None;
     }
 
-    let mut val = read_single_session(root, session_id);
-    let current_rev = val
-        .get("editRevision")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let sess = ensure_session_obj(&mut val, session_id);
-    let mut count = 1u64;
-    let mut is_new_attempt = true;
-    {
-        let cf_map = sess
-            .entry("checkFailures")
-            .or_insert_with(|| json!({}))
-            .as_object_mut();
-        if let Some(map) = cf_map {
-            let prev_entry = map.get(&composite_key);
-            let prev = prev_entry
-                .and_then(|v| v.get("count"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            let prev_rev = prev_entry
-                .and_then(|v| v.get("lastEditRevision"))
-                .and_then(|v| v.as_u64());
-            if prev == 0 || prev_rev != Some(current_rev) {
-                count = prev + 1;
-            } else {
-                count = prev;
-                is_new_attempt = false;
-            }
-            map.insert(
-                composite_key.clone(),
-                json!({
-                    "count": count,
-                    "lastEditRevision": current_rev,
-                    "updatedAt": now_ms() as u64,
-                }),
-            );
-        }
-    }
-    let should_fire = is_new_attempt && count >= 2;
-    if should_fire {
-        let fired = sess
-            .get("premiseFiredCount")
+    let should_fire_opt = mutate_single_session(root, session_id, |sess| {
+        let current_rev = sess
+            .get("editRevision")
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
-        sess.insert("premiseFiredCount".to_string(), json!(fired + 1));
-    }
-    write_single_session(root, session_id, &val);
+        let mut count = 1u64;
+        let mut is_new_attempt = true;
+        {
+            let cf_map = sess
+                .entry("checkFailures")
+                .or_insert_with(|| json!({}))
+                .as_object_mut();
+            if let Some(map) = cf_map {
+                let prev_entry = map.get(&composite_key);
+                let prev = prev_entry
+                    .and_then(|v| v.get("count"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let prev_rev = prev_entry
+                    .and_then(|v| v.get("lastEditRevision"))
+                    .and_then(|v| v.as_u64());
+                if prev == 0 || prev_rev != Some(current_rev) {
+                    count = prev + 1;
+                } else {
+                    count = prev;
+                    is_new_attempt = false;
+                }
+                map.insert(
+                    composite_key.clone(),
+                    json!({
+                        "count": count,
+                        "lastEditRevision": current_rev,
+                        "updatedAt": now_ms() as u64,
+                    }),
+                );
+            }
+        }
+        let should_fire = is_new_attempt && count >= 2;
+        if should_fire {
+            let fired = sess
+                .get("premiseFiredCount")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            sess.insert("premiseFiredCount".to_string(), json!(fired + 1));
+            Some(count)
+        } else {
+            None
+        }
+    });
 
-    if should_fire {
+    if let Some(count) = should_fire_opt {
         Some(format!(
             "[PREMISE-CHECK] Kiểm tra '{composite_key}' tiếp tục thất bại sau {count} lượt chỉnh sửa khác nhau. Phân biệt lỗi môi trường với phản ví dụ của giải pháp và kiểm lại giả thuyết gốc (có thể dùng `cogain-fast why`) trước khi sửa tiếp."
         ))
@@ -1246,7 +1297,8 @@ pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command:
         return;
     }
 
-    let clause_re = Regex::new(r"\s*(?:&&|\|\||;|\|)\s*").unwrap();
+    static CLAUSE_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let clause_re = CLAUSE_RE.get_or_init(|| Regex::new(r"\s*(?:&&|\|\||;|\|)\s*").unwrap());
     let clauses = clause_re.split(command);
     let mut matched: Vec<String> = Vec::new();
     let mut clear_all = false;
@@ -1270,14 +1322,47 @@ pub fn mark_session_checked_from_command(root: &Path, session_id: &str, command:
         if tokens.is_empty() {
             continue;
         }
+        if tokens.iter().any(|t| t == "-h" || t == "--help" || t == "--version") {
+            continue;
+        }
         let joined = tokens.join(" ");
-        if joined.contains("ci-parity.sh")
-            || (joined.contains("cogain-fast")
-                && joined.contains(" verify")
-                && !joined.contains("--ratchets-only"))
-        {
+        if joined.contains("ci-parity.sh") {
             clear_all = true;
             break;
+        }
+        // Scoped verify: không bao giờ xóa toàn bộ dirtyFiles khi chạy --help, --ratchets-only hoặc chỉ truyền --files A.tsx!
+        if joined.contains("cogain-fast")
+            && tokens.iter().any(|t| t == "verify")
+            && !tokens.iter().any(|t| t == "--ratchets-only")
+        {
+            let mut explicit_verify_files: Vec<String> = Vec::new();
+            let mut k = 0usize;
+            while k < tokens.len() {
+                if tokens[k] == "--files" && k + 1 < tokens.len() {
+                    for f in tokens[k + 1].split(',') {
+                        let ft = f.trim();
+                        if !ft.is_empty() {
+                            explicit_verify_files.push(ft.to_string());
+                        }
+                    }
+                    k += 2;
+                    continue;
+                }
+                let tok = &tokens[k];
+                if !tok.starts_with('-')
+                    && tok != "verify"
+                    && (tok.ends_with(".cs") || tok.ends_with(".ts") || tok.ends_with(".tsx"))
+                {
+                    explicit_verify_files.push(tok.clone());
+                }
+                k += 1;
+            }
+            if explicit_verify_files.is_empty() {
+                clear_all = true;
+                break;
+            } else {
+                matched.extend(explicit_verify_files);
+            }
         }
         if joined.contains("cogain-lsp check") || joined.contains("lsp-cli check") {
             for tok in &tokens {
@@ -1362,11 +1447,10 @@ pub fn bind_session_parent(root: &Path, child_session_id: &str, parent_session_i
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&parent_sid)
         .to_string();
-    let mut child_val = read_single_session(root, &child_sid);
-    let sess = ensure_session_obj(&mut child_val, &child_sid);
-    sess.insert("parentSessionId".to_string(), json!(parent_sid));
-    sess.insert("rootSessionId".to_string(), json!(root_sid));
-    write_single_session(root, &child_sid, &child_val);
+    mutate_single_session(root, &child_sid, |sess| {
+        sess.insert("parentSessionId".to_string(), json!(parent_sid));
+        sess.insert("rootSessionId".to_string(), json!(root_sid));
+    });
 }
 
 pub fn detect_recent_other_sessions(
@@ -1377,14 +1461,25 @@ pub fn detect_recent_other_sessions(
 ) -> Option<String> {
     let sessions = read_all_active_sessions(root);
     let sid = normalized_sid(current_session_id);
-    if mark_warned
-        && sessions
-            .get(&sid)
-            .and_then(|s| s.get("concurrentWarned"))
-            .and_then(|v| v.as_bool())
-            == Some(true)
-    {
-        return None;
+    let already_warned = sessions
+        .get(&sid)
+        .and_then(|s| s.get("concurrentWarned"))
+        .and_then(|v| v.as_bool())
+        == Some(true);
+
+    let mut cur_touched: HashSet<String> = HashSet::new();
+    if let Some(cur_sess) = sessions.get(&sid) {
+        for key in ["dirtyFiles", "editedFiles"] {
+            if let Some(arr) = cur_sess.get(key).and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(p) = item.as_str() {
+                        if !p.contains("://") && !p.starts_with('/') {
+                            cur_touched.insert(p.to_string());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     let cur_root = sessions
@@ -1403,6 +1498,7 @@ pub fn detect_recent_other_sessions(
 
     let now = now_ms();
     let mut active_lines: Vec<String> = Vec::new();
+    let mut direct_overlaps: Vec<String> = Vec::new();
     for (other_id, sess) in &sessions {
         if other_id == &sid {
             continue;
@@ -1428,6 +1524,14 @@ pub fn detect_recent_other_sessions(
             if let Some(arr) = sess.get(key).and_then(|v| v.as_array()) {
                 for item in arr {
                     if let Some(p) = item.as_str() {
+                        if p.starts_with('/')
+                            || p.starts_with("../")
+                            || p.contains("://")
+                            || p.starts_with(".agent/scratch/")
+                            || p.starts_with(".agent/reports/")
+                        {
+                            continue;
+                        }
                         if !files.iter().any(|x| x == p) {
                             files.push(p.to_string());
                         }
@@ -1438,6 +1542,11 @@ pub fn detect_recent_other_sessions(
         if files.is_empty() {
             continue;
         }
+        for f in &files {
+            if cur_touched.contains(f) && !direct_overlaps.contains(f) {
+                direct_overlaps.push(f.clone());
+            }
+        }
         let mins = now.saturating_sub(updated) / 60_000;
         let sample: Vec<&str> = files.iter().take(5).map(|s| s.as_str()).collect();
         active_lines.push(format!(
@@ -1445,43 +1554,49 @@ pub fn detect_recent_other_sessions(
             sample.join(", ")
         ));
     }
-    if active_lines.is_empty() {
+    if active_lines.is_empty() || (mark_warned && already_warned && direct_overlaps.is_empty()) {
         return None;
     }
     if mark_warned {
-        let mut val = read_single_session(root, &sid);
-        let cur = ensure_session_obj(&mut val, &sid);
-        cur.insert("concurrentWarned".to_string(), json!(true));
-        write_single_session(root, &sid, &val);
+        mutate_single_session(root, &sid, |cur| {
+            cur.insert("concurrentWarned".to_string(), json!(true));
+        });
     }
+    let overlap_banner = if direct_overlaps.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n⚠ XUNG ĐỘT TRÙNG TỆP ĐANG SỬA ĐỒNG THỜI: {}",
+            direct_overlaps.join(", ")
+        )
+    };
     Some(format!(
-        "[concurrent-session-warning] Phát hiện phiên khác vừa sửa mã trong 20 phút gần đây trên cùng workspace:\n{}\nHãy cân nhắc tách worktree bằng `cogain-fast treehouse` và TUYỆT ĐỐI KHÔNG tự ý `git stash` hoặc hoàn tác tệp của phiên khác.",
+        "[concurrent-session-warning] Phát hiện phiên khác vừa sửa mã trong 20 phút gần đây trên cùng workspace:\n{}{overlap_banner}\nHãy cân nhắc tách worktree bằng `cogain-fast treehouse` và TUYỆT ĐỐI KHÔNG tự ý `git stash` hoặc hoàn tác tệp của phiên khác.",
         active_lines.join("\n")
     ))
 }
 
 pub fn mark_session_files_checked(root: &Path, session_id: &str, checked_paths: Option<&[String]>) {
-    let mut val = read_single_session(root, session_id);
-    let sess = ensure_session_obj(&mut val, session_id);
-    if let Some(paths) = checked_paths {
-        let clean: HashSet<String> = paths
-            .iter()
-            .map(|p| {
-                let abs = if Path::new(p).is_absolute() {
-                    PathBuf::from(p)
-                } else {
-                    root.join(p)
-                };
-                to_posix_rel(root, &abs)
-            })
-            .collect();
-        if let Some(arr) = sess.get_mut("dirtyFiles").and_then(|v| v.as_array_mut()) {
-            arr.retain(|v| v.as_str().map(|s| !clean.contains(s)).unwrap_or(true));
+    mutate_single_session(root, session_id, |sess| {
+        if let Some(paths) = checked_paths {
+            let clean: HashSet<String> = paths
+                .iter()
+                .map(|p| {
+                    let abs = if Path::new(p).is_absolute() {
+                        PathBuf::from(p)
+                    } else {
+                        root.join(p)
+                    };
+                    to_posix_rel(root, &abs)
+                })
+                .collect();
+            if let Some(arr) = sess.get_mut("dirtyFiles").and_then(|v| v.as_array_mut()) {
+                arr.retain(|v| v.as_str().map(|s| !clean.contains(s)).unwrap_or(true));
+            }
+        } else {
+            sess.insert("dirtyFiles".to_string(), json!([]));
         }
-    } else {
-        sess.insert("dirtyFiles".to_string(), json!([]));
-    }
-    write_single_session(root, session_id, &val);
+    });
 }
 
 pub fn record_session_dispatch(
@@ -1913,8 +2028,9 @@ pub fn evaluate_main_stop_gate(
     }
 
     // Check UI_GATE: PASS claim vs actual evidence file if user prompt or frontend changes require visual gate
-    let claims_ui_gate = Regex::new(r"(?im)^\s*UI_GATE\s*:\s*PASS\b")
-        .unwrap()
+    static CLAIMS_UI_GATE_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let claims_ui_gate = CLAIMS_UI_GATE_RE
+        .get_or_init(|| Regex::new(r"(?im)^\s*UI_GATE\s*:\s*PASS\b").unwrap())
         .is_match(&stripped);
     if claims_ui_gate && frontend_edited {
         let mut ev_paths: Vec<String> = sess
@@ -1947,9 +2063,10 @@ pub fn evaluate_main_stop_gate(
         .get("todoOpenCount")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
+    static DECISION_INBOX_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let has_explicit_blocker = stripped.contains("[blocked]")
-        || Regex::new(r"(?im)^(?:#{1,3}\s*|\*\*)?Hộp thư Quyết định\b")
-            .unwrap()
+        || DECISION_INBOX_RE
+            .get_or_init(|| Regex::new(r"(?im)^(?:#{1,3}\s*|\*\*)?Hộp thư Quyết định\b").unwrap())
             .is_match(&stripped);
     let active_swarm = sess
         .get("activeSwarmWorkers")
@@ -1996,26 +2113,37 @@ pub fn check_subagent_stop_gate(
         return Some("[subagent-stop-gate] Verifier không được để lại file dirty.".to_string());
     }
     let stripped = strip_fenced_blocks(output_text);
-    let claims_ui = Regex::new(r"(?im)^\s*UI_GATE\s*:\s*PASS\b")
-        .unwrap()
+    static SUB_CLAIMS_UI_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let claims_ui = SUB_CLAIMS_UI_RE
+        .get_or_init(|| Regex::new(r"(?im)^\s*UI_GATE\s*:\s*PASS\b").unwrap())
         .is_match(&stripped);
     if claims_ui {
-        let ev_dir = root.join(".agent/reports/ui-evidence");
-        if !ev_dir.exists() {
+        let ev_paths = ui_evidence_files_present(root);
+        if ev_paths.is_empty() {
             return Some(
-                "[subagent-stop-gate] Chưa có bằng chứng trong `.agent/reports/ui-evidence/` cho `UI_GATE: PASS`."
+                "[subagent-stop-gate] Chưa có bằng chứng hợp lệ trong `.agent/reports/ui-evidence/` cho `UI_GATE: PASS`."
                     .to_string(),
             );
         }
+        if let Err(errs) = validate_ui_evidence_files(root, &ev_paths) {
+            return Some(format!(
+                "[subagent-stop-gate] Bằng chứng `UI_GATE: PASS` không hợp lệ: {}",
+                errs.join("; ")
+            ));
+        }
     }
     if matches!(agent_name, "frontend-specialist" | "backend-specialist") {
+        static SUB_INBOX_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        static SUB_EXEMPT_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
         let is_exempt = stripped.contains("[blocked]")
-            || Regex::new(r"(?im)^(?:#{1,3}\s*|\*\*)?Hộp thư Quyết định\b")
-                .unwrap()
+            || SUB_INBOX_RE
+                .get_or_init(|| Regex::new(r"(?im)^(?:#{1,3}\s*|\*\*)?Hộp thư Quyết định\b").unwrap())
                 .is_match(&stripped)
-            || stripped.contains("ngoài phạm vi")
-            || Regex::new(r"(?i)\[(?:blocked|partial|incomplete)\]|(?:^|\n)\s*(?:status|trạng thái)\s*:\s*(?:blocked|partial|incomplete)\b|\bout\s+of\s+scope\b")
-                .unwrap()
+            || SUB_EXEMPT_RE
+                .get_or_init(|| {
+                    Regex::new(r"(?i)\[(?:blocked|partial|incomplete|out[-_ ]of[-_ ]scope)\]|(?:^|\n)\s*(?:[-*]\s*)?\*{0,2}(?:status|trạng thái)\*{0,2}\s*:\s*(?:blocked|partial|incomplete|out[-_ ]of[-_ ]scope|ngoài\s+phạm\s+vi)\b")
+                        .unwrap()
+                })
                 .is_match(&stripped);
         if !is_exempt {
             let dirty_files: Vec<String> = sess
@@ -2376,8 +2504,16 @@ pub(crate) fn query_warm_lsp_check_on_port(
     if !any_ok_call {
         return Err(last_err.unwrap_or_else(|| "warm lsp no matching files".to_string()));
     }
+    if let Some(bucket_err) = &last_err {
+        merged_errors.push(json!({
+            "file": "",
+            "line": 0,
+            "severity": "error",
+            "message": bucket_err
+        }));
+    }
     Ok(json!({
-        "ok": merged_errors.is_empty() && total_checked > 0 && merged_warming.is_empty(),
+        "ok": merged_errors.is_empty() && total_checked > 0 && merged_warming.is_empty() && last_err.is_none(),
         "checked": total_checked,
         "warming": !merged_warming.is_empty(),
         "warmingFiles": merged_warming,
@@ -2422,7 +2558,8 @@ fn extract_staged_added_diff(root_s: &str, rel: &str) -> (String, HashSet<usize>
     let mut added_lines = Vec::new();
     let mut changed_lines = HashSet::new();
     let mut cur_new_line = 0usize;
-    let hunk_re = Regex::new(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@").unwrap();
+    static HUNK_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let hunk_re = HUNK_RE.get_or_init(|| Regex::new(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@").unwrap());
     for line in diff.lines() {
         if let Some(cap) = hunk_re.captures(line) {
             cur_new_line = cap.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
@@ -2886,6 +3023,78 @@ mod tests {
         record_session_check_outcome(&root, "s-ratchet", "cogain-fast verify", CheckOutcome::Passed);
         let sess = read_single_session(&root, "s-ratchet");
         assert_eq!(sess["dirtyFiles"], json!([]));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn proof_cannot_exceed_actual_coverage_and_concurrent_edits_linearizable() {
+        let root = temp_lifecycle_root("proof-linear");
+        fs::create_dir_all(root.join("frontend/bizdoc/src")).unwrap();
+        fs::create_dir_all(root.join("backend/src")).unwrap();
+        for i in 0..8 {
+            fs::write(root.join(format!("frontend/bizdoc/src/f{i}.tsx")), "export const x = 1;\n").unwrap();
+        }
+        fs::write(root.join("backend/src/Order.cs"), "public class Order {}\n").unwrap();
+
+        // 1. Out-of-repo brain artifact must NEVER pollute dirtyFiles or trigger concurrent warning
+        record_session_edit(&root, "s-brain", "/tmp/external-brain-artifact.md");
+        assert_eq!(read_single_session(&root, "s-brain")["dirtyFiles"], json!([]));
+
+        // 2. Linearizability: 8 parallel threads recording distinct edits on the same session must lose 0 updates
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let r_ref = &root;
+                s.spawn(move || {
+                    record_session_edit(r_ref, "s-conc", &format!("frontend/bizdoc/src/f{i}.tsx"));
+                });
+            }
+        });
+        let conc_sess = read_single_session(&root, "s-conc");
+        let dirty_arr = conc_sess["dirtyFiles"].as_array().unwrap();
+        assert_eq!(dirty_arr.len(), 8, "concurrent edits must not lose any dirtyFile: {dirty_arr:?}");
+        assert_eq!(conc_sess["editRevision"].as_u64(), Some(8));
+
+        // 3. BUG-01: verify --help, verify --ratchets-only, and verify --files f0.tsx must NOT clear f1..f7 or Order.cs!
+        record_session_edit(&root, "s-conc", "backend/src/Order.cs");
+        record_session_check_outcome(&root, "s-conc", "cogain-fast verify --help", CheckOutcome::Passed);
+        record_session_check_outcome(&root, "s-conc", "cogain-fast verify --ratchets-only", CheckOutcome::Passed);
+        assert_eq!(read_single_session(&root, "s-conc")["dirtyFiles"].as_array().unwrap().len(), 9);
+
+        record_session_check_outcome(
+            &root,
+            "s-conc",
+            "cogain-fast verify --files frontend/bizdoc/src/f0.tsx",
+            CheckOutcome::Passed,
+        );
+        let rem: Vec<String> = read_single_session(&root, "s-conc")["dirtyFiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        assert_eq!(rem.len(), 8, "scoped verify --files f0.tsx must leave the other 8 dirty files intact");
+        assert!(!rem.contains(&"frontend/bizdoc/src/f0.tsx".to_string()));
+        assert!(rem.contains(&"backend/src/Order.cs".to_string()));
+
+        // 4. BUG-06: normal completion phrase "không thay đổi ngoài phạm vi" must NOT bypass SubagentStop!
+        let gate_res = check_subagent_stop_gate(
+            &root,
+            "frontend-specialist",
+            "s-conc",
+            "Đã hoàn tất công việc, không thay đổi tệp nào ngoài phạm vi allowed_paths.",
+        );
+        assert!(
+            gate_res.is_some(),
+            "normal 'ngoài phạm vi' prose must NOT exempt unchecked dirty files!"
+        );
+        let blocked_res = check_subagent_stop_gate(
+            &root,
+            "frontend-specialist",
+            "s-conc",
+            "[blocked] Thiếu endpoint từ backend.",
+        );
+        assert!(blocked_res.is_none(), "explicit [blocked] marker must exempt stop gate");
 
         let _ = fs::remove_dir_all(&root);
     }

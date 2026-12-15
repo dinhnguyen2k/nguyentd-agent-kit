@@ -10,8 +10,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const TASK_CONTRACT_V1_REQUIRED_FIELDS: &[&str] = &[
     "contract_version",
@@ -496,50 +495,22 @@ pub fn update_gate_state<F, R>(state_path: &Path, initial: Option<Value>, f: F) 
 where
     F: FnOnce(&mut Value) -> Result<R, String>,
 {
-    if let Some(parent) = state_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let lock_dir = state_path.with_extension("json.lock");
-    let deadline = SystemTime::now()
-        .checked_add(Duration::from_secs(3))
-        .unwrap_or_else(SystemTime::now);
-    loop {
-        if fs::create_dir(&lock_dir).is_ok() {
-            break;
-        }
-        if let Ok(md) = fs::metadata(&lock_dir) {
-            if let Ok(mod_t) = md.modified() {
-                if SystemTime::now().duration_since(mod_t).unwrap_or_default()
-                    > Duration::from_secs(30)
-                {
-                    let _ = fs::remove_dir_all(&lock_dir);
-                    continue;
-                }
-            }
-        }
-        if SystemTime::now() >= deadline {
-            return Err(format!("Timeout acquiring gate lock {}", lock_dir.display()));
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
+    let lock_file = state_path.with_extension("json.lockfile");
+    let _guard = crate::common::acquire_file_lock(&lock_file, 3_000, 30_000)?;
 
-    let result = (|| {
-        let mut current: Value = match fs::read_to_string(state_path) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or_else(|_| initial.clone().unwrap_or_else(|| json!({}))),
-            Err(_) => initial.unwrap_or_else(|| json!({})),
-        };
-        let r = f(&mut current)?;
-        let tmp = state_path.with_extension(format!("json.{}.tmp", std::process::id()));
-        if let Ok(mut file) = OpenOptions::new().create_new(true).write(true).open(&tmp) {
-            let _ = file.write_all(serde_json::to_string_pretty(&current).unwrap().as_bytes());
-            let _ = file.write_all(b"\n");
-            let _ = fs::rename(&tmp, state_path);
+    let mut current: Value = match fs::read_to_string(state_path) {
+        Ok(s) => serde_json::from_str(&s)
+            .map_err(|e| format!("Corrupt gate state JSON {}: {e}", state_path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            initial.unwrap_or_else(|| json!({}))
         }
-        Ok(r)
-    })();
-
-    let _ = fs::remove_dir_all(&lock_dir);
-    result
+        Err(e) => return Err(format!("Read gate state {}: {e}", state_path.display())),
+    };
+    let r = f(&mut current)?;
+    let mut payload = serde_json::to_vec_pretty(&current).map_err(|e| e.to_string())?;
+    payload.push(b'\n');
+    crate::common::atomic_write_bytes(state_path, &payload)?;
+    Ok(r)
 }
 
 #[allow(dead_code)]

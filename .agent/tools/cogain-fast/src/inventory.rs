@@ -662,10 +662,62 @@ fn run_frontend_ux_drift(root: &Path, path_filter: Option<&str>) -> i32 {
     EXIT_OK
 }
 
+fn infer_symbol_from_target_path(raw: &str) -> Option<String> {
+    let base = raw.trim().trim_end_matches('/').rsplit('/').next()?;
+    if base.is_empty() {
+        return None;
+    }
+    let mut stem = base;
+    for ext in [
+        ".Import.cs",
+        ".Export.cs",
+        ".Designer.cs",
+        ".test.tsx",
+        ".test.ts",
+        ".spec.tsx",
+        ".spec.ts",
+        ".cs",
+        ".tsx",
+        ".ts",
+        ".proto",
+    ] {
+        if let Some(s) = stem.strip_suffix(ext) {
+            stem = s;
+            break;
+        }
+    }
+    let clean = stem.split('.').next().unwrap_or(stem).trim();
+    (!clean.is_empty() && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .then(|| clean.to_string())
+}
+
 fn run_callers(root: &Path, symbol: Option<&str>, path_filter: Option<&str>) -> i32 {
-    let Some(sym) = symbol.filter(|s| !s.trim().is_empty()) else {
-        eprintln!("✖ --mode callers bắt buộc truyền --symbol <Identifier>.");
+    let mut inferred_from_file_filter = false;
+    let sym_owned = match symbol.filter(|s| !s.trim().is_empty()) {
+        Some(s) => {
+            if s.contains('/') || s.ends_with(".cs") || s.ends_with(".ts") || s.ends_with(".tsx") {
+                infer_symbol_from_target_path(s)
+            } else {
+                Some(s.trim().to_string())
+            }
+        }
+        None => path_filter.and_then(|pf| {
+            if pf.ends_with(".cs") || pf.ends_with(".ts") || pf.ends_with(".tsx") || root.join(pf).is_file() {
+                inferred_from_file_filter = true;
+                infer_symbol_from_target_path(pf)
+            } else {
+                None
+            }
+        }),
+    };
+    let Some(sym) = sym_owned.as_deref().filter(|s| !s.is_empty()) else {
+        eprintln!("✖ --mode callers bắt buộc truyền --symbol <Identifier> (hoặc --target <File|Symbol>; khuyến nghị dùng `cogain-fast slice <Symbol>`).");
         return EXIT_FAIL;
+    };
+    let effective_path_filter = if inferred_from_file_filter {
+        None
+    } else {
+        path_filter
     };
     let escaped: String = sym
         .chars()
@@ -681,7 +733,7 @@ fn run_callers(root: &Path, symbol: Option<&str>, path_filter: Option<&str>) -> 
 
     let default_roots = ["backend/src", "backend/tests", "frontend"];
     let mut files: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(p) = path_filter {
+    if let Some(p) = effective_path_filter {
         files.extend(collect_files(&root.join(p), &[], false));
     } else {
         for r in default_roots {
@@ -948,6 +1000,13 @@ pub fn run(args: &[String]) -> i32 {
             "--symbol" if i + 1 < args.len() => {
                 i += 1;
                 symbol_arg = Some(args[i].clone());
+            }
+            "--target" if i + 1 < args.len() => {
+                i += 1;
+                let t = args[i].clone();
+                if symbol_arg.is_none() {
+                    symbol_arg = Some(t);
+                }
             }
             "--since" if i + 1 < args.len() => {
                 i += 1;
@@ -1266,6 +1325,28 @@ mod tests {
         ]));
         assert_eq!(code, EXIT_OK);
         assert_eq!(run_candidates(&tmp, None, 10, true), EXIT_OK);
+
+        // Replay OMP RegistryCacheHalving: `--mode callers --target <file.cs>` without `--symbol` must infer stem and succeed!
+        fs::create_dir_all(tmp.join("backend/src/Services/ServiceDesk")).unwrap();
+        fs::write(
+            tmp.join("backend/src/Services/ServiceDesk/SalesOrderRefSourceRegistry.cs"),
+            "public sealed class SalesOrderRefSourceRegistry {}\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("backend/src/Services/ServiceDesk/SalesOrderService.cs"),
+            "public class SalesOrderService { private readonly SalesOrderRefSourceRegistry _reg; }\n",
+        )
+        .unwrap();
+        let callers_rc = run(&s(&[
+            "--mode",
+            "callers",
+            "--target",
+            "backend/src/Services/ServiceDesk/SalesOrderRefSourceRegistry.cs",
+            "--root",
+            &root_str,
+        ]));
+        assert_eq!(callers_rc, EXIT_OK);
 
         let _ = fs::remove_dir_all(&tmp);
     }

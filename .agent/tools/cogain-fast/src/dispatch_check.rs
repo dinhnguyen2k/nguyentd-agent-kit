@@ -59,6 +59,228 @@ fn win_drive_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^[A-Za-z]:").unwrap())
 }
 
+fn scope_heading_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?im)^\s*(?:#{1,6}\s*|[-*]\s*)?\*{0,2}`?(?:allowed[ _-]?paths|phạm\s+vi\s*(?:đường\s+dẫn|tệp|file|sửa|ghi|thay\s+đổi)|chỉ\s+(?:được\s+)?(?:sửa|ghi|chạm)|target\s+files|files\s+to\s+(?:edit|modify|change))`?\*{0,2}\s*:?\s*(.*)$",
+        )
+        .unwrap()
+    })
+}
+
+fn scope_keyword_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\ballowed[ _-]?paths\b|\bcontract_ref:|phạm\s+vi\s*(?:đường\s+dẫn|tệp|file|sửa|ghi|thay\s+đổi)|chỉ\s+(?:được\s+)?(?:sửa|ghi|chạm)\s+trong|target\s+files|files\s+to\s+(?:edit|modify|change))",
+        )
+        .unwrap()
+    })
+}
+
+fn repo_path_token_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?:^|[\s`'x22(\[-])((?:backend|frontend)/[A-Za-z0-9_./*{}$-]{3,})").unwrap()
+    })
+}
+
+fn explicit_accept_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)(?:\bacceptance\b|tiêu\s+chí\s+nghiệm\s+thu)").unwrap())
+}
+
+fn semantic_accept_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:nghiệm\s+thu|kiểm\s+chứng|kiểm\s+tra\s+bắt\s+buộc|permitted[ _-]?checks|\bvalidation\s*:|bất\s+biến|\binvariants?\b|tiêu\s+chí|điều\s+kiện\s+hoàn\s+tất|definition\s+of\s+done|yêu\s+cầu\s+(?:thực\s+thi|thay\s+đổi|chi\s+tiết|kỹ\s+thuật)|các\s+bước\s+(?:bắt\s+buộc|thực\s+thi|cần\s+làm)|fast-build\.sh|fast-check\.sh|ci-parity\.sh|cogain-fast(?:\.sh)?\s+verify|cogain-lsp\s+check|lsp-cli\s+check|dotnet\s+(?:build|test)|vitest\s+run)",
+        )
+        .unwrap()
+    })
+}
+
+fn explicit_readonly_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\bchỉ\s+đọc\b|\bread[- ]only\b|vai\s+trò\s*:\s*(?:audit|review|research|chỉ\s+đọc)|cấm\s+sửa\s+(?:file|tệp|code|mã)\s*(?:$|[.,;\n!)])|không\s+(?:được\s+)?sửa\s+(?:file|tệp|code|mã)\s*(?:$|[.,;\n!)]))",
+        )
+        .unwrap()
+    })
+}
+
+fn coding_role_tag_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\[role:\s*(?:backend-specialist|frontend-specialist|test-author)\]")
+            .unwrap()
+    })
+}
+
+pub fn is_explicit_readonly_brief(text: &str) -> bool {
+    if coding_role_tag_re().is_match(text) || scope_heading_re().is_match(text) {
+        return false;
+    }
+    explicit_readonly_re().is_match(text)
+}
+
+fn clean_extracted_path_token(raw: &str) -> Option<String> {
+    let first = raw
+        .trim()
+        .trim_start_matches(|c: char| matches!(c, '-' | '*' | ' ' | '\t' | '`' | '"' | '\''))
+        .split(|c: char| matches!(c, '`' | '"' | '\'' | ' ' | '\t' | ')' | ']' | ';' | ','))
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(|c: char| matches!(c, ':' | '.' | ',' | ';'));
+    // Strip trailing `:line` like `seed.cjs:981` while preserving Windows drive (invalid anyway)
+    let without_line = match first.rsplit_once(':') {
+        Some((p, line_part))
+            if !p.is_empty() && line_part.chars().all(|c| c.is_ascii_digit() || c == '-') =>
+        {
+            p
+        }
+        _ => first,
+    };
+    let trimmed = without_line.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub fn extract_brief_paths(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(c) = allowed_block_re().captures(text) {
+        let raw_block = &c[1];
+        let bullets: Vec<String> = bullet_re()
+            .captures_iter(raw_block)
+            .filter_map(|m| clean_extracted_path_token(&m[1]))
+            .collect();
+        if !bullets.is_empty() {
+            for b in bullets {
+                if !out.contains(&b) {
+                    out.push(b);
+                }
+            }
+        } else {
+            for part in raw_block.replace(['[', ']'], "").split(',') {
+                if let Some(clean) = clean_extracted_path_token(part) {
+                    if !out.contains(&clean) {
+                        out.push(clean);
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        // Parse markdown heading block such as `### allowed_paths` or `### Allowed Paths` followed by `- backend/...`
+        let lines: Vec<&str> = text.lines().collect();
+        let mut idx = 0usize;
+        while idx < lines.len() {
+            if let Some(cap) = scope_heading_re().captures(lines[idx]) {
+                let inline_tail = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+                if !inline_tail.is_empty() && (inline_tail.contains('/') || inline_tail.contains('*')) {
+                    for part in inline_tail.replace(['[', ']'], "").split(',') {
+                        if let Some(clean) = clean_extracted_path_token(part) {
+                            if !out.contains(&clean) {
+                                out.push(clean);
+                            }
+                        }
+                    }
+                }
+                idx += 1;
+                while idx < lines.len() {
+                    let l = lines[idx].trim();
+                    if l.is_empty() {
+                        idx += 1;
+                        continue;
+                    }
+                    if l.starts_with('#') {
+                        break;
+                    }
+                    if l.starts_with('-') || l.starts_with('*') {
+                        if let Some(clean) = clean_extracted_path_token(l) {
+                            if (clean.contains('/') || clean.contains('*')) && !out.contains(&clean) {
+                                out.push(clean);
+                            }
+                        }
+                        idx += 1;
+                        continue;
+                    }
+                    break;
+                }
+                continue;
+            }
+            idx += 1;
+        }
+    }
+    if out.is_empty() {
+        for cap in repo_path_token_re().captures_iter(text) {
+            if let Some(clean) = clean_extracted_path_token(&cap[1]) {
+                // Exclude build/check runner scripts from counting as editable source path scope!
+                if matches!(
+                    clean.as_str(),
+                    "backend/fast-build.sh" | "frontend/fast-check.sh"
+                ) {
+                    continue;
+                }
+                if !out.contains(&clean) {
+                    out.push(clean);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn has_semantic_scope(text: &str) -> bool {
+    scope_keyword_re().is_match(text) || !extract_brief_paths(text).is_empty()
+}
+
+pub fn has_semantic_acceptance(text: &str) -> bool {
+    if let Some(m) = accept_inline_re().captures(text) {
+        let cleaned = m[1]
+            .trim_end_matches(|c| c == '*' || c == ' ' || c == '\t')
+            .trim();
+        if !cleaned.is_empty() {
+            return true;
+        }
+        if let Some(full) = m.get(0) {
+            let after = &text[full.end()..];
+            if let Some(nl) = next_line_accept_re().captures(after) {
+                if !nl[1].trim().is_empty() {
+                    return true;
+                }
+            }
+        }
+    }
+    let non_ws = text.chars().filter(|c| !c.is_whitespace()).count();
+    if explicit_accept_re().is_match(text) && non_ws >= 25 {
+        return true;
+    }
+    non_ws >= 45 && semantic_accept_re().is_match(text)
+}
+
+pub fn validate_coding_dispatch_brief_text(text: &str) -> Result<(), String> {
+    let has_scope = has_semantic_scope(text);
+    let has_acc = has_semantic_acceptance(text);
+    match (has_scope, has_acc) {
+        (true, true) => Ok(()),
+        (false, false) => Err(
+            "Giao việc cho specialist viết code cần ghi rõ phạm vi đường dẫn (`allowed_paths`, `contract_ref:` hoặc tệp `backend/...` / `frontend/...`) VÀ tiêu chí nghiệm thu / bất biến / lệnh kiểm chứng.".to_string()
+        ),
+        (false, true) => Err(
+            "Giao việc cho specialist viết code thiếu phạm vi đường dẫn (`allowed_paths`, `contract_ref:` hoặc danh sách tệp `backend/...` / `frontend/...`).".to_string()
+        ),
+        (true, false) => Err(
+            "Giao việc cho specialist viết code thiếu tiêu chí nghiệm thu / bất biến cần khóa / lệnh kiểm chứng (`acceptance`, `Bất biến`, `Kiểm chứng`, `fast-build.sh` / `fast-check.sh`).".to_string()
+        ),
+    }
+}
+
 struct Options {
     role: Option<String>,
     paths_a: Vec<String>,
@@ -402,37 +624,10 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
         if paths_a.is_empty() {
-            if let Some(c) = allowed_block_re().captures(&brief_text) {
-                let raw_block = &c[1];
-                let bullets: Vec<String> = bullet_re()
-                    .captures_iter(raw_block)
-                    .map(|m| m[1].replace(['`', '"', '\''], "").trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                if !bullets.is_empty() {
-                    paths_a = bullets;
-                } else {
-                    paths_a = raw_block
-                        .replace(['[', ']', '`', '"', '\''], "")
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                }
-            }
+            paths_a = extract_brief_paths(&brief_text);
         }
-        if let Some(m) = accept_inline_re().captures(&brief_text) {
-            let cleaned = m[1].trim_end_matches(|c| c == '*' || c == ' ' || c == '\t').trim();
-            if !cleaned.is_empty() {
-                has_acceptance = true;
-            } else if let Some(full) = m.get(0) {
-                let after = &brief_text[full.end()..];
-                if let Some(nl) = next_line_accept_re().captures(after) {
-                    if !nl[1].trim().is_empty() {
-                        has_acceptance = true;
-                    }
-                }
-            }
+        if !has_acceptance && has_semantic_acceptance(&brief_text) {
+            has_acceptance = true;
         }
     }
 

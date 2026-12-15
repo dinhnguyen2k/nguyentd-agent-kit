@@ -3,7 +3,7 @@
  * sang engine Rust tất định `cogain-fast hook omp-lifecycle` & `omp-dispatch`.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -47,7 +47,7 @@ function shouldRunToolResultHook(toolName: string, input: unknown): boolean {
 	}
 	if (toolName === "write") {
 		const p = typeof (input as { path?: unknown } | null)?.path === "string" ? String((input as { path: string }).path) : "";
-		return Boolean(p && !p.startsWith("agent://") && !p.startsWith("xd://"));
+		return Boolean(p && !/^[a-z][a-z0-9+.-]*:\/\//i.test(p));
 	}
 	return false;
 }
@@ -68,12 +68,14 @@ export default function workflowContext(pi: any): void {
 	let openTodoCount = 0;
 	let auditWaves = 0;
 	let askWarned = false;
+	let subBriefed = false;
 	const continuations = new Map<string, number>();
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	pi.on("before_agent_start", (event: any, ctx: any) => {
 		if (ctx.agent?.name === "advisor") return;
 		let warning = "";
+		let autoBrief = "";
 		if (ctx.agent?.kind === "main" && event.reason !== "revive" && typeof event.prompt === "string" && event.prompt.trim()) {
 			auditWaves = 0;
 			askWarned = false;
@@ -87,10 +89,33 @@ export default function workflowContext(pi: any): void {
 				});
 				if (res?.concurrentWarning) warning = res.concurrentWarning.trim();
 			}
+		} else if (ctx.agent?.kind === "sub" && event.reason !== "revive" && !subBriefed && typeof event.prompt === "string" && event.prompt.trim()) {
+			subBriefed = true;
+			const root = findRepoRoot(ctx.cwd);
+			if (root) {
+				let contractText = "";
+				try {
+					const localMatch = event.prompt.match(/local:\/\/([A-Za-z0-9_./-]+)/);
+					const sessFile = ctx.sessionManager?.getSessionFile?.();
+					if (localMatch && typeof sessFile === "string" && sessFile) {
+						const cand = join(dirname(sessFile), "local", localMatch[1]);
+						if (existsSync(cand)) contractText = readFileSync(cand, "utf8").slice(0, 16384);
+					}
+				} catch { /* ignore */ }
+				const res = callRustHook<{ briefing?: string }>(root, "omp-lifecycle", {
+					op: "subagent_brief",
+					cwd: ctx.cwd,
+					sessionId: ctx.sessionManager?.getSessionId?.() || "omp-sub",
+					agentName: ctx.agent?.name ?? "",
+					prompt: event.prompt,
+					...(contractText ? { contractText } : {}),
+				});
+				if (res?.briefing) autoBrief = res.briefing.trim();
+			}
 		}
 		if (event.reason === "revive") return;
 		const hasMarker = Array.isArray(event.systemPrompt) && event.systemPrompt.some((b: unknown) => typeof b === "string" && b.includes(LIFECYCLE_MARKER));
-		const extra = [...(hasMarker ? [] : [LIFECYCLE_BLOCK]), ...(warning ? [warning] : [])];
+		const extra = [...(hasMarker ? [] : [LIFECYCLE_BLOCK]), ...(warning ? [warning] : []), ...(autoBrief ? [autoBrief] : [])];
 		return extra.length > 0 ? { systemPrompt: [...(event.systemPrompt ?? []), ...extra] } : undefined;
 	});
 

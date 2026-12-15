@@ -3,7 +3,7 @@ use crate::common::{
     EXIT_OK, SCHEMA_VERSION,
 };
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Argument, CallExpression, Expression, ObjectPropertyKind, PropertyKey};
+use oxc_ast::ast::{Argument, CallExpression, Expression, ObjectPropertyKind};
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
@@ -17,15 +17,27 @@ const PRODUCER_HOOKS: &[&str] = &[
     "useQuery",
     "useInfiniteQuery",
     "useSuspenseQuery",
+    "useSuspenseInfiniteQuery",
+    "usePrefetchQuery",
+    "usePrefetchInfiniteQuery",
     "queryOptions",
     "infiniteQueryOptions",
+    "fetchQuery",
+    "fetchInfiniteQuery",
+    "prefetchQuery",
+    "prefetchInfiniteQuery",
+    "ensureQueryData",
+    "ensureInfiniteQueryData",
 ];
 const CONSUMER_METHODS: &[&str] = &[
     "invalidateQueries",
     "setQueryData",
+    "setQueriesData",
     "getQueryData",
+    "getQueriesData",
     "removeQueries",
     "refetchQueries",
+    "resetQueries",
     "cancelQueries",
 ];
 
@@ -39,7 +51,37 @@ struct QueryItem {
 }
 
 fn normalize_ws(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut out = String::with_capacity(s.len());
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    let mut prev_ws = false;
+    for ch in s.chars() {
+        if let Some(q) = in_quote {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        if matches!(ch, '\'' | '"' | '`') {
+            in_quote = Some(ch);
+            prev_ws = false;
+            out.push(ch);
+        } else if ch.is_whitespace() {
+            if !prev_ws && !out.is_empty() {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            prev_ws = false;
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
 }
 
 fn source_type_for_ts(path: &Path) -> SourceType {
@@ -59,34 +101,56 @@ struct GraphVisitor<'a> {
 }
 
 impl<'a> GraphVisitor<'a> {
-    fn extract_query_key(&self, arg: &Argument<'a>) -> Option<String> {
-        let raw = match arg {
+    fn extract_query_key(&self, arg: &Argument<'a>, is_consumer: bool) -> Option<String> {
+        let raw: String = match arg {
             Argument::ObjectExpression(obj) => {
-                let mut found = None;
+                let mut found_qk = None;
+                let mut found_pred = None;
+                let mut spreads = Vec::new();
                 for prop in &obj.properties {
-                    if let ObjectPropertyKind::ObjectProperty(p) = prop {
-                        let key_name = match &p.key {
-                            PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
-                            PropertyKey::StaticStringLiteral(s) => s.value.as_str(),
-                            _ => None,
-                        };
-                        if key_name == Some("queryKey") {
-                            let sp = p.value.span();
-                            found = Some(&self.src[sp.start as usize..sp.end as usize]);
-                            break;
+                    match prop {
+                        ObjectPropertyKind::ObjectProperty(p) => {
+                            let key_cow = p.key.static_name();
+                            let key_name = key_cow.as_ref().and_then(|n| n.as_str());
+                            if key_name == Some("queryKey") {
+                                let sp = p.value.span();
+                                found_qk = Some(self.src[sp.start as usize..sp.end as usize].to_string());
+                                break;
+                            } else if is_consumer && key_name == Some("predicate") {
+                                let sp = p.value.span();
+                                found_pred = Some(format!(
+                                    "<predicate:{}>",
+                                    &self.src[sp.start as usize..sp.end as usize]
+                                ));
+                            }
                         }
+                        ObjectPropertyKind::SpreadProperty(sp_prop) => {
+                            let sp = sp_prop.argument.span();
+                            spreads.push(format!("...{}", &self.src[sp.start as usize..sp.end as usize]));
+                        }
+                        _ => {}
                     }
                 }
-                found?
+                if let Some(qk) = found_qk {
+                    qk
+                } else if let Some(pred) = found_pred {
+                    pred
+                } else if !spreads.is_empty() {
+                    format!("{{ {} }}", spreads.join(", "))
+                } else if is_consumer && obj.properties.is_empty() {
+                    "*".to_string()
+                } else {
+                    return None;
+                }
             }
             _ => {
                 let sp = arg.span();
-                &self.src[sp.start as usize..sp.end as usize]
+                self.src[sp.start as usize..sp.end as usize].to_string()
             }
         };
-        let norm = normalize_ws(raw);
+        let norm = normalize_ws(&raw);
         if let Some(kf) = self.key_filter {
-            if !norm.to_lowercase().contains(kf) {
+            if norm != "*" && !norm.to_lowercase().contains(kf) {
                 return None;
             }
         }
@@ -104,8 +168,20 @@ impl<'a> Visit<'a> for GraphVisitor<'a> {
         if let Some(cname) = callee {
             let is_prod = PRODUCER_HOOKS.contains(&cname);
             let is_cons = !is_prod && CONSUMER_METHODS.contains(&cname);
-            if (is_prod || is_cons) && !it.arguments.is_empty() {
-                if let Some(qkey) = self.extract_query_key(&it.arguments[0]) {
+            if is_prod || is_cons {
+                let maybe_qkey = if it.arguments.is_empty() {
+                    if is_cons {
+                        match self.key_filter {
+                            Some(_) => Some("*".to_string()),
+                            None => Some("*".to_string()),
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    self.extract_query_key(&it.arguments[0], is_cons)
+                };
+                if let Some(qkey) = maybe_qkey {
                     let (line, _) = byte_offset_to_line_col(self.src, it.span.start as usize);
                     let item = QueryItem {
                         file: self.rel.to_string(),
@@ -131,7 +207,6 @@ fn contains_any_query_hint(text: &str) -> bool {
 }
 
 pub fn run(args: &[String]) -> i32 {
-    let want_json = args.iter().any(|a| a == "--json");
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
             "Cogain Query Key Family Graph CLI (Rust oxc AST, chỉ đọc)
@@ -149,13 +224,15 @@ Options:
         return EXIT_OK;
     }
 
+    let mut want_json = false;
     let mut path_arg = "frontend/shared/hooks".to_string();
     let mut key_filter: Option<String> = None;
     let mut root_arg: Option<String> = None;
+    let mut parse_err: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--json" => {}
+            "--json" => want_json = true,
             "--path" if i + 1 < args.len() => {
                 i += 1;
                 path_arg = args[i].clone();
@@ -169,29 +246,33 @@ Options:
                 root_arg = Some(args[i].clone());
             }
             other => {
-                let err = format!("Tham số không hợp lệ hoặc thiếu giá trị: {other}");
-                if want_json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&json!({
-                            "schema_version": SCHEMA_VERSION,
-                            "status": "invalid_args",
-                            "error": err,
-                            "scope": {},
-                            "findings": [],
-                            "changes": [],
-                            "skipped": [],
-                            "verification": { "status": "not_run" }
-                        }))
-                        .unwrap()
-                    );
-                } else {
-                    eprintln!("✖ {err}");
+                if parse_err.is_none() {
+                    parse_err = Some(format!("Tham số không hợp lệ hoặc thiếu giá trị: {other}"));
                 }
-                return EXIT_INVALID_ARGS;
             }
         }
         i += 1;
+    }
+    if let Some(err) = parse_err {
+        if want_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "schema_version": SCHEMA_VERSION,
+                    "status": "invalid_args",
+                    "error": err,
+                    "scope": {},
+                    "findings": [],
+                    "changes": [],
+                    "skipped": [],
+                    "verification": { "status": "not_run" }
+                }))
+                .unwrap()
+            );
+        } else {
+            eprintln!("✖ {err}");
+        }
+        return EXIT_INVALID_ARGS;
     }
 
     let root = match resolve_target_root(root_arg.as_deref()) {
@@ -226,19 +307,36 @@ Options:
         return EXIT_INVALID_ARGS;
     }
 
-    let files = collect_files(&scan_target, &[".ts", ".tsx"], true);
+    let files = collect_files(&scan_target, &[".ts", ".tsx", ".js", ".jsx", ".mts"], true);
     let key_ref = key_filter.as_deref();
 
-    let per_file: Vec<(Vec<QueryItem>, Vec<QueryItem>)> = files
+    let per_file: Vec<(Vec<QueryItem>, Vec<QueryItem>, Option<serde_json::Value>)> = files
         .par_iter()
         .filter_map(|file| {
-            let text = fs::read_to_string(file).ok()?;
+            let rel = to_posix_rel(&root, file);
+            let text = match fs::read_to_string(file) {
+                Ok(t) => t,
+                Err(e) => {
+                    return Some((
+                        Vec::new(),
+                        Vec::new(),
+                        Some(json!({ "file": rel, "reason": format!("read_error: {e}") })),
+                    ));
+                }
+            };
             if !contains_any_query_hint(&text) {
                 return None;
             }
-            let rel = to_posix_rel(&root, file);
             let alloc = Allocator::default();
             let parsed = Parser::new(&alloc, &text, source_type_for_ts(file)).parse();
+            let skip_note = if !parsed.diagnostics.is_empty() {
+                Some(json!({
+                    "file": rel,
+                    "reason": format!("syntax_errors: {}", parsed.diagnostics.len())
+                }))
+            } else {
+                None
+            };
             let mut visitor = GraphVisitor {
                 src: &text,
                 rel: &rel,
@@ -247,19 +345,23 @@ Options:
                 consumers: Vec::new(),
             };
             visitor.visit_program(&parsed.program);
-            if visitor.producers.is_empty() && visitor.consumers.is_empty() {
+            if visitor.producers.is_empty() && visitor.consumers.is_empty() && skip_note.is_none() {
                 None
             } else {
-                Some((visitor.producers, visitor.consumers))
+                Some((visitor.producers, visitor.consumers, skip_note))
             }
         })
         .collect();
 
     let mut producers = Vec::new();
     let mut consumers = Vec::new();
-    for (p, c) in per_file {
+    let mut skipped = Vec::new();
+    for (p, c, sk) in per_file {
         producers.extend(p);
         consumers.extend(c);
+        if let Some(s) = sk {
+            skipped.push(s);
+        }
     }
     producers.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
     consumers.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
@@ -274,7 +376,7 @@ Options:
         },
         "findings": [{ "producers": producers, "consumers": consumers }],
         "changes": [],
-        "skipped": [],
+        "skipped": skipped,
         "verification": { "status": "static_ast_read" }
     });
     if want_json {
@@ -293,4 +395,36 @@ Options:
         }
     }
     EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_string_literal_spaces_and_captures_global_predicate_and_spread() {
+        assert_eq!(normalize_ws("[\n  'a  b',\n  id\n]"), "[ 'a  b', id ]");
+        let src = r#"
+            useQuery({ ...orderQueryOptions(id), enabled: true });
+            useSuspenseInfiniteQuery({ "queryKey": ['sales-orders', filter] });
+            queryClient.invalidateQueries();
+            queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] === 'sales-orders' });
+        "#;
+        let alloc = Allocator::default();
+        let parsed = Parser::new(&alloc, src, SourceType::tsx()).parse();
+        let mut v = GraphVisitor {
+            src,
+            rel: "sample.tsx",
+            key_filter: None,
+            producers: Vec::new(),
+            consumers: Vec::new(),
+        };
+        v.visit_program(&parsed.program);
+        assert_eq!(v.producers.len(), 2);
+        assert_eq!(v.producers[0].query_key, "{ ...orderQueryOptions(id) }");
+        assert_eq!(v.producers[1].query_key, "['sales-orders', filter]");
+        assert_eq!(v.consumers.len(), 2);
+        assert_eq!(v.consumers[0].query_key, "*");
+        assert!(v.consumers[1].query_key.starts_with("<predicate:"));
+    }
 }

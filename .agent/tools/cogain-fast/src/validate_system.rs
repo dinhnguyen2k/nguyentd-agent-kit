@@ -4233,41 +4233,126 @@ fn validate_ast_ratchets_and_agy_tools(ctx: &mut ValidatorCtx) {
     let reg_path = ctx.root.join(".agent/contracts/agent-registry.json");
     if let Ok(raw) = fs::read_to_string(&reg_path) {
         if let Ok(reg) = serde_json::from_str::<Value>(&raw) {
-            if let Some(agents_map) = reg.get("agents").and_then(|v| v.as_object()) {
-                for (agent_name, cfg) in agents_map {
-                    let agy_header = ctx
-                        .root
-                        .join(".agent/harness/agy/agents")
-                        .join(format!("{agent_name}.md"));
-                    if !agy_header.is_file() {
-                        continue;
+            let mut agent_entries: Vec<(String, Value)> = Vec::new();
+            if let Some(arr) = reg.get("agents").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(n) = item.get("name").and_then(|v| v.as_str()) {
+                        agent_entries.push((n.to_string(), item.clone()));
                     }
-                    let Ok(hdr) = fs::read_to_string(&agy_header) else {
-                        continue;
-                    };
-                    let has_writes = cfg
-                        .get("write_paths")
-                        .and_then(|v| v.as_array())
-                        .map(|a| !a.is_empty())
-                        .unwrap_or(false);
-                    if has_writes {
-                        for req_tool in ["read_file", "edit_file", "write_file", "run_command"] {
-                            if !hdr.contains(req_tool) {
-                                ctx.errors.push(format!(
-                                    ".agent/harness/agy/agents/{agent_name}.md: INV-01 vi phạm - coding specialist thiếu tool '{req_tool}' trong frontmatter tools:"
-                                ));
-                            }
+                }
+            } else if let Some(map) = reg.get("agents").and_then(|v| v.as_object()) {
+                for (n, item) in map {
+                    agent_entries.push((n.clone(), item.clone()));
+                }
+            }
+            for (agent_name, cfg) in agent_entries {
+                let agy_header = ctx
+                    .root
+                    .join(".agent/harness/agy/agents")
+                    .join(format!("{agent_name}.md"));
+                if !agy_header.is_file() {
+                    continue;
+                }
+                let Ok(hdr) = fs::read_to_string(&agy_header) else {
+                    continue;
+                };
+                let has_writes = cfg
+                    .get("write_paths")
+                    .and_then(|v| v.as_array())
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false);
+                if has_writes {
+                    for req_tool in ["read_file", "edit_file", "write_file", "run_command"] {
+                        if !hdr.contains(req_tool) {
+                            ctx.errors.push(format!(
+                                ".agent/harness/agy/agents/{agent_name}.md: INV-01 vi phạm - coding specialist thiếu tool '{req_tool}' trong frontmatter tools:"
+                            ));
                         }
-                    } else {
-                        for forbidden_tool in ["edit_file", "write_file"] {
-                            if hdr.contains(forbidden_tool) {
-                                ctx.errors.push(format!(
-                                    ".agent/harness/agy/agents/{agent_name}.md: INV-01 vi phạm - read-only specialist không được khai báo '{forbidden_tool}'"
-                                ));
+                    }
+                } else {
+                    for forbidden_tool in ["edit_file", "write_file"] {
+                        if hdr.contains(forbidden_tool) {
+                            ctx.errors.push(format!(
+                                ".agent/harness/agy/agents/{agent_name}.md: INV-01 vi phạm - read-only specialist không được khai báo '{forbidden_tool}'"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. INV-100X-05: Hiệu chuẩn 0% dương tính giả (Zero False-Positives) của ast-ratchets.json trên toàn bộ shared platform exemplars
+    let ex_path = ctx.root.join(".agent/contracts/archetype-exemplars.json");
+    if ex_path.is_file() {
+        if let (Ok(ex_raw), Ok(suite)) = (
+            fs::read_to_string(&ex_path),
+            crate::transforms::load_ratchet_suite(&ctx.root),
+        ) {
+            if let Ok(ex_json) = serde_json::from_str::<Value>(&ex_raw) {
+                let mut shared_exemplars: BTreeSet<String> = BTreeSet::new();
+                if let Some(archs) = ex_json.get("archetypes").and_then(|v| v.as_object()) {
+                    for (_k, arch) in archs {
+                        for field in ["backend_exemplars", "frontend_exemplars"] {
+                            if let Some(arr) = arch.get(field).and_then(|v| v.as_array()) {
+                                for item in arr.iter().filter_map(|x| x.as_str()) {
+                                    if item.starts_with("frontend/shared/")
+                                        || item.starts_with("backend/src/BuildingBlocks/")
+                                    {
+                                        shared_exemplars.insert(item.to_string());
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                for rel in shared_exemplars {
+                    let abs = ctx.root.join(&rel);
+                    if !abs.is_file() {
+                        continue;
+                    }
+                    let Ok(content) = fs::read_to_string(&abs) else {
+                        continue;
+                    };
+                    let ext = abs.extension().and_then(|s| s.to_str()).unwrap_or("");
+                    for rule in &suite.rules {
+                        let lang_ok = match rule.lang.as_str() {
+                            "cs" => ext == "cs",
+                            "ts" => ext == "ts" || ext == "tsx",
+                            "tsx" => ext == "tsx",
+                            _ => false,
+                        };
+                        if !lang_ok {
+                            continue;
+                        }
+                        if !rule.path_contains.is_empty()
+                            && !rule.path_contains.iter().any(|p| rel.contains(p))
+                        {
+                            continue;
+                        }
+                        if rule.exclude_contains.iter().any(|p| rel.contains(p)) {
+                            continue;
+                        }
+                        if !crate::transforms::evaluate_ratchet_on_text(rule, &content) {
+                            ctx.errors.push(format!(
+                                ".agent/contracts/ast-ratchets.json: INV-100X-05 vi phạm - rule '{}' báo lỗi giả (false positive) trên shared platform exemplar '{}'",
+                                rule.id, rel
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. INV-100X-06: Cấm tái xuất hiện thông báo hướng dẫn `swarm add` trong guard.rs
+    let guard_rs = ctx.root.join(".agent/tools/cogain-fast/src/guard.rs");
+    if guard_rs.is_file() {
+        if let Ok(g_txt) = fs::read_to_string(&guard_rs) {
+            if g_txt.contains("qua `swarm add`") {
+                ctx.errors.push(
+                    ".agent/tools/cogain-fast/src/guard.rs: INV-100X-06 vi phạm - thông báo lỗi guard không được hướng dẫn `swarm add` (phải dùng `invoke_subagent`)".to_string()
+                );
             }
         }
     }
@@ -4665,6 +4750,98 @@ mod tests {
             green_ctx.errors.is_empty(),
             "GREEN state must pass with 0 errors, got: {:?}",
             green_ctx.errors
+        );
+    }
+
+    #[test]
+    fn inv01_catches_array_registry_missing_write_tool_and_inv100x05_catches_exemplar_false_positive() {
+        let g = TempDirGuard::new("cogain-val-inv01-05-").unwrap();
+        let root = g.path();
+        fs::create_dir_all(root.join(".agent/contracts")).unwrap();
+        fs::create_dir_all(root.join(".agent/harness/agy/agents")).unwrap();
+        fs::create_dir_all(root.join("frontend/shared/hooks")).unwrap();
+
+        // Populate 20 valid baseline rules + 1 broken rule that falsely flags a shared exemplar
+        let mut rules = Vec::new();
+        for idx in 0..19 {
+            rules.push(json!({
+                "id": format!("R-BASE-{idx:02}"),
+                "source_ref": "ERRORS.md#BASE",
+                "layer": "L2",
+                "lang": "ts",
+                "path_contains": ["frontend/"],
+                "exclude_contains": [],
+                "forbidden_pattern": "FORBIDDEN_TOKEN_XYZ",
+                "message": "sample",
+                "red_snippet": "const x = FORBIDDEN_TOKEN_XYZ;",
+                "green_snippet": "const x = 1;"
+            }));
+        }
+        rules.push(json!({
+            "id": "R-BOGUS-SHARED-FP",
+            "source_ref": "ERRORS.md#E15",
+            "layer": "L2",
+            "lang": "ts",
+            "path_contains": ["frontend/"],
+            "exclude_contains": [],
+            "required_when_pattern": "export\\s+function\\s+useSharedSample",
+            "required_pattern": "NON_EXISTENT_FIELD_NAME",
+            "message": "bogus rule",
+            "red_snippet": "export function useSharedSample() {}",
+            "green_snippet": "export function useSharedSample() { const NON_EXISTENT_FIELD_NAME = 1; }"
+        }));
+        fs::write(
+            root.join(".agent/contracts/ast-ratchets.json"),
+            serde_json::to_string_pretty(&json!({ "schema_version": 1, "rules": rules })).unwrap(),
+        )
+        .unwrap();
+
+        // JSON Array `agents: [...]` matching real agent-registry.json schema!
+        fs::write(
+            root.join(".agent/contracts/agent-registry.json"),
+            serde_json::to_string_pretty(&json!({
+                "agents": [
+                    { "name": "backend-specialist", "write_paths": ["backend/src/**"] }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        // RED: backend-specialist missing `edit_file` and `write_file`
+        fs::write(
+            root.join(".agent/harness/agy/agents/backend-specialist.md"),
+            "---\nname: backend-specialist\nsubagent: true\ntools: [read_file, run_command]\n---\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("frontend/shared/hooks/use-shared-sample.ts"),
+            "export function useSharedSample() { return 42; }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".agent/contracts/archetype-exemplars.json"),
+            serde_json::to_string_pretty(&json!({
+                "archetypes": {
+                    "sample": {
+                        "frontend_exemplars": ["frontend/shared/hooks/use-shared-sample.ts"]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut red_ctx = ValidatorCtx::new(root);
+        validate_ast_ratchets_and_agy_tools(&mut red_ctx);
+        assert!(
+            red_ctx.errors.iter().any(|e| e.contains("INV-01 vi phạm")),
+            "INV-01 must catch missing edit_file on JSON array agents registry: {:?}",
+            red_ctx.errors
+        );
+        assert!(
+            red_ctx.errors.iter().any(|e| e.contains("INV-100X-05 vi phạm")),
+            "INV-100X-05 must catch false positive on shared platform exemplar: {:?}",
+            red_ctx.errors
         );
     }
 }

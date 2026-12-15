@@ -1236,7 +1236,20 @@ fn parse_css_scopes(css_text: &str) -> (Vec<String>, Vec<CssScope>) {
             }
             cur += 1;
         }
-        let body = &cleaned[brace_open + 1..cur.saturating_sub(1)];
+        let body_end = if depth == 0 {
+            cur.saturating_sub(1)
+        } else {
+            cur
+        };
+        let mut safe_end = body_end.min(bytes.len());
+        while safe_end > brace_open + 1 && !cleaned.is_char_boundary(safe_end) {
+            safe_end -= 1;
+        }
+        let body = if brace_open + 1 <= safe_end {
+            &cleaned[brace_open + 1..safe_end]
+        } else {
+            ""
+        };
         let mut vars: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
         for vm in var_re.captures_iter(body) {
             let k = vm[1].trim().to_string();
@@ -1464,6 +1477,9 @@ fn inspect_app_palette(app_filter: Option<&str>, root: &Path) -> Value {
 fn parse_css_srgb(raw: &str) -> Option<(f64, f64, f64)> {
     let s = raw.trim().to_ascii_lowercase();
     if let Some(hex) = s.strip_prefix('#') {
+        if !hex.is_ascii() {
+            return None;
+        }
         if hex.len() == 3 {
             let r = u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()? as f64 / 255.0;
             let g = u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()? as f64 / 255.0;
@@ -2400,5 +2416,14 @@ mod combobox_code_name_label_tests {
         assert_eq!(count_findings("frontend/app/form.tsx", "const option = { label: `${item.code} - unavailable` };"), 0);
         assert_eq!(count_findings("frontend/app/form.tsx", "const text = [item.code, item.name].join(' - ');"), 0);
         assert_eq!(count_findings("backend/tools/script.ts", "const option = { label: `${item.code} - ${item.name}` };"), 0);
+    }
+
+    #[test]
+    fn css_and_hex_parsers_never_panic_on_truncated_vietnamese_utf8() {
+        let (_imports, scopes) = super::parse_css_scopes(":root { --label: Đ");
+        assert!(scopes.len() <= 1);
+        assert_eq!(super::parse_css_srgb("#Đa"), None);
+        assert_eq!(super::parse_css_srgb("#ệ"), None);
+        assert!(super::parse_css_srgb("#fff").is_some());
     }
 }

@@ -3,11 +3,14 @@ use regex::{Regex, RegexBuilder};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const EXIT_OK: i32 = 0;
@@ -31,6 +34,18 @@ pub fn resolve_target_root(explicit_root: Option<&str>) -> Result<PathBuf, (Stri
         return fs::canonicalize(&candidate)
             .map_err(|e| (format!("Lỗi đọc --root: {e}"), EXIT_INVALID_ARGS));
     }
+    let cwd = std::env::current_dir().map_err(|e| (e.to_string(), EXIT_FAIL))?;
+    // Fast O(depth) in-memory parent walk (~4µs vs ~8,000µs fork+exec `git rev-parse`)
+    let mut cur = cwd.as_path();
+    for _ in 0..32 {
+        if cur.join(".git").exists() || cur.join(".agent/contracts/agent-registry.json").exists() {
+            if let Ok(canon) = fs::canonicalize(cur) {
+                return Ok(canon);
+            }
+        }
+        let Some(parent) = cur.parent() else { break };
+        cur = parent;
+    }
     if let Ok(out) = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()
@@ -44,7 +59,6 @@ pub fn resolve_target_root(explicit_root: Option<&str>) -> Result<PathBuf, (Stri
             }
         }
     }
-    let cwd = std::env::current_dir().map_err(|e| (e.to_string(), EXIT_FAIL))?;
     fs::canonicalize(&cwd).map_err(|e| (e.to_string(), EXIT_FAIL))
 }
 
@@ -72,7 +86,10 @@ pub fn lexically_normalize(path: &Path) -> PathBuf {
 }
 
 pub fn byte_offset_to_line_col(text: &str, byte_offset: usize) -> (usize, usize) {
-    let clamped = byte_offset.min(text.len());
+    let mut clamped = byte_offset.min(text.len());
+    while clamped > 0 && !text.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
     let slice = &text.as_bytes()[..clamped];
     let mut line = 1usize;
     let mut last_nl = 0usize;
@@ -108,14 +125,28 @@ pub fn collect_files(target: &Path, extensions: &[&str], skip_dts: bool) -> Vec<
         return Vec::new();
     }
     if target.is_file() {
-        return vec![target.to_path_buf()];
+        let keep = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|name| {
+                (!skip_dts || !name.ends_with(".d.ts"))
+                    && (extensions.is_empty() || extensions.iter().any(|ext| name.ends_with(ext)))
+            })
+            .unwrap_or(false);
+        return if keep {
+            vec![target.to_path_buf()]
+        } else {
+            Vec::new()
+        };
     }
+    let threads = rayon::current_num_threads().clamp(2, 8);
     let mut builder = WalkBuilder::new(target);
     builder
         .hidden(false)
         .git_ignore(false)
         .git_global(false)
         .git_exclude(false)
+        .threads(threads)
         .filter_entry(|e| {
             if let Some(name) = e.file_name().to_str() {
                 if e.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
@@ -125,23 +156,125 @@ pub fn collect_files(target: &Path, extensions: &[&str], skip_dts: bool) -> Vec<
             true
         });
 
-    let mut out = Vec::new();
-    for entry in builder.build().flatten() {
-        if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
-            continue;
-        }
-        let path = entry.into_path();
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if skip_dts && name.ends_with(".d.ts") {
-                continue;
+    let out_mutex: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    builder.build_parallel().run(|| {
+        let out_ref = &out_mutex;
+        Box::new(move |res| {
+            let Ok(entry) = res else {
+                return ignore::WalkState::Continue;
+            };
+            if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+                return ignore::WalkState::Continue;
             }
-            if extensions.is_empty() || extensions.iter().any(|ext| name.ends_with(ext)) {
-                out.push(path);
+            let path = entry.into_path();
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if skip_dts && name.ends_with(".d.ts") {
+                    return ignore::WalkState::Continue;
+                }
+                if extensions.is_empty() || extensions.iter().any(|ext| name.ends_with(ext)) {
+                    if let Ok(mut guard) = out_ref.lock() {
+                        guard.push(path);
+                    }
+                }
+            }
+            ignore::WalkState::Continue
+        })
+    });
+    let mut out = out_mutex.into_inner().unwrap_or_default();
+    out.sort();
+    out
+}
+
+pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
+    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("state.json");
+    let tmp = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+    let mut f = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp)
+        .map_err(|e| format!("open tmp {}: {e}", tmp.display()))?;
+    if let Err(e) = f.write_all(bytes).and_then(|_| f.flush()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write tmp {}: {e}", tmp.display()));
+    }
+    drop(f);
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("rename {} -> {}: {e}", tmp.display(), path.display()));
+    }
+    Ok(())
+}
+
+pub struct FileLockGuard {
+    lock_path: PathBuf,
+}
+
+impl Drop for FileLockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+pub fn acquire_file_lock(lock_path: &Path, timeout_ms: u64, stale_ms: u64) -> Result<FileLockGuard, String> {
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(50));
+    let my_pid = std::process::id();
+    loop {
+        match OpenOptions::new().create_new(true).write(true).open(lock_path) {
+            Ok(mut f) => {
+                let _ = write!(f, "{my_pid}");
+                return Ok(FileLockGuard {
+                    lock_path: lock_path.to_path_buf(),
+                });
+            }
+            Err(_) => {
+                // Reclaim stale lock if holder PID is dead or lock file mtime exceeds stale_ms
+                let is_stale = fs::read_to_string(lock_path)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .map(|holder_pid| holder_pid != my_pid && !is_pid_alive(holder_pid))
+                    .unwrap_or(false)
+                    || fs::metadata(lock_path)
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.elapsed().ok())
+                        .map(|age| age > Duration::from_millis(stale_ms.max(1_000)))
+                        .unwrap_or(false);
+                if is_stale {
+                    let _ = fs::remove_file(lock_path);
+                }
+                if Instant::now() >= deadline {
+                    return Err(format!("Timeout acquiring lock {}", lock_path.display()));
+                }
+                thread::sleep(Duration::from_millis(5));
             }
         }
     }
-    out.sort();
-    out
 }
 
 pub fn canonical_json(val: &Value) -> String {
@@ -456,6 +589,26 @@ mod common_tests {
         let rotated = dir.join("events.jsonl.1");
         assert!(rotated.exists());
         assert_eq!(fs::read_to_string(&file).unwrap().trim(), "third");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arbitrary_utf8_never_panics_and_locks_reclaim_stale() {
+        let sample = "Đơn hàng công trình ệ ă ơ 🚀\nDòng 2: kiểm thử tiếng Việt";
+        for offset in 0..=(sample.len() + 8) {
+            let (line, col) = byte_offset_to_line_col(sample, offset);
+            assert!(line >= 1 && col >= 1);
+        }
+
+        let dir = std::env::temp_dir().join(format!("cogain-lock-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let lock_file = dir.join("test.lock");
+        // Write a guaranteed non-existent dead PID
+        fs::write(&lock_file, "999999999").unwrap();
+        let guard = acquire_file_lock(&lock_file, 300, 10_000).expect("dead PID lock must be reclaimed");
+        drop(guard);
+        assert!(!lock_file.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -81,8 +81,11 @@ struct CompiledGroup {
 #[derive(Clone, Debug)]
 struct RegistryCache {
     mtime_ms: u128,
+    allowlist_mtime_ms: u128,
     raw: Value,
     groups: HashMap<String, CompiledGroup>,
+    r10_rules: Vec<R10Rule>,
+    disk_allowlist: Vec<Value>,
 }
 
 static REGISTRY_CACHE: OnceLock<Mutex<HashMap<PathBuf, RegistryCache>>> = OnceLock::new();
@@ -121,13 +124,61 @@ fn build_compiled_group(val: &Value, group: &str) -> CompiledGroup {
     }
 }
 
+fn parse_r10_rules_from_registry(registry: &Value) -> Vec<R10Rule> {
+    let mut rules: Vec<R10Rule> = Vec::new();
+    if let Some(arr) = registry
+        .pointer("/enforcement/rules/code_conventions/checks")
+        .and_then(|v| v.as_array())
+    {
+        for item in arr {
+            let raw_id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let pattern = item.get("pattern").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if raw_id.is_empty() || pattern.is_empty() {
+                continue;
+            }
+            let id = if raw_id.starts_with("R10-") {
+                raw_id.to_string()
+            } else {
+                format!("R10-{raw_id}")
+            };
+            let to_globs = |k: &str| -> Vec<String> {
+                item.get(k)
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default()
+            };
+            let mut path_globs = to_globs("path_globs");
+            if path_globs.is_empty() {
+                path_globs = to_globs("applies_to");
+            }
+            let mode = item
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("deny")
+                .to_ascii_lowercase();
+            rules.push(R10Rule {
+                id,
+                path_globs,
+                exclude_globs: to_globs("exclude_globs"),
+                message: item.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                pattern,
+                flags: item.get("flags").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                mode,
+            });
+        }
+    }
+    rules
+}
+
 fn load_registry_cached(root: &Path) -> Option<RegistryCache> {
     let reg_path = root.join(REGISTRY_REL);
     let mtime = file_mtime_ms(&reg_path)?;
+    let allow_path = root.join(ALLOWLIST_REL);
+    let allow_mtime = file_mtime_ms(&allow_path).unwrap_or(0);
     let mutex = REGISTRY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = mutex.lock() {
         if let Some(hit) = guard.get(&reg_path) {
-            if hit.mtime_ms == mtime {
+            if hit.mtime_ms == mtime && hit.allowlist_mtime_ms == allow_mtime {
                 return Some(hit.clone());
             }
         }
@@ -146,10 +197,19 @@ fn load_registry_cached(root: &Path) -> Option<RegistryCache> {
     ] {
         groups.insert(g.to_string(), build_compiled_group(&val, g));
     }
+    let r10_rules = parse_r10_rules_from_registry(&val);
+    let disk_allowlist = fs::read_to_string(&allow_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("entries").and_then(|e| e.as_array()).cloned())
+        .unwrap_or_default();
     let entry = RegistryCache {
         mtime_ms: mtime,
+        allowlist_mtime_ms: allow_mtime,
         raw: val,
         groups,
+        r10_rules,
+        disk_allowlist,
     };
     if let Ok(mut guard) = mutex.lock() {
         guard.insert(reg_path, entry.clone());
@@ -221,15 +281,26 @@ fn glob_to_regex(glob: &str) -> Result<Regex, regex::Error> {
 }
 
 fn glob_matches(glob: &str, rel_path: &str) -> bool {
+    glob_matches_bounded(glob, rel_path, 0)
+}
+
+fn glob_matches_bounded(glob: &str, rel_path: &str, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
     let rel = normalize_slash(rel_path).trim_start_matches("./").to_string();
     let clean_glob = glob.trim_start_matches("./");
     if let (Some(l), Some(r)) = (clean_glob.find('{'), clean_glob.find('}')) {
         if l < r {
             let prefix = &clean_glob[..l];
             let suffix = &clean_glob[r + 1..];
-            for opt in clean_glob[l + 1..r].split(',') {
+            let opts: Vec<&str> = clean_glob[l + 1..r].split(',').collect();
+            if opts.len() > 24 {
+                return false;
+            }
+            for opt in opts {
                 let expanded = format!("{prefix}{opt}{suffix}");
-                if glob_matches(&expanded, &rel) {
+                if glob_matches_bounded(&expanded, &rel, depth + 1) {
                     return true;
                 }
             }
@@ -457,11 +528,14 @@ fn expand_tilde_and_env(raw: &str) -> String {
 }
 
 fn header_executes_shell(before_heredoc: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
     let last_line = before_heredoc.rsplit('\n').next().unwrap_or(before_heredoc);
-    let re = Regex::new(
-        r"(?i)(?:^|[;&|`(]|\|\s*)\s*(?:env\s+)?(?:bash|sh|zsh|dash|python[23]?|node|perl|ruby|pwsh)\b",
-    )
-    .unwrap();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:^|[;&|`(]|\|\s*)\s*(?:env\s+)?(?:bash|sh|zsh|dash|python[23]?|node|perl|ruby|pwsh)\b",
+        )
+        .unwrap()
+    });
     re.is_match(last_line)
 }
 
@@ -520,11 +594,15 @@ pub fn strip_heredoc_data_bodies(command: &str) -> String {
                     if let Some(nl_rel) = command[cur..].find('\n') {
                         let line_end = cur + nl_rel;
                         let header_segment = &command[pos..line_end];
-                        let piped_to_shell = Regex::new(
-                            r"(?i)\|\s*(?:bash|sh|zsh|dash|python[23]?|node|perl|ruby|pwsh)\b",
-                        )
-                        .unwrap()
-                        .is_match(&command[cur..line_end]);
+                        static PIPED_SHELL_RE: OnceLock<Regex> = OnceLock::new();
+                        let piped_to_shell = PIPED_SHELL_RE
+                            .get_or_init(|| {
+                                Regex::new(
+                                    r"(?i)\|\s*(?:bash|sh|zsh|dash|python[23]?|node|perl|ruby|pwsh)\b",
+                                )
+                                .unwrap()
+                            })
+                            .is_match(&command[cur..line_end]);
                         if header_executes_shell(header_segment) || piped_to_shell {
                             // Keep executable shell heredoc body intact so R1/R8 inspect it!
                             out.push_str(&command[pos..start + 2]);
@@ -910,13 +988,23 @@ fn resolve_role(
 
 fn parse_ymd_end_secs(ymd: &str) -> Option<u64> {
     let parts: Vec<&str> = ymd.trim().split('-').collect();
-    if parts.len() != 3 {
+    if parts.len() != 3 || parts[0].len() != 4 {
         return None;
     }
     let y: i64 = parts[0].parse().ok()?;
     let m: i64 = parts[1].parse().ok()?;
     let d: i64 = parts[2].parse().ok()?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) {
+        return None;
+    }
+    let is_leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+    let max_day = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if is_leap { 29 } else { 28 },
+        _ => return None,
+    };
+    if !(1..=max_day).contains(&d) {
         return None;
     }
     let y_adj = if m <= 2 { y - 1 } else { y };
@@ -926,6 +1014,9 @@ fn parse_ymd_end_secs(ymd: &str) -> Option<u64> {
     let doy = (153 * m_adj + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
+    if days < 0 {
+        return None;
+    }
     Some(((days + 1) as u64).saturating_mul(86400).saturating_sub(1))
 }
 
@@ -950,8 +1041,12 @@ fn check_allowlist_entries(
         if matched_rule != Some(rule_id) && entry_rule_short != Some(short_rule) {
             continue;
         }
-        if let Some(exp) = entry.get("expires_at").and_then(|v| v.as_str()) {
-            if let Some(exp_secs) = parse_ymd_end_secs(exp) {
+        if let Some(exp_val) = entry.get("expires_at") {
+            if !exp_val.is_null() {
+                let Some(exp_secs) = exp_val.as_str().and_then(parse_ymd_end_secs) else {
+                    // Fail-closed: expires_at sai định dạng/trước 1970/ngày không tồn tại (2026-02-31) -> từ chối miễn trừ
+                    continue;
+                };
                 if today_secs > exp_secs {
                     continue;
                 }
@@ -988,8 +1083,7 @@ fn check_allowlist_entries(
 }
 
 fn is_allowlisted(
-    target_root: &Path,
-    registry: &Value,
+    reg_cache: &RegistryCache,
     options: &GuardOptions,
     rule_id: &str,
     rel_path: &str,
@@ -1006,7 +1100,8 @@ fn is_allowlisted(
             }
         }
     }
-    if let Some(entries) = registry
+    if let Some(entries) = reg_cache
+        .raw
         .pointer("/enforcement/allowlist")
         .and_then(|v| v.as_array())
     {
@@ -1014,14 +1109,10 @@ fn is_allowlisted(
             return true;
         }
     }
-    if let Ok(raw) = fs::read_to_string(target_root.join(ALLOWLIST_REL)) {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            if let Some(entries) = val.get("entries").and_then(|v| v.as_array()) {
-                if check_allowlist_entries(entries, rule_id, rel_path, content_str) {
-                    return true;
-                }
-            }
-        }
+    if !reg_cache.disk_allowlist.is_empty()
+        && check_allowlist_entries(&reg_cache.disk_allowlist, rule_id, rel_path, content_str)
+    {
+        return true;
     }
     false
 }
@@ -1198,55 +1289,13 @@ fn check_r10_code_conventions(
     rel_path: &str,
     content: &str,
     target_root: &Path,
-    registry: &Value,
+    reg_cache: &RegistryCache,
     options: &GuardOptions,
     is_new_file_write: bool,
 ) -> Option<(String, String, String)> {
     let norm_rel = normalize_slash(rel_path);
-    let mut rules: Vec<R10Rule> = Vec::new();
-    if let Some(arr) = registry
-        .pointer("/enforcement/rules/code_conventions/checks")
-        .and_then(|v| v.as_array())
-    {
-        for item in arr {
-            let raw_id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let pattern = item.get("pattern").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            if raw_id.is_empty() || pattern.is_empty() {
-                continue;
-            }
-            let id = if raw_id.starts_with("R10-") {
-                raw_id.to_string()
-            } else {
-                format!("R10-{raw_id}")
-            };
-            let to_globs = |k: &str| -> Vec<String> {
-                item.get(k)
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-                    .unwrap_or_default()
-            };
-            let mut path_globs = to_globs("path_globs");
-            if path_globs.is_empty() {
-                path_globs = to_globs("applies_to");
-            }
-            let mode = item
-                .get("mode")
-                .and_then(|v| v.as_str())
-                .unwrap_or("deny")
-                .to_ascii_lowercase();
-            rules.push(R10Rule {
-                id,
-                path_globs,
-                exclude_globs: to_globs("exclude_globs"),
-                message: item.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                pattern,
-                flags: item.get("flags").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                mode,
-            });
-        }
-    }
 
-    for rule in rules {
+    for rule in &reg_cache.r10_rules {
         if rule.exclude_globs.iter().any(|g| glob_matches(g, &norm_rel)) {
             continue;
         }
@@ -1257,10 +1306,10 @@ fn check_r10_code_conventions(
         if !smart_regex_is_match(&rule.pattern, content, ci) {
             continue;
         }
-        if is_allowlisted(target_root, registry, options, &rule.id, &norm_rel, Some(content)) {
+        if is_allowlisted(reg_cache, options, &rule.id, &norm_rel, Some(content)) {
             continue;
         }
-        return Some((rule.id, rule.message, rule.mode));
+        return Some((rule.id.clone(), rule.message.clone(), rule.mode.clone()));
     }
 
     // Semantic R10: bộ phân loại đường dẫn Service BE (ADR-0006)
@@ -1268,8 +1317,7 @@ fn check_r10_code_conventions(
         match crate::service_paths::classify_new_service_path(&norm_rel) {
             Some(crate::service_paths::BackendPathViolation::MicroPartialService { suffix }) => {
                 if !is_allowlisted(
-                    target_root,
-                    registry,
+                    reg_cache,
                     options,
                     "R10-no-micro-partial-service",
                     &norm_rel,
@@ -1286,8 +1334,7 @@ fn check_r10_code_conventions(
             }
             Some(crate::service_paths::BackendPathViolation::SeparatePrintService) => {
                 if !is_allowlisted(
-                    target_root,
-                    registry,
+                    reg_cache,
                     options,
                     "R10-no-separate-print-service",
                     &norm_rel,
@@ -1308,30 +1355,32 @@ fn check_r10_code_conventions(
     // Semantic R10: no-cross-service-data-using (`Cogain.Services.<X>.Data`, `<X>.Data`, `Cogain.<X>.Infrastructure.Data`)
     if glob_matches("backend/src/Services/**/*.cs", &norm_rel) {
         if let Some(own_service) = extract_backend_service_name(&norm_rel) {
-            if let Ok(re) = Regex::new(
-                r"(?m)^\s*using\s+(?:static\s+)?(?:Cogain\.(?:Services\.)?)?([A-Za-z0-9_]+)\.(?:Infrastructure\.)?Data\b",
-            ) {
-                for cap in re.captures_iter(content) {
-                    if let Some(used_svc) = cap.get(1).map(|m| m.as_str()) {
-                        if used_svc != own_service
-                            && !matches!(used_svc, "BuildingBlocks" | "Shared" | "Common" | "System" | "Microsoft")
-                            && !is_allowlisted(
-                                target_root,
-                                registry,
-                                options,
-                                "R10-no-cross-service-data-using",
-                                &norm_rel,
-                                Some(content),
-                            )
-                        {
-                            return Some((
-                                "R10-no-cross-service-data-using".to_string(),
-                                format!(
-                                    "Service `{own_service}` không được `using` trực tiếp tầng Data của `{used_svc}` (dùng gRPC/MassTransit hoặc contract)."
-                                ),
-                                "deny".to_string(),
-                            ));
-                        }
+            static CROSS_DATA_RE: OnceLock<Regex> = OnceLock::new();
+            let re = CROSS_DATA_RE.get_or_init(|| {
+                Regex::new(
+                    r"(?m)^\s*using\s+(?:static\s+)?(?:Cogain\.(?:Services\.)?)?([A-Za-z0-9_]+)\.(?:Infrastructure\.)?Data\b",
+                )
+                .unwrap()
+            });
+            for cap in re.captures_iter(content) {
+                if let Some(used_svc) = cap.get(1).map(|m| m.as_str()) {
+                    if used_svc != own_service
+                        && !matches!(used_svc, "BuildingBlocks" | "Shared" | "Common" | "System" | "Microsoft")
+                        && !is_allowlisted(
+                            reg_cache,
+                            options,
+                            "R10-no-cross-service-data-using",
+                            &norm_rel,
+                            Some(content),
+                        )
+                    {
+                        return Some((
+                            "R10-no-cross-service-data-using".to_string(),
+                            format!(
+                                "Service `{own_service}` không được `using` trực tiếp tầng Data của `{used_svc}` (dùng gRPC/MassTransit hoặc contract)."
+                            ),
+                            "deny".to_string(),
+                        ));
                     }
                 }
             }
@@ -1346,92 +1395,95 @@ fn check_r10_code_conventions(
             .collect::<Vec<_>>()
             .join("\n");
         let file_dir = target_root.join(&norm_rel).parent().unwrap_or(target_root).to_path_buf();
-        if let Ok(re_rel) = Regex::new(r#"(?:import\s+(?:[^'"]*\s+from\s+)?|from\s+|require\(\s*)['"](\.\.?/[^'"]+)['"]"#) {
-            for cap in re_rel.captures_iter(&non_comment_content) {
-                if let Some(rel_imp) = cap.get(1).map(|m| m.as_str()) {
-                    let cand = file_dir.join(rel_imp);
-                    let ext_lower = Path::new(rel_imp)
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .map(|s| s.to_ascii_lowercase())
-                        .unwrap_or_default();
-                    let exists = if !ext_lower.is_empty()
-                        && STATIC_ASSET_EXTS.contains(&ext_lower.as_str())
-                    {
-                        cand.exists()
-                    } else {
-                        cand.exists()
-                            || [
-                                ".ts",
-                                ".tsx",
-                                ".js",
-                                ".jsx",
-                                ".d.ts",
-                                ".mjs",
-                                ".cjs",
-                                "/index.ts",
-                                "/index.tsx",
-                                "/index.js",
-                                "/index.jsx",
-                            ]
-                            .iter()
-                            .any(|ext| {
-                                PathBuf::from(format!("{}{ext}", cand.display())).exists()
-                            })
-                    };
-                    if !exists
-                        && !is_allowlisted(
-                            target_root,
-                            registry,
-                            options,
-                            "R10-missing-static-asset",
-                            &norm_rel,
-                            Some(content),
-                        )
-                    {
-                        return Some((
-                            "R10-missing-static-asset".to_string(),
-                            format!("Asset/module import `{rel_imp}` chưa tồn tại trên đĩa."),
-                            "warn".to_string(),
-                        ));
-                    }
+        static REL_IMPORT_RE: OnceLock<Regex> = OnceLock::new();
+        let re_rel = REL_IMPORT_RE.get_or_init(|| {
+            Regex::new(r#"(?:import\s+(?:[^'"]*\s+from\s+)?|from\s+|require\(\s*)['"](\.\.?/[^'"]+)['"]"#)
+                .unwrap()
+        });
+        for cap in re_rel.captures_iter(&non_comment_content) {
+            if let Some(rel_imp) = cap.get(1).map(|m| m.as_str()) {
+                let cand = file_dir.join(rel_imp);
+                let ext_lower = Path::new(rel_imp)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let exists = if !ext_lower.is_empty()
+                    && STATIC_ASSET_EXTS.contains(&ext_lower.as_str())
+                {
+                    cand.exists()
+                } else {
+                    cand.exists()
+                        || [
+                            ".ts",
+                            ".tsx",
+                            ".js",
+                            ".jsx",
+                            ".d.ts",
+                            ".mjs",
+                            ".cjs",
+                            "/index.ts",
+                            "/index.tsx",
+                            "/index.js",
+                            "/index.jsx",
+                        ]
+                        .iter()
+                        .any(|ext| {
+                            PathBuf::from(format!("{}{ext}", cand.display())).exists()
+                        })
+                };
+                if !exists
+                    && !is_allowlisted(
+                        reg_cache,
+                        options,
+                        "R10-missing-static-asset",
+                        &norm_rel,
+                        Some(content),
+                    )
+                {
+                    return Some((
+                        "R10-missing-static-asset".to_string(),
+                        format!("Asset/module import `{rel_imp}` chưa tồn tại trên đĩa."),
+                        "warn".to_string(),
+                    ));
                 }
             }
         }
         if let Some(app_name) = extract_frontend_app_name(&norm_rel) {
             let public_dir = target_root.join("frontend").join(app_name).join("public");
             if public_dir.is_dir() {
-                if let Ok(re) = Regex::new(r#"(?:src\s*=\s*["']|url\(\s*["']?)(/[^"')\s?#]+)"#) {
-                    for cap in re.captures_iter(&non_comment_content) {
-                        if let Some(asset) = cap.get(1).map(|m| m.as_str()) {
-                            if asset.starts_with("/api/")
-                                || asset.starts_with("//")
-                                || asset.starts_with("/assets/")
-                            {
-                                continue;
-                            }
-                            let rel_asset = asset.trim_start_matches('/');
-                            if !rel_asset.contains('.') {
-                                continue;
-                            }
-                            if !public_dir.join(rel_asset).exists()
-                                && !is_allowlisted(
-                                    target_root,
-                                    registry,
-                                    options,
-                                    "R10-missing-static-asset",
-                                    &norm_rel,
-                                    Some(content),
-                                )
-                            {
-                                return Some((
-                                    "R10-missing-static-asset".to_string(),
-                                    format!(
-                                        "Static asset `{asset}` chưa tồn tại trong `frontend/{app_name}/public/`."
-                                    ),
-                                    "warn".to_string(),
-                                ));
-                            }
+                static PUBLIC_ASSET_RE: OnceLock<Regex> = OnceLock::new();
+                let re = PUBLIC_ASSET_RE.get_or_init(|| {
+                    Regex::new(r#"(?:src\s*=\s*["']|url\(\s*["']?)(/[^"')\s?#]+)"#).unwrap()
+                });
+                for cap in re.captures_iter(&non_comment_content) {
+                    if let Some(asset) = cap.get(1).map(|m| m.as_str()) {
+                        if asset.starts_with("/api/")
+                            || asset.starts_with("//")
+                            || asset.starts_with("/assets/")
+                        {
+                            continue;
+                        }
+                        let rel_asset = asset.trim_start_matches('/');
+                        if !rel_asset.contains('.') {
+                            continue;
+                        }
+                        if !public_dir.join(rel_asset).exists()
+                            && !is_allowlisted(
+                                reg_cache,
+                                options,
+                                "R10-missing-static-asset",
+                                &norm_rel,
+                                Some(content),
+                            )
+                        {
+                            return Some((
+                                "R10-missing-static-asset".to_string(),
+                                format!(
+                                    "Static asset `{asset}` chưa tồn tại trong `frontend/{app_name}/public/`."
+                                ),
+                                "warn".to_string(),
+                            ));
                         }
                     }
                 }
@@ -1600,7 +1652,9 @@ fn command_looks_like_writing_path(cmd_after_ephemeral_strip: &str, target: &str
     let mut_pat = format!(
         r"(?:^|[\s(])(?:rm|mv|cp|sed\s+-i|perl\s+-i|touch|truncate|chmod|chown|ln)\b.*{escaped_t}"
     );
-    let inline_pat = format!(r"(?:writefile|writealltext|open\([^)]*)[^\n]*{escaped_t}");
+    let inline_pat = format!(
+        r#"(?:(?:writefile|appendfile|writealltext|write_text|write_bytes)[^\n]*{escaped_t}|open\s*\([^)\n]*{escaped_t}[^)\n]*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+])"#
+    );
     let re_redir = Regex::new(&redirect_pat).ok();
     let re_mut = Regex::new(&mut_pat).ok();
     let re_inline = Regex::new(&inline_pat).ok();
@@ -1715,11 +1769,13 @@ fn is_readonly_shell_violation(
     static CURL_MUT_RE: OnceLock<Regex> = OnceLock::new();
     static WGET_RE: OnceLock<Regex> = OnceLock::new();
     static WGET_SAFE_RE: OnceLock<Regex> = OnceLock::new();
+    static UNZIP_RE: OnceLock<Regex> = OnceLock::new();
+    static UNZIP_SAFE_RE: OnceLock<Regex> = OnceLock::new();
     static XARGS_MUT_RE: OnceLock<Regex> = OnceLock::new();
 
     let mut_unix_re = MUT_UNIX_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:^|[;&|(`])\s*(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:rm|rmdir|mv|cp|chmod|chown|sed\s+-i|perl\s+-i|awk\s+[^\n;|&]*-i\s+inplace|truncate|mktemp|dd|touch|mkdir|tee|patch|ln|install|unzip)\b",
+            r"(?i)(?:^|[;&|(`])\s*(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:rm|rmdir|mv|cp|chmod|chown|sed\s+-i|perl\s+-i|awk\s+[^\n;|&]*-i\s+inplace|truncate|mktemp|dd|touch|mkdir|tee|patch|ln|install)\b",
         )
         .unwrap()
     });
@@ -1738,6 +1794,10 @@ fn is_readonly_shell_violation(
     let wget_re = WGET_RE.get_or_init(|| Regex::new(r"(?i)\bwget\b").unwrap());
     let wget_safe_re = WGET_SAFE_RE
         .get_or_init(|| Regex::new(r"(?i)\bwget\b[^\n;|&]*(?:-O\s*-|-qO-|--help|--version)").unwrap());
+    let unzip_re = UNZIP_RE.get_or_init(|| Regex::new(r"(?i)(?:^|[;&|(`])\s*unzip\b").unwrap());
+    let unzip_safe_re = UNZIP_SAFE_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[;&|(`])\s*unzip\s+-(?:p|l|t|v|Z|-help|-version)[A-Za-z0-9-]*\b").unwrap()
+    });
     let xargs_mut_re = XARGS_MUT_RE.get_or_init(|| {
         Regex::new(
             r"(?i)\bxargs\b[^\n;|&]*\b(?:rm|rmdir|mv|cp|chmod|chown|sed|perl|touch|mkdir|tee|patch|ln|truncate)\b",
@@ -1751,6 +1811,7 @@ fn is_readonly_shell_violation(
             || tar_mut_re.is_match(q)
             || curl_mut_re.is_match(q)
             || (wget_re.is_match(q) && !wget_safe_re.is_match(q))
+            || (unzip_re.is_match(q) && !unzip_safe_re.is_match(q))
             || xargs_mut_re.is_match(q)
     };
     if hits_universal_mut(eph_stripped_quote) || inner_eph_quotes.iter().any(|q| hits_universal_mut(q)) {
@@ -1892,15 +1953,23 @@ fn is_metadata_or_mr_clause(cache: &RegistryCache, clause: &str) -> bool {
 
 fn is_verifier_temp_playwright_path(rel: &str) -> bool {
     let norm = rel.trim().replace('\\', "/");
+    if norm.contains("..") {
+        return false;
+    }
     let low = norm.to_ascii_lowercase();
     let is_tmp_prefix = low.starts_with("/tmp/playwright-")
         || low.starts_with("tmp/playwright-")
         || low.starts_with("/tmp/probe-")
-        || low.starts_with("tmp/probe-");
+        || low.starts_with("tmp/probe-")
+        || low.starts_with("/tmp/e2e-")
+        || low.starts_with("tmp/e2e-")
+        || low.starts_with("/tmp/cleanup-")
+        || low.starts_with("tmp/cleanup-");
     let has_allowed_ext = low.ends_with(".js")
         || low.ends_with(".cjs")
         || low.ends_with(".mjs")
-        || low.ends_with(".json");
+        || low.ends_with(".json")
+        || low.ends_with(".xlsx");
     is_tmp_prefix && has_allowed_ext
 }
 
@@ -1973,8 +2042,17 @@ fn is_verifier_e2e_shell_command(raw_command: &str, eph_stripped_body: &str) -> 
             saw_e2e = true;
             continue;
         }
+        if smart_regex_is_match(
+            r"^\s*rm\s+(?:-[fr]+\s+)+(?:/tmp/(?:playwright|probe|e2e|cleanup|old-template)-[A-Za-z0-9_.-]+\s*)+$",
+            &low,
+            true,
+        ) && !low.contains("..")
+        {
+            saw_e2e = true;
+            continue;
+        }
         let is_ro_companion = smart_regex_is_match(
-            r"^\s*(?:ss|lsof|ps|pgrep|curl|grep|rg|ls|cat|head|tail|echo|printf|sleep|true|cd|pwd|cogain-fast\s+(?:detect-servers|validate-ui-evidence|api-probe))\b",
+            r"^\s*(?:ss|lsof|ps|pgrep|curl|grep|rg|ls|cat|head|tail|echo|printf|sleep|true|cd|pwd|unzip\s+-(?:p|l|t)|cogain-fast\s+(?:detect-servers|validate-ui-evidence|api-probe))\b",
             &low,
             true,
         );
@@ -2567,7 +2645,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 return GuardDecision::deny(
                     "R4-main-small-edit-limit",
                     format!(
-                        "R4-main-small-edit-limit: Main không được sửa trực tiếp Vùng Đỏ `{rel}`; hãy giao specialist qua `swarm add`."
+                        "R4-main-small-edit-limit: Main không được sửa trực tiếp Vùng Đỏ `{rel}`; hãy giao specialist qua `invoke_subagent`."
                     ),
                 );
             }
@@ -2590,7 +2668,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                     if cross_domain {
                         return GuardDecision::deny(
                             "R4-main-small-edit-limit",
-                            "R4-main-small-edit-limit: Main chỉ được sửa trực tiếp tối đa <= 4 tệp trong 1 miền và <= 40 dòng (đang chạm chéo backend + frontend); hãy giao specialist qua `swarm add`."
+                            "R4-main-small-edit-limit: Main chỉ được sửa trực tiếp tối đa <= 4 tệp trong 1 miền và <= 40 dòng (đang chạm chéo backend + frontend); hãy giao specialist qua `invoke_subagent`."
                                 .to_string(),
                         );
                     }
@@ -2604,7 +2682,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                         return GuardDecision::deny(
                             "R4-main-small-edit-limit",
                             format!(
-                                "R4-main-small-edit-limit: Main chỉ được sửa trực tiếp <= 4 tệp trong 1 miền và <= 40 dòng (hiện thành {next_files} tệp / {next_lines} dòng); hãy giao specialist qua `swarm add`."
+                                "R4-main-small-edit-limit: Main chỉ được sửa trực tiếp <= 4 tệp trong 1 miền và <= 40 dòng (hiện thành {next_files} tệp / {next_lines} dòng); hãy giao specialist qua `invoke_subagent`."
                             ),
                         );
                     }
@@ -2621,7 +2699,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                     &rel,
                     txt,
                     &effective_root,
-                    &registry,
+                    &reg_cache,
                     options,
                     is_new_file_write,
                 ) {
@@ -2718,10 +2796,31 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
     if !matches!(resolved.role.as_str(), "test-author" | "maintainer") {
         let markers = string_list_at(registry, "/enforcement/rules/test_write/shell_path_markers");
         let tokens = string_list_at(registry, "/enforcement/rules/test_write/shell_mutating_tokens");
+        let is_ephemeral_test_artifact_only = |clause_low: &str| -> bool {
+            if clause_low.contains("..") {
+                return false;
+            }
+            // Cho phép dọn thư mục sinh tạm TestResults/ (TRX/coverage) miễn là mọi đường dẫn chạm backend/tests trong mệnh đề đều nằm dưới /testresults
+            let mut has_ephemeral = false;
+            for tok in clause_low.split_whitespace() {
+                let clean = tok.trim_matches(|c: char| matches!(c, '\'' | '"' | ';' | ')' | '('));
+                if markers.iter().any(|m| clean.contains(&m.to_lowercase())) {
+                    if clean.contains("/testresults/") || clean.ends_with("/testresults") {
+                        has_ephemeral = true;
+                    } else {
+                        return false;
+                    }
+                }
+            }
+            has_ephemeral
+        };
         let r2_hit_clause = match &parsed_clauses {
             Ok(clauses) => clauses.iter().find_map(|c| {
                 let lc = c.to_lowercase();
                 if !markers.iter().any(|m| lc.contains(&m.to_lowercase())) {
+                    return None;
+                }
+                if is_ephemeral_test_artifact_only(&lc) {
                     return None;
                 }
                 let lcq = strip_quotes_for_command_match(c).to_lowercase();
@@ -2733,7 +2832,10 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             }),
             Err(()) => {
                 let hits_marker = markers.iter().any(|m| lower_eph_body.contains(&m.to_lowercase()));
-                if hits_marker && tokens.iter().any(|t| shell_mutating_token_hits(&lower_eph_body, t)) {
+                if hits_marker
+                    && !is_ephemeral_test_artifact_only(&lower_eph_body)
+                    && tokens.iter().any(|t| shell_mutating_token_hits(&lower_eph_body, t))
+                {
                     Some(eph_stripped_body.clone())
                 } else {
                     None
@@ -2817,7 +2919,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         Ok(clauses) => clauses.iter().any(|c| r11_clause_matches(c)),
         Err(()) => r11_clause_matches(&eph_stripped_body),
     };
-    if r11_hit && !is_allowlisted(&root, registry, options, "R11-db-nondev-write", "", Some(&body_stripped)) {
+    if r11_hit && !is_allowlisted(&reg_cache, options, "R11-db-nondev-write", "", Some(&body_stripped)) {
         let deny_msg = registry
             .pointer("/enforcement/rules/db_nondev_write/deny_message")
             .and_then(|v| v.as_str())
@@ -2840,7 +2942,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             group_matches(&reg_cache, group, &eph_stripped_quote)
                 || group_matches(&reg_cache, group, &eph_stripped_body)
         };
-        if matched && !is_allowlisted(&root, registry, options, rule_id, "", Some(&body_stripped)) {
+        if matched && !is_allowlisted(&reg_cache, options, rule_id, "", Some(&body_stripped)) {
             let deny_msg = reg_cache
                 .groups
                 .get(group)
@@ -3748,5 +3850,103 @@ mod tests {
             &json!({ "tool_name": "Bash", "tool_input": { "command": "COGAIN_AGENT_ROLE=implementer touch /tmp/x" } }),
             &verifier_opts,
         ).rule_id.as_deref(), Some("R4-gate-readonly-shell"));
+    }
+
+    #[test]
+    fn allowlist_expiry_fails_closed_and_readonly_open_unzip_pass() {
+        // BUG-05: pre-1970, non-existent calendar dates, and garbage dates must all fail closed
+        assert_eq!(parse_ymd_end_secs("1969-12-30"), None);
+        assert_eq!(parse_ymd_end_secs("2026-02-31"), None);
+        assert_eq!(parse_ymd_end_secs("2025-02-29"), None);
+        assert_eq!(parse_ymd_end_secs("not-a-date"), None);
+        assert!(parse_ymd_end_secs("2028-02-29").is_some());
+
+        let bad_entries = vec![
+            json!({ "rule_id": "R10-sample", "expires_at": "1969-12-30" }),
+            json!({ "rule_id": "R10-sample", "expires_at": "not-a-date" }),
+            json!({ "rule_id": "R10-sample", "expires_at": "2026-02-31" }),
+        ];
+        assert!(!check_allowlist_entries(&bad_entries, "R10-sample", "frontend/a.tsx", Some("x")));
+
+        let root = resolve_target_root(None).unwrap();
+        let impl_opts = GuardOptions {
+            root: Some(root.clone()),
+            sandbox: true,
+            check_fs: false,
+            ..Default::default()
+        };
+        // Read-only python open() on protected path must NOT trigger R3-self-protect-shell
+        let ro_open = evaluate_boundary_payload(
+            &json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": "python3 -c \"print(len(open('.agent/contracts/ast-ratchets.json').read()))\"" }
+            }),
+            &impl_opts,
+        );
+        assert!(!ro_open.blocked, "read-only open() must not trigger R3: {ro_open:?}");
+
+        // Write-mode open(..., 'w') on protected path MUST still trigger R3-self-protect-shell
+        let rw_open = evaluate_boundary_payload(
+            &json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": "python3 -c \"open('.agent/contracts/ast-ratchets.json', 'w').write('{}')\"" }
+            }),
+            &impl_opts,
+        );
+        assert_eq!(rw_open.rule_id.as_deref(), Some("R3-self-protect-shell"));
+
+        // Verifier read-only `unzip -p` on `.xlsx` stream must be allowed, while `unzip archive.zip` extracting to disk must be blocked
+        let verifier_opts = GuardOptions {
+            root: Some(root),
+            sandbox: true,
+            agent_name: Some("verifier".to_string()),
+            check_fs: false,
+            ..Default::default()
+        };
+        let unzip_ro = evaluate_boundary_payload(
+            &json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": "unzip -p /tmp/e2e-export.xlsx xl/workbook.xml | head -c 500" }
+            }),
+            &verifier_opts,
+        );
+        assert!(!unzip_ro.blocked, "verifier unzip -p to stdout must pass: {unzip_ro:?}");
+
+        let unzip_extract = evaluate_boundary_payload(
+            &json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": "unzip /tmp/e2e-export.xlsx" }
+            }),
+            &verifier_opts,
+        );
+        assert_eq!(unzip_extract.rule_id.as_deref(), Some("R4-gate-readonly-shell"));
+
+        // Ephemeral dotnet test `TestResults/<guid>` cleanup must pass R2, while real test file deletion or `..` traversal must block
+        let clean_trx = evaluate_boundary_payload(
+            &json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": "rm -rf /repo/workspace/backend/tests/Architecture.Tests/TestResults/1d0e564f-2cf1-4b79-889e-505589d3c0ae" }
+            }),
+            &impl_opts,
+        );
+        assert!(!clean_trx.blocked, "cleaning ephemeral TestResults/ must not trigger R2: {clean_trx:?}");
+
+        let traversal_trx = evaluate_boundary_payload(
+            &json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": "rm -rf backend/tests/Architecture.Tests/TestResults/../SalesOrderArchitectureRatchetTests.cs" }
+            }),
+            &impl_opts,
+        );
+        assert_eq!(traversal_trx.rule_id.as_deref(), Some("R2-test-write-shell"));
+
+        let mixed_trx = evaluate_boundary_payload(
+            &json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": "rm -rf backend/tests/Architecture.Tests/TestResults/abc backend/tests/Architecture.Tests/SalesOrderTests.cs" }
+            }),
+            &impl_opts,
+        );
+        assert_eq!(mixed_trx.rule_id.as_deref(), Some("R2-test-write-shell"));
     }
 }
