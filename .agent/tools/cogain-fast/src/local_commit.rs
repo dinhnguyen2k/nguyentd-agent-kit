@@ -2,6 +2,7 @@ use crate::{common, i18n_locale, i18n_source};
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
+use regex::Regex;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -9,6 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 struct StagedPath {
     status: String,
@@ -54,7 +56,7 @@ impl Blobs {
         Ok(Self { process, input, output })
     }
 
-    fn read(&mut self, object: &str) -> Result<Option<Rc<str>>, String> {
+    fn read_bytes(&mut self, object: &str) -> Result<Option<Vec<u8>>, String> {
         let input = self.input.as_mut().expect("stdin đã được pipe");
         let mut header = Vec::new();
         write!(input, "{object}\0").and_then(|_| self.output.read_until(0, &mut header))
@@ -73,6 +75,13 @@ impl Blobs {
         if delimiter != [0] {
             return Err(format!("Thiếu byte kết thúc blob {object}."));
         }
+        Ok(Some(contents))
+    }
+
+    fn read(&mut self, object: &str) -> Result<Option<Rc<str>>, String> {
+        let Some(contents) = self.read_bytes(object)? else {
+            return Ok(None);
+        };
         let text = String::from_utf8(contents).map_err(|err| format!("{object} không phải UTF-8: {err}"))?;
         Ok(Some(text.into()))
     }
@@ -122,6 +131,41 @@ impl<'a> Reader<'a> {
         self.cache.borrow_mut().insert(file.into(), value.clone());
         Ok(value)
     }
+
+    fn read_text_if_utf8(&self, file: &str) -> Result<Option<Rc<str>>, String> {
+        if let Some(value) = self.cache.borrow().get(file) {
+            return Ok(value.clone());
+        }
+        let raw_bytes = match self.snapshot {
+            Snapshot::Worktree => match fs::read(self.root.join(file)) {
+                Ok(bytes) => Some(bytes),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => return Err(format!("Không đọc được {file}: {err}")),
+            },
+            Snapshot::Git(reference) => {
+                let mut blobs = self.blobs.borrow_mut();
+                if blobs.is_none() {
+                    *blobs = Some(Blobs::open(self.root)?);
+                }
+                blobs.as_mut().unwrap().read_bytes(&format!("{reference}:{file}"))?
+            }
+        };
+        let Some(bytes) = raw_bytes else {
+            self.cache.borrow_mut().insert(file.into(), None);
+            return Ok(None);
+        };
+        if bytes.contains(&0) {
+            return Ok(None);
+        }
+        match String::from_utf8(bytes) {
+            Ok(text) => {
+                let rc: Rc<str> = Rc::from(text);
+                self.cache.borrow_mut().insert(file.into(), Some(rc.clone()));
+                Ok(Some(rc))
+            }
+            Err(_) => Ok(None),
+        }
+    }
 }
 
 fn source_type(file: &str) -> Option<SourceType> {
@@ -137,7 +181,24 @@ fn locale_json(file: &str) -> bool {
     file.ends_with(".json") && (file.contains("/locales/en/") || file.contains("/locales/vi/"))
 }
 
+fn is_test_or_story_file(file: &str) -> bool {
+    let lower = file.to_ascii_lowercase();
+    lower.ends_with(".d.ts")
+        || lower.contains("/__tests__/")
+        || lower.contains("/__mocks__/")
+        || lower.contains("/src/test/")
+        || lower.contains("/src/tests/")
+        || lower.contains("/fixtures/")
+        || lower.contains("/stories/")
+        || [".test.", ".spec.", ".mock.", ".mocks.", ".stories.", ".story.", ".e2e."]
+            .iter()
+            .any(|marker| lower.contains(marker))
+}
+
 fn relevant(file: &str) -> bool {
+    if is_test_or_story_file(file) {
+        return false;
+    }
     let Some((app, path)) = file.strip_prefix("frontend/").and_then(|p| p.split_once('/')) else {
         return false;
     };
@@ -393,6 +454,7 @@ fn pre_commit(args: &[String]) -> Result<bool, String> {
     let blobs = RefCell::new(None);
     let index = Reader::new(&root, Snapshot::Git(""), &blobs);
     let mut pass = i18n_staged(&root, &index, &entries, &blobs)?;
+    pass &= stealth_staged(&root, &index, &entries, &blobs)?;
     pass &= check_format(&index, &entries, format_config)?;
     for job in jobs {
         pass &= job.finish()?;
@@ -475,6 +537,301 @@ fn index_tree(root: &Path, files: &[&str]) -> Result<TempTree, String> {
     Ok(tree)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StealthLeak {
+    pub file: String,
+    pub line: usize,
+    pub token: String,
+    pub snippet: String,
+}
+
+fn stealth_path_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(?:^|[\s"'`(/,=:])(\.agent(?:/|["'`\s,;.)]|$)|\.planning/|\.omp/|\.treehouse\b|\.local-aspire\b)"#,
+        )
+        .unwrap()
+    })
+}
+
+fn stealth_token_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(AI_RULES\.md|ANTIGRAVITY\.md|OPINIONS?\.md|AGENTS\.md|CLAUDE\.md|GEMINI\.md|ERRORS\.md|FEEDBACK\.jsonl|FB-20\d{6}-\d+|cogain-(?:fast|lsp|ui|hook|mcp-bridge))\b",
+        )
+        .unwrap()
+    })
+}
+
+fn is_stealth_harness_path_itself(file: &str) -> bool {
+    let normalized = file.trim_start_matches("./");
+    normalized == ".agent"
+        || normalized.starts_with(".agent/")
+        || normalized == ".planning"
+        || normalized.starts_with(".planning/")
+        || normalized == ".omp"
+        || normalized.starts_with(".omp/")
+        || matches!(
+            normalized,
+            "AI_RULES.md"
+                | "AGENTS.md"
+                | "CLAUDE.md"
+                | "GEMINI.md"
+                | "ANTIGRAVITY.md"
+                | "OPINION.md"
+                | "OPINIONS.md"
+                | "agent.md"
+                | "fast-build.sh"
+                | "fast-check.sh"
+                | "backend/fast-build.sh"
+                | "backend/dev.sh"
+                | "backend/benchmark.sh"
+                | "frontend/fast-check.sh"
+                | "frontend/bizdoc/GEMINI.md"
+        )
+}
+
+pub(crate) fn scan_stealth_leaks_in_text(file: &str, source: &str) -> Vec<StealthLeak> {
+    let normalized = file.trim_start_matches("./");
+    let mut leaks = Vec::new();
+    if is_stealth_harness_path_itself(normalized) {
+        leaks.push(StealthLeak {
+            file: normalized.to_owned(),
+            line: 1,
+            token: normalized.to_owned(),
+            snippet: "Tệp thuộc harness nội bộ (.git/info/exclude) không được phép đưa lên Git công khai.".into(),
+        });
+        return leaks;
+    }
+
+    let is_gitignore = normalized == ".gitignore" || normalized.ends_with("/.gitignore");
+    let path_re = stealth_path_re();
+    let token_re = stealth_token_re();
+
+    for (idx, raw_line) in source.split('\n').enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(cap) = path_re.captures(raw_line) {
+            let token = cap.get(1).map_or("", |m| m.as_str()).trim().to_owned();
+            leaks.push(StealthLeak {
+                file: normalized.to_owned(),
+                line: line_no,
+                token,
+                snippet: trimmed.chars().take(160).collect(),
+            });
+            continue;
+        }
+        if let Some(cap) = token_re.captures(raw_line) {
+            let token = cap.get(1).map_or("", |m| m.as_str());
+            if is_gitignore
+                && matches!(
+                    token.to_ascii_uppercase().as_str(),
+                    "AGENTS.MD" | "CLAUDE.MD" | "GEMINI.MD"
+                )
+            {
+                continue;
+            }
+            leaks.push(StealthLeak {
+                file: normalized.to_owned(),
+                line: line_no,
+                token: token.to_owned(),
+                snippet: trimmed.chars().take(160).collect(),
+            });
+        }
+    }
+
+    leaks
+}
+
+fn collect_stealth<'a>(
+    reader: &Reader<'_>,
+    files: &[&'a str],
+) -> Result<Vec<(Identity<'a>, StealthLeak)>, String> {
+    let mut out = Vec::new();
+    for &file in files {
+        if is_stealth_harness_path_itself(file) {
+            let leak = StealthLeak {
+                file: file.to_owned(),
+                line: 1,
+                token: file.to_owned(),
+                snippet: "Tệp thuộc harness nội bộ (.git/info/exclude) không được phép stage/commit.".into(),
+            };
+            let id = Identity {
+                file,
+                rule: format!("stealth-path:{}", leak.token),
+                code: Some(file.to_owned()),
+            };
+            out.push((id, leak));
+            continue;
+        }
+        let Some(source) = reader.read_text_if_utf8(file)? else {
+            continue;
+        };
+        for leak in scan_stealth_leaks_in_text(file, &source) {
+            let id = Identity {
+                file,
+                rule: format!("stealth-token:{}", leak.token.to_ascii_lowercase()),
+                code: Some(leak.snippet.clone()),
+            };
+            out.push((id, leak));
+        }
+    }
+    Ok(out)
+}
+
+fn check_stealth<'a>(
+    current: &Reader<'_>,
+    files: impl Iterator<Item = &'a str>,
+    baseline: Option<&Reader<'_>>,
+) -> Result<bool, String> {
+    let files: Vec<_> = files.collect::<BTreeSet<_>>().into_iter().collect();
+    if files.is_empty() {
+        return Ok(true);
+    }
+    let mut findings = collect_stealth(current, &files)?;
+    if findings.is_empty() {
+        return Ok(true);
+    }
+    if let Some(baseline) = baseline {
+        let mut counts = HashMap::new();
+        for (id, _) in collect_stealth(baseline, &files)? {
+            *counts.entry(id).or_insert(0usize) += 1;
+        }
+        findings.retain(|(id, _)| {
+            if id.rule.starts_with("stealth-path:") {
+                return true;
+            }
+            if let Some(count) = counts.get_mut(id) {
+                if *count > 0 {
+                    *count -= 1;
+                    return false;
+                }
+            }
+            true
+        });
+    }
+    findings.sort_by(|a, b| (&a.1.file, a.1.line).cmp(&(&b.1.file, b.1.line)));
+    let mut printed = BTreeSet::new();
+    for (_, leak) in &findings {
+        if printed.insert((leak.file.as_str(), leak.line, leak.token.as_str())) {
+            eprintln!(
+                "[check-stealth] {}:{}  Phát hiện tham chiếu nội bộ '{}' không được phép đưa lên Git công khai: {}",
+                leak.file, leak.line, leak.token, leak.snippet
+            );
+        }
+    }
+    Ok(findings.is_empty())
+}
+
+fn stealth_staged(
+    _root: &Path,
+    index: &Reader<'_>,
+    entries: &[StagedPath],
+    _blobs: &RefCell<Option<Blobs>>,
+) -> Result<bool, String> {
+    let active_paths: Vec<&str> = entries
+        .iter()
+        .filter(|entry| entry.status != "D")
+        .map(|entry| entry.path.as_str())
+        .collect();
+    if active_paths.is_empty() {
+        return Ok(true);
+    }
+    // Chặn tuyệt đối không miễn trừ baseline: mọi tệp được stage lên Git công khai phải sạch 100%.
+    check_stealth(index, active_paths.into_iter(), None)
+}
+
+fn stealth_cli(args: &[String]) -> Result<bool, String> {
+    if args.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h")) {
+        println!(
+            "cogain-fast check-stealth --staged | --public [<thư mục>...] | [--baseline <ref>] --file <tệp>... | --worktree [<thư mục>...]"
+        );
+        return Ok(true);
+    }
+    let root = repo_root()?;
+    let blobs = RefCell::new(None);
+    if args == ["--staged"] {
+        return stealth_staged(
+            &root,
+            &Reader::new(&root, Snapshot::Git(""), &blobs),
+            &staged_paths(&root)?,
+            &blobs,
+        );
+    }
+    let mut reference = None;
+    let mut worktree = false;
+    let mut public_all = false;
+    let mut paths = Vec::new();
+    let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--baseline" => reference = Some(iter.next().ok_or("Thiếu Git ref sau --baseline.")?.as_str()),
+            "--file" => (),
+            "--worktree" => worktree = true,
+            "--public" => public_all = true,
+            _ if arg.starts_with('-') => return Err(format!("Tham số không hợp lệ: {arg}.")),
+            _ => {
+                let path = common::lexically_normalize(&cwd.join(arg));
+                let relative = path.strip_prefix(&root).map_err(|_| format!("{arg} nằm ngoài repo."))?;
+                paths.push(relative.to_str().ok_or("Đường dẫn không phải UTF-8.")?.to_owned());
+            }
+        }
+    }
+    let current = Reader::new(&root, Snapshot::Worktree, &blobs);
+    if public_all {
+        let tracked = git(&root, &["ls-files", "--cached", "-z"])?;
+        let untracked = git(&root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+        let files: Vec<String> = tracked
+            .split_terminator('\0')
+            .chain(untracked.split_terminator('\0'))
+            .filter(|file| {
+                paths.is_empty() || paths.iter().any(|prefix| Path::new(file).starts_with(prefix))
+            })
+            .map(str::to_owned)
+            .collect();
+        let sha = reference.map(|value| baseline_ref(&root, value, false)).transpose()?.flatten();
+        let baseline = sha.as_deref().map(|sha| Reader::new(&root, Snapshot::Git(sha), &blobs));
+        return check_stealth(&current, files.iter().map(String::as_str), baseline.as_ref());
+    }
+    let sha = match reference {
+        Some(value) => baseline_ref(&root, value, false)?,
+        None if worktree => baseline_ref(&root, "HEAD", true)?,
+        None => None,
+    };
+    let baseline = sha.as_deref().map(|sha| Reader::new(&root, Snapshot::Git(sha), &blobs));
+    let files = if worktree {
+        let tracked = if let Some(head) = baseline_ref(&root, "HEAD", true)? {
+            git(&root, &["diff", "--name-only", "-z", &head])?
+        } else {
+            git(&root, &["ls-files", "--cached", "-z"])?
+        };
+        let untracked = git(&root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+        tracked
+            .split_terminator('\0')
+            .chain(untracked.split_terminator('\0'))
+            .filter(|file| {
+                paths.is_empty() || paths.iter().any(|prefix| Path::new(file).starts_with(prefix))
+            })
+            .map(str::to_owned)
+            .collect()
+    } else if paths.is_empty() {
+        return Err("Cần chỉ định --staged, --public, --worktree hoặc ít nhất một tệp.".into());
+    } else {
+        paths
+    };
+    check_stealth(&current, files.iter().map(String::as_str), baseline.as_ref())
+}
+
+pub(crate) fn run_stealth(args: &[String]) -> i32 {
+    exit_result("check-stealth", stealth_cli(args))
+}
+
 #[cfg(test)]
 mod temp_tree_tests {
     use super::*;
@@ -491,6 +848,41 @@ mod temp_tree_tests {
         drop(tree);
         assert!(!path.exists());
         assert!(target.0.join("keep.txt").is_file());
+    }
+
+    #[test]
+    fn stealth_scanner_catches_private_harness_references_and_ignores_domain_planning_fields() {
+        let clean_ts = r#"
+            const start = row.planning?.startDate;
+            const end = row.planning.endDate;
+            export const ok = true;
+        "#;
+        assert!(scan_stealth_leaks_in_text("frontend/bizdoc/src/gantt.tsx", clean_ts).is_empty());
+
+        let gitignore = "node_modules/\nAGENTS.md\nCLAUDE.md\n";
+        assert!(scan_stealth_leaks_in_text(".gitignore", gitignore).is_empty());
+
+        let leaked_test = r#"
+            /// Đặc tả cho .agent/planning/snapshot-auto-resolve/SPEC.md
+            /// Xem AI_RULES.md mục 5.4 và ERRORS.md:78 (FB-20261212-05)
+            /// Chạy cogain-fast verify hoặc .planning/errors/FEEDBACK.jsonl
+        "#;
+        let leaks = scan_stealth_leaks_in_text(
+            "backend/tests/Architecture.Tests/SampleTests.cs",
+            leaked_test,
+        );
+        assert_eq!(leaks.len(), 3);
+        assert!(leaks[0].token.starts_with(".agent/"));
+        assert_eq!(leaks[1].token, "AI_RULES.md");
+        assert_eq!(leaks[2].token, ".planning/");
+
+        let direct_agent_file = scan_stealth_leaks_in_text(".agent/rules/backend.md", "# Backend");
+        assert_eq!(direct_agent_file.len(), 1);
+
+        assert!(!relevant("frontend/bizdoc/src/lib/__tests__/version-watch.test.ts"));
+        assert!(!relevant("frontend/interactive/src/test/setup.ts"));
+        assert!(!relevant("frontend/bizdoc/src/routes/_app/sale/sale-order.spec.tsx"));
+        assert!(relevant("frontend/bizdoc/src/routes/_app/sale/sale-order.tsx"));
     }
 }
 

@@ -1,10 +1,11 @@
-use crate::common::{lexically_normalize, now_ms};
+use crate::common::{acquire_file_lock, lexically_normalize, now_ms};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
+use std::process::Command;
 
 const PROOF_SCHEMA_VERSION: u32 = 1;
 const MAX_PROOF_RECORDS: usize = 256;
@@ -34,7 +35,6 @@ pub enum TerminalOutcome {
     Unavailable,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequiredCheck {
     pub kind: CheckKind,
@@ -84,7 +84,6 @@ impl ProofRecord {
 /// - `FileDiagnostics` TUYỆT ĐỐI KHÔNG bao phủ `ProjectTypes` hoặc `Bundle`.
 /// - `Bundle { prod_parity: false }` KHÔNG bao phủ `Bundle { prod_parity: true }`.
 /// - `Bundle { routes: false }` KHÔNG bao phủ `Bundle { routes: true }`.
-#[allow(dead_code)]
 pub fn check_kind_satisfies(passed: &CheckKind, required: &CheckKind) -> bool {
     match (passed, required) {
         (CheckKind::FileDiagnostics, CheckKind::FileDiagnostics) => true,
@@ -106,7 +105,6 @@ pub fn check_kind_satisfies(passed: &CheckKind, required: &CheckKind) -> bool {
 
 /// Công thức cốt lõi cho MR gate & stop-gate: `required_checks - valid_passed_checks`.
 /// Trả về danh sách các yêu cầu CÒN THIẾU; chỉ đạt khi kết quả rỗng.
-#[allow(dead_code)]
 pub fn evaluate_missing_coverage(
     required: &[RequiredCheck],
     evidence: &[ProofRecord],
@@ -133,7 +131,6 @@ pub fn evaluate_missing_coverage(
 /// Chỉ tin nhánh file-level khi thay đổi cục bộ trong thân `.ts/.tsx` thuộc 1 app,
 /// KHÔNG đổi export signature, KHÔNG chạm `.d.ts`, `tsconfig*`, `package.json`, `vite.config.*`,
 /// `routeTree*`, `src/routes/**`, `frontend/shared/**`, hoặc CSS/style.
-#[allow(dead_code)]
 pub fn can_trust_file_diagnostics_only(
     changed_files: &[String],
     export_surface_changed: bool,
@@ -186,7 +183,78 @@ pub fn proof_ledger_path(root: &Path) -> std::path::PathBuf {
         .join("verify-proofs.jsonl")
 }
 
-/// Ghi 1 ProofRecord đã xác thực vào sổ bằng chứng (tự cắt gọn giữ tối đa MAX_PROOF_RECORDS dòng gần nhất).
+/// Xác định loại bằng chứng tối thiểu bắt buộc để chứng nhận 1 tệp mã nguồn.
+pub fn required_check_for_file(rel_path: &str) -> CheckKind {
+    let norm = rel_path.replace('\\', "/");
+    let lower = norm.to_ascii_lowercase();
+    if lower.ends_with(".cs") {
+        return CheckKind::BackendCompile;
+    }
+    if lower.ends_with(".css")
+        || lower.ends_with(".scss")
+        || lower.ends_with("vite.config.ts")
+        || lower.ends_with("package.json")
+    {
+        return CheckKind::Bundle {
+            prod_parity: false,
+            routes: false,
+        };
+    }
+    if can_trust_file_diagnostics_only(std::slice::from_ref(&norm), false) {
+        CheckKind::FileDiagnostics
+    } else if lower.starts_with("frontend/") {
+        CheckKind::ProjectTypes
+    } else {
+        CheckKind::FileDiagnostics
+    }
+}
+
+/// Tính SHA-256 cho các tệp đang thay đổi trong git working tree thuộc danh sách `prefixes`.
+/// Giúp `check-fe` và `build-be` ghi SHA-256 thật vào `ProofRecord.file_hashes` thay vì map rỗng.
+pub fn compute_git_dirty_hashes_under_prefixes(
+    root: &Path,
+    prefixes: &[String],
+) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if prefixes.is_empty() {
+        return map;
+    }
+    let out = Command::new("git")
+        .args(["status", "--porcelain", "-uall"])
+        .current_dir(root)
+        .output();
+    let Ok(out) = out else {
+        return map;
+    };
+    if !out.status.success() {
+        return map;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut matched = Vec::new();
+    for line in stdout.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let raw = line[3..].trim();
+        let rel = raw
+            .rsplit_once(" -> ")
+            .map(|(_, dst)| dst)
+            .unwrap_or(raw)
+            .trim_matches('"')
+            .replace('\\', "/");
+        if prefixes.iter().any(|p| rel.starts_with(p)) {
+            matched.push(rel);
+        }
+    }
+    for rel in matched {
+        if let Some(h) = sha256_file_hex(&root.join(&rel)) {
+            map.insert(rel, h);
+        }
+    }
+    map
+}
+
+/// Ghi 1 ProofRecord đã xác thực vào sổ bằng chứng dưới khóa `flock` (chống mất bản ghi khi chạy song song).
 pub fn append_proof_record(root: &Path, record: &ProofRecord) -> Result<(), String> {
     if record.outcome != TerminalOutcome::Passed {
         return Ok(());
@@ -195,6 +263,10 @@ pub fn append_proof_record(root: &Path, record: &ProofRecord) -> Result<(), Stri
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
     }
+    let lock_path = path.with_extension("jsonl.lock");
+    let _lock = acquire_file_lock(&lock_path, 3_000, 15_000)
+        .map_err(|e| format!("acquire proof ledger lock: {e}"))?;
+
     let line = serde_json::to_string(record).map_err(|e| format!("serialize proof: {e}"))?;
     let mut existing: Vec<String> = fs::read_to_string(&path)
         .unwrap_or_default()
@@ -207,7 +279,11 @@ pub fn append_proof_record(root: &Path, record: &ProofRecord) -> Result<(), Stri
         let drop_n = existing.len() - MAX_PROOF_RECORDS;
         existing.drain(0..drop_n);
     }
-    let tmp = path.with_extension(format!("jsonl.tmp.{}", std::process::id()));
+    let tmp = path.with_extension(format!(
+        "jsonl.tmp.{}.{}",
+        std::process::id(),
+        now_ms()
+    ));
     {
         let mut f = OpenOptions::new()
             .create(true)
@@ -251,9 +327,18 @@ pub fn file_verified_by_proof_ledger(root: &Path, rel_path: &str, min_ts_ms: u12
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis());
 
+    let required_kind = required_check_for_file(&norm_rel);
     let records = load_proof_records(root);
     for rec in records.iter().rev() {
         if rec.outcome != TerminalOutcome::Passed || rec.recorded_at_ms < min_ts_ms {
+            continue;
+        }
+        // Bảo đảm quan hệ bao phủ có kiểu (ví dụ FileDiagnostics KHÔNG được chứng nhận cho frontend/shared/** hay vite.config.ts)
+        let kind_ok = check_kind_satisfies(&rec.kind, &required_kind)
+            || (matches!(required_kind, CheckKind::BackendCompile)
+                && matches!(rec.kind, CheckKind::FileDiagnostics)
+                && rec.file_hashes.contains_key(&norm_rel));
+        if !kind_ok {
             continue;
         }
         // 1. Khớp chính xác content hash của chính file -> chứng minh mạnh nhất (kể cả cùng mtime/size).
@@ -466,5 +551,66 @@ mod tests {
             ],
             false
         ));
+    }
+
+    #[test]
+    fn inv_append_proof_record_is_locked_zero_lost_updates() {
+        let tmp = unique_tmp_dir("concurrent-proof");
+        std::thread::scope(|s| {
+            for t in 0..8usize {
+                let root = &tmp;
+                s.spawn(move || {
+                    for k in 0..20usize {
+                        let rec = ProofRecord::passed(
+                            root,
+                            CheckKind::ProjectTypes,
+                            format!("app-{t}-{k}"),
+                            "tc-lock",
+                            BTreeMap::new(),
+                            vec![],
+                        );
+                        append_proof_record(root, &rec).unwrap();
+                    }
+                });
+            }
+        });
+        let loaded = load_proof_records(&tmp);
+        assert_eq!(loaded.len(), 160, "Concurrent locked proof writes must lose 0 records");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn inv_file_diagnostics_cannot_verify_shared_file_via_ledger() {
+        let tmp = unique_tmp_dir("shared-guard");
+        let rel = "frontend/shared/lib/date-key.ts";
+        let abs = tmp.join(rel);
+        fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        fs::write(&abs, "export const x = 1;\n").unwrap();
+        let hashes = compute_file_hashes(&tmp, &[rel.to_string()]);
+        let file_only = ProofRecord::passed(
+            &tmp,
+            CheckKind::FileDiagnostics,
+            "shared",
+            "tc-1",
+            hashes.clone(),
+            vec!["frontend/shared/".to_string()],
+        );
+        let ts = file_only.recorded_at_ms;
+        append_proof_record(&tmp, &file_only).unwrap();
+        assert!(
+            !file_verified_by_proof_ledger(&tmp, rel, ts),
+            "FileDiagnostics must NOT certify frontend/shared/** files"
+        );
+        let proj = ProofRecord::passed(
+            &tmp,
+            CheckKind::ProjectTypes,
+            "shared",
+            "tc-1",
+            hashes,
+            vec!["frontend/shared/".to_string()],
+        );
+        append_proof_record(&tmp, &proj).unwrap();
+        assert!(file_verified_by_proof_ledger(&tmp, rel, ts));
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

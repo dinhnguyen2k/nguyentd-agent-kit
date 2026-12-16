@@ -474,6 +474,11 @@ fn resolve_agy_conversation_role(root: &Path, conv_id: &str) -> Option<String> {
 }
 
 fn record_hook_friction(root: &Path, kind: &str, role: &str, rule_id: &str, target: &str, summary: &str) {
+    if std::env::var_os("COGAIN_GUARD_NO_LOG").is_some()
+        || (cfg!(test) && !root.starts_with(std::env::temp_dir()))
+    {
+        return;
+    }
     let reports_dir = root.join(".agent/reports");
     let _ = fs::create_dir_all(&reports_dir);
     let fric_path = reports_dir.join("agent-friction.jsonl");
@@ -483,15 +488,12 @@ fn record_hook_friction(root: &Path, kind: &str, role: &str, rule_id: &str, targ
     if !keep_ok {
         return;
     }
-    let ts_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let ts_iso = crate::common::now_iso_utc();
     let snip_target: String = target.chars().take(240).collect();
     let snip_summary: String = summary.chars().take(240).collect();
     let entry = json!({
         "v": 2,
-        "ts": format!("{ts_secs}"),
+        "ts": ts_iso,
         "kind": kind,
         "role": role,
         "rule_id": rule_id,

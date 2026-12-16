@@ -20,7 +20,7 @@ Phân biệt 4 loại tri thức:
 - **Proposal**: chỉ nêu phương án, bất biến, đánh đổi; chỉ sửa mã khi user yêu cầu rõ hoặc duyệt thẳng sau Proposal (`"đề xuất ổn"`, `"ok làm đi"`, `"triển khai luôn"`, `"cấp full quyền"`).
 - **Implementation**: sửa đúng phạm vi; kiểm sạch chẩn đoán tĩnh và build/typecheck/i18n hẹp trước bàn giao (`fast-build.sh`, `fast-check.sh <app> --quick`, `cogain-fast check-i18n`).
 - **Quyền Test (`R1`/`R2`, nguồn duy nhất: `.agent/contracts/agent-registry.json`)**:
-  - Được phép khi triển khai: chạy unit/architecture test lọc không DB (`dotnet test --filter` trên `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 tệp>`), sửa test cũ cùng miền bị gãy, và **thêm regression test hẹp vào hạ tầng test sẵn có cùng miền** khóa bất biến vừa sửa (cấm làm yếu/xóa assertion đúng, cấm tạo project test mới).
+  - Được phép khi triển khai: chạy unit/architecture test lọc không DB (`dotnet test --filter` trên `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 tệp hoặc 1 thư mục unit test hẹp>`), sửa test cũ cùng miền bị gãy, và **thêm regression test hẹp vào hạ tầng test sẵn có cùng miền** khóa bất biến vừa sửa (cấm làm yếu/xóa assertion đúng, cấm tạo project test mới).
   - Full suite, `IntegrationTests`, `playwright test`, `ci-parity.sh`: chỉ chạy khi user yêu cầu đích danh (hoặc `/e2e`/cổng MR); cấm tuyệt đối `update-db`.
 - Mọi kết luận đạt/cải thiện phải kèm bằng chứng thực tế; chưa chạy lệnh ghi `Validation: not run - not requested`.
 

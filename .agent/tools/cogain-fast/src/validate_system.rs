@@ -4401,9 +4401,11 @@ fn validate_no_unbounded_loop_and_timeout_regressions(ctx: &mut ValidatorCtx) {
         let p = ctx.root.join(required_budget_rel);
         if p.is_file() {
             if let Ok(txt) = fs::read_to_string(&p) {
-                if !txt.contains("<= 4") || !txt.contains("cogain-fast slice") {
+                if !txt.contains("<= 4")
+                    || (!txt.contains("cogain-fast slice") && !txt.contains("cogain-fast context"))
+                {
                     ctx.errors.push(format!(
-                        "{required_budget_rel}: INV-100X-01 vi phạm - phải khóa trần `<= 4` lượt tool và dẫn chiếu `cogain-fast slice`"
+                        "{required_budget_rel}: INV-100X-01 vi phạm - phải khóa trần `<= 4` lượt tool và dẫn chiếu `cogain-fast context` hoặc `cogain-fast slice`"
                     ));
                 }
             }

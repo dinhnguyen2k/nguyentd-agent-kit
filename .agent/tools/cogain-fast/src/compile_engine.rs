@@ -7,7 +7,7 @@ use crate::shell_accel::{
     write_cone_receipt_digest, write_minimal_slnf, CiTarget, GitRepoSnapshot, CANONICAL_FE_APPS,
 };
 use crate::verification_evidence::{
-    append_proof_record, CheckKind, ProofRecord,
+    append_proof_record, compute_git_dirty_hashes_under_prefixes, CheckKind, ProofRecord,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -834,6 +834,8 @@ fn check_single_fe_app(
                 buf.push_str(&format!("  └─ ✅ Hoàn thành sau: {ms}ms\n"));
                 // Ghi ProofRecord để stop-gate đồng bộ tức thì
                 let prefix = format!("frontend/{app}/");
+                let prefixes = vec![prefix];
+                let dirty_hashes = compute_git_dirty_hashes_under_prefixes(&opts.root, &prefixes);
                 let kind = if opts.quick {
                     CheckKind::ProjectTypes
                 } else {
@@ -847,8 +849,8 @@ fn check_single_fe_app(
                     kind,
                     app,
                     toolchain_digest,
-                    BTreeMap::new(),
-                    vec![prefix],
+                    dirty_hashes,
+                    prefixes,
                 );
                 let _ = append_proof_record(&opts.root, &rec);
                 return (true, buf);
@@ -979,15 +981,17 @@ fn check_single_fe_app(
     let total_ms = t0.elapsed().as_millis();
     if ts_ok && vite_ok {
         buf.push_str(&format!("  └─ ✅ Hoàn thành sau: {total_ms}ms\n"));
-        // Ghi ProofRecord cho ProjectTypes (và Bundle nếu Full)
+        // Ghi ProofRecord cho ProjectTypes (và Bundle nếu Full) kèm SHA-256 thật của file dirty
         let prefix = format!("frontend/{app}/");
+        let prefixes = vec![prefix];
+        let dirty_hashes = compute_git_dirty_hashes_under_prefixes(&opts.root, &prefixes);
         let rec_ts = ProofRecord::passed(
             &opts.root,
             CheckKind::ProjectTypes,
             app,
             toolchain_digest,
-            BTreeMap::new(),
-            vec![prefix.clone()],
+            dirty_hashes.clone(),
+            prefixes.clone(),
         );
         let _ = append_proof_record(&opts.root, &rec_ts);
         if !opts.quick && app != "shared" {
@@ -999,8 +1003,8 @@ fn check_single_fe_app(
                 },
                 app,
                 toolchain_digest,
-                BTreeMap::new(),
-                vec![prefix],
+                dirty_hashes,
+                prefixes,
             );
             let _ = append_proof_record(&opts.root, &rec_bundle);
         }
@@ -1535,12 +1539,14 @@ pub(crate) fn run_build_be_options(opts: &BuildBeOptions) -> i32 {
                             println!("📦 Building: {display_target}");
                             println!("⚡ Merkle Cone v2: PASS tức thì (0 spawn)!");
                             let prefixes = be_scope_prefixes(&rel_from_root);
+                            let dirty_hashes =
+                                compute_git_dirty_hashes_under_prefixes(&opts.root, &prefixes);
                             let rec = ProofRecord::passed(
                                 &opts.root,
                                 CheckKind::BackendCompile,
                                 &rel_from_root,
                                 &toolchain_digest,
-                                BTreeMap::new(),
+                                dirty_hashes,
                                 prefixes,
                             );
                             let _ = append_proof_record(&opts.root, &rec);
@@ -1645,12 +1651,13 @@ pub(crate) fn run_build_be_options(opts: &BuildBeOptions) -> i32 {
     }
 
     let prefixes = be_scope_prefixes(&rel_from_root);
+    let dirty_hashes = compute_git_dirty_hashes_under_prefixes(&opts.root, &prefixes);
     let rec = ProofRecord::passed(
         &opts.root,
         CheckKind::BackendCompile,
         &rel_from_root,
         &toolchain_digest,
-        BTreeMap::new(),
+        dirty_hashes,
         prefixes,
     );
     let _ = append_proof_record(&opts.root, &rec);

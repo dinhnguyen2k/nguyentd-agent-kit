@@ -11,7 +11,8 @@
     "frontend/**/*.test.ts",
     "frontend/**/*.test.tsx",
     "frontend/**/*.spec.ts",
-    "frontend/**/*.spec.tsx"
+    "frontend/**/*.spec.tsx",
+    "frontend/*/e2e/**"
   ],
   "migration_paths": [
     "backend/src/**/Migrations/**",
@@ -673,7 +674,8 @@
         "frontend/**/*.test.ts",
         "frontend/**/*.test.tsx",
         "frontend/**/*.spec.ts",
-        "frontend/**/*.spec.tsx"
+        "frontend/**/*.spec.tsx",
+        "frontend/*/e2e/**"
       ],
       "tools": [
         "Read",
@@ -712,7 +714,8 @@
         "frontend/**/*.test.ts",
         "frontend/**/*.test.tsx",
         "frontend/**/*.spec.ts",
-        "frontend/**/*.spec.tsx"
+        "frontend/**/*.spec.tsx",
+        "frontend/*/e2e/**"
       ],
       "deny_write_paths": [
         "backend/src/**"

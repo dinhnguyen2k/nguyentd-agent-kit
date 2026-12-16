@@ -54,7 +54,7 @@ import { ChartContainer } from '@shared/ui/chart';
 
 ## Index page
 - Index page dạng bảng bắt buộc dùng `TableToolbar` shared; dùng search có sẵn của layout/toolbar, không dựng ô search riêng.
-- `RowActions` dùng `RowActionButton` và xác nhận shared, đặt ngoài thân render nhưng có thể cùng file; không ép tách file riêng.
+- `TableRowActions` (`RowActionsConfig` tại `frontend/shared/components/custom/table-row-actions.tsx`) dùng `RowActionButton` và xác nhận shared, đặt ngoài thân render nhưng có thể cùng file; không ép tách file riêng.
 - Giữ columns, options và callback truyền xuống bảng ổn định khi memoization có tác dụng; không memo hóa hình thức.
 - Enum và bộ hằng số giá trị (`enum`) đặt trong `frontend/shared/enums/` hoặc `frontend/shared/types/`; page/form chỉ import để so sánh/lọc giá trị, không liệt kê lại values.
 - Hiển thị nhãn và options của enum BE: tuân thủ quy tắc tại mục `Data flow và shared contracts` (`useEnumLabel`/`useEnumOptions`, không hardcode).

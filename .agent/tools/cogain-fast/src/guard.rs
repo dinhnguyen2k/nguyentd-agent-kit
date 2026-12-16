@@ -1,6 +1,6 @@
 use crate::common::{
-    append_with_rotation, redact_secrets, resolve_target_root, sha256_hex, smart_regex_is_match,
-    EXIT_FAIL, EXIT_OK, EXIT_POLICY_DENY,
+    append_with_rotation, now_iso_utc, redact_secrets, resolve_target_root, sha256_hex,
+    smart_regex_is_match, EXIT_FAIL, EXIT_OK, EXIT_POLICY_DENY,
 };
 use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 use serde_json::{json, Value};
@@ -725,6 +725,11 @@ fn is_safe_session_id(s: &str) -> bool {
 }
 
 fn log_role_expired(target_root: &Path, role: &str, age_h: f64) {
+    if std::env::var_os("COGAIN_GUARD_NO_LOG").is_some()
+        || (cfg!(test) && !target_root.starts_with(std::env::temp_dir()))
+    {
+        return;
+    }
     let reports_dir = target_root.join(".agent/reports");
     let _ = fs::create_dir_all(&reports_dir);
     let log_path = reports_dir.join("boundary-guard.log");
@@ -2076,7 +2081,7 @@ fn is_narrow_pure_unit_test_clause(clause: &str) -> bool {
         let has_filter = lcq.contains("--filter");
         return is_arch || (has_filter && lcq.contains("unittests"));
     }
-    // Frontend: vitest run|--run <single file.test|spec.ts|tsx|js|jsx> (no extra directory/positional targets)
+    // Frontend: vitest run|--run <1 file test HOẶC 1 thư mục unit test hẹp cụ thể, không chạy toàn app/e2e>
     if lcq.contains("vitest") && (lcq.contains(" run ") || lcq.contains(" --run ")) {
         static TEST_FILE_END_RE: OnceLock<Regex> = OnceLock::new();
         let re = TEST_FILE_END_RE.get_or_init(|| {
@@ -2116,7 +2121,23 @@ fn is_narrow_pure_unit_test_clause(clause: &str) -> bool {
             }
             positional.push(clean);
         }
-        return saw_run && positional.len() == 1 && re.is_match(positional[0]);
+        if !saw_run || positional.len() != 1 {
+            return false;
+        }
+        let target = positional[0].trim_matches('/');
+        if re.is_match(target) {
+            return true;
+        }
+        // Cho phép thư mục unit test hẹp (ít nhất 2 tầng đường dẫn như `src/routes/kiosk/_lib` hoặc `src/lib/__tests__`),
+        // vẫn chặn chạy toàn bộ app (`.`, `src`, `tests`, `e2e`, `playwright`, wildcard `*`).
+        let low_t = target.to_ascii_lowercase();
+        let is_broad = target.is_empty()
+            || matches!(low_t.as_str(), "." | "./" | "src" | "tests" | "test" | "frontend")
+            || low_t.contains('*')
+            || low_t.contains("e2e")
+            || low_t.contains("playwright")
+            || low_t.contains("integration");
+        return !is_broad && target.contains('/');
     }
     false
 }
@@ -2993,29 +3014,6 @@ pub fn evaluate_boundary_checks(checks: &[Value], options: &GuardOptions) -> Opt
     None
 }
 
-fn now_iso_utc() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let days = (secs / 86400) as i64;
-    let sod = secs % 86400;
-    let h = sod / 3600;
-    let m = (sod % 3600) / 60;
-    let s = sod % 60;
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + if month <= 2 { 1 } else { 0 };
-    format!("{year:04}-{month:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
-}
-
 fn short_telemetry_text(raw: &str, max_chars: usize) -> String {
     let one_line: String = raw
         .chars()
@@ -3063,7 +3061,10 @@ fn classify_r5_target_class(chk: &Value, rule_id: &str) -> &'static str {
 }
 
 fn record_guard_event_telemetry(chk: &Value, decision: &GuardDecision, options: &GuardOptions) {
-    if options.sandbox || (!decision.blocked && decision.rule_id.is_none()) {
+    if std::env::var_os("COGAIN_GUARD_NO_LOG").is_some()
+        || options.sandbox
+        || (!decision.blocked && decision.rule_id.is_none())
+    {
         return;
     }
     let root = match &options.root {
@@ -3073,6 +3074,9 @@ fn record_guard_event_telemetry(chk: &Value, decision: &GuardDecision, options: 
             Err(_) => return,
         },
     };
+    if cfg!(test) && !root.starts_with(std::env::temp_dir()) {
+        return;
+    }
     let rule_id = decision.rule_id.as_deref().unwrap_or("unknown");
     let role = options
         .agent_name
@@ -3657,7 +3661,7 @@ mod tests {
         };
         assert!(!evaluate_boundary_payload(&json!({
             "tool_name": "Bash",
-            "tool_input": { "command": "dotnet test backend/tests/HR.UnitTests/HR.UnitTests.csproj --filter \"FullyQualifiedName~Insurance\"" }
+            "tool_input": { "command": "dotnet test backend/tests/Excel.UnitTests/Excel.UnitTests.csproj --filter \"FullyQualifiedName~Insurance\"" }
         }), &be_opts).blocked);
         assert_eq!(evaluate_boundary_payload(&json!({
             "tool_name": "Bash",
@@ -3665,11 +3669,11 @@ mod tests {
         }), &be_opts).rule_id.as_deref(), Some("R1-test-runner"));
         assert!(!evaluate_boundary_payload(&json!({
             "tool_name": "Edit",
-            "tool_input": { "file_path": "backend/tests/HR.UnitTests/FooTests.cs", "old_content": "a", "new_content": "b" }
+            "tool_input": { "file_path": "backend/tests/Excel.UnitTests/FooTests.cs", "old_content": "a", "new_content": "b" }
         }), &be_opts).blocked);
         assert!(!evaluate_boundary_payload(&json!({
             "tool_name": "Write",
-            "tool_input": { "file_path": "backend/tests/HR.UnitTests/NewRegressionTests.cs", "new_content": "class NewRegressionTests {}" }
+            "tool_input": { "file_path": "backend/tests/Excel.UnitTests/NewRegressionTests.cs", "new_content": "class NewRegressionTests {}" }
         }), &be_opts).blocked);
         assert!(!evaluate_boundary_payload(&json!({
             "tool_name": "Write",
@@ -3683,6 +3687,26 @@ mod tests {
             "tool_name": "Write",
             "tool_input": { "file_path": "backend/tests/CRM.UnitTests/CRM.UnitTests.csproj", "new_content": "<Project />" }
         }), &be_opts).rule_id.as_deref(), Some("R2-test-write"));
+
+        let fe_opts = GuardOptions {
+            root: Some(root.clone()),
+            sandbox: true,
+            agent_name: Some("frontend-specialist".to_string()),
+            check_fs: false,
+            ..Default::default()
+        };
+        assert!(!evaluate_boundary_payload(&json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "cd frontend/bizdoc && npx vitest run src/routes/kiosk/_lib" }
+        }), &fe_opts).blocked, "Scoped pure unit test subfolder must be allowed for frontend-specialist");
+        assert_eq!(evaluate_boundary_payload(&json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "cd frontend/bizdoc && npx vitest run src" }
+        }), &fe_opts).rule_id.as_deref(), Some("R1-test-runner"));
+        assert_eq!(evaluate_boundary_payload(&json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "cd frontend/bizdoc && npx vitest run" }
+        }), &fe_opts).rule_id.as_deref(), Some("R1-test-runner"));
     }
 
     #[test]

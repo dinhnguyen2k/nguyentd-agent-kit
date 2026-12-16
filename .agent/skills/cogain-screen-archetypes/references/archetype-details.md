@@ -13,7 +13,7 @@ Tra bảng file mẫu mới nhất qua `cogain-fast audit-archetype info --arche
 
 ## 3. Báo Cáo Kỳ Lương (`payroll-period-report`)
 - **BE**: dùng `PayrollReportQueryHelper.TryResolvePayrollPeriod` & `GetClosedWorkItemIdsAsync` (không suy từ `HrConfirmedDate != null`); kỳ chấm công dùng `AttendancePeriodCalendar` (`TYPQUA03`); cảnh báo dùng `PayrollWarningPolicy` (`IsSuppressed`, kiểm `WarningPolicyChanged`); cắt kỳ theo mốc nghiệp vụ đã chốt; xuất Excel qua `ReportExecution.RunPageAsync`/`RunReadAsync`/`RunExportStreamAsync` (`MaxExportRows` 100.000) + `ExcelReportWriter.WriteToStream` + `FilterLabels`. Export đầu phiếu+chi tiết: truy vấn chi tiết giữ `ORDER BY`, đầu phiếu dùng subquery `Contains` + `ToDictionaryAsync`. `pg_stat_activity` `ClientWrite` = chờ ghi client, chưa đủ kết luận SQL chậm.
-- **FE**: `ReportLayout`, `ReportPanel`, `ReportSummaryTable`, `ReportDetailTable`, `ReportFilterChips`, `<PayrollPeriodInput />`; hooks `useReportSummaryQuery`, `useReportPageQuery`, `useReportExcelExport`; khi `isFilterPending` (đổi kỳ/lọc) ẩn số cũ (`undefined`/`[]`) và hiện `ReportLoadingIndicator` cạnh `PayrollPeriodInput`.
+- **FE**: `ReportLayout`, `ReportPanel`, `ReportSummaryTable`, `ReportDetailTable`, `ReportFilterChips`, `<PayrollPeriodInput />`; hooks `useReportSummaryQuery`, `useReportPageQuery`, `useReportExcelExport`; khi `isFilterPending` (đổi kỳ/lọc) ẩn số cũ (`undefined`/`[]`) và hiện trạng thái loading rõ ràng cạnh `PayrollPeriodInput`.
 
 ## 4. Luồng Nhân Sự Xác Nhận (`hr-confirm`)
 - **BE**: implement `IHrConfirmable`, đăng ký `HrConfirmSnapshotPolicy<TEntity>`, `CollectAsync` trước transition và `Apply` trong transaction; chỉ ghi `HrConfirmedDate`, `HrConfirmedById` (và `IsHrConfirm = true`) khi `StatusEnum == (int)EWorkItemStatus.Closed`.

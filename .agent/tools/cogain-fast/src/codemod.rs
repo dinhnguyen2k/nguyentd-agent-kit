@@ -74,6 +74,7 @@ enum TransformId {
     LucideNamedImport,
     RouteSearchOptional,
     ApplySortkeyMapping,
+    VietnamDateKey,
 }
 
 impl TransformId {
@@ -84,6 +85,7 @@ impl TransformId {
             "lucide-named-import" => Some(Self::LucideNamedImport),
             "route-search-optional" => Some(Self::RouteSearchOptional),
             "apply-sortkey-mapping" => Some(Self::ApplySortkeyMapping),
+            "vietnam-date-key" => Some(Self::VietnamDateKey),
             _ => None,
         }
     }
@@ -95,13 +97,14 @@ impl TransformId {
             Self::LucideNamedImport => "lucide-named-import",
             Self::RouteSearchOptional => "route-search-optional",
             Self::ApplySortkeyMapping => "apply-sortkey-mapping",
+            Self::VietnamDateKey => "vietnam-date-key",
         }
     }
 
     fn extensions(&self) -> &'static [&'static str] {
         match self {
             Self::QueryInitialLoading => &[".tsx", ".jsx"],
-            Self::ZodGuid | Self::RouteSearchOptional | Self::ApplySortkeyMapping => &[".ts", ".tsx"],
+            Self::ZodGuid | Self::RouteSearchOptional | Self::ApplySortkeyMapping | Self::VietnamDateKey => &[".ts", ".tsx"],
             Self::LucideNamedImport => &[".ts", ".tsx", ".js", ".jsx"],
         }
     }
@@ -113,6 +116,7 @@ impl TransformId {
             Self::LucideNamedImport => "Chuyển import * as Icons from 'lucide-react' sang named import khi 100% usage là Icons.IconName tĩnh và không trùng tên trong scope.",
             Self::RouteSearchOptional => "Chuyển .catch('') trên Zod SearchSchema / validateSearch sang .optional().catch(undefined) khi chưa có .default()/.nullable()/.nonempty() để tránh tràn query param rỗng lên URL.",
             Self::ApplySortkeyMapping => "Gỡ meta.sortKey trên ColumnDef chỉ có id (không có accessorKey/accessorFn/spread) theo mapping đã duyệt hoặc trên cột thuần id.",
+            Self::VietnamDateKey => "Chuyển .toISOString().slice(0, 10) / .split('T')[0] sang toVietnamDateKey(...) và .toISOString().slice(0, 16) sang toVietnamDateTimeInput(...) theo múi giờ Asia/Ho_Chi_Minh.",
         }
     }
 }
@@ -1017,6 +1021,266 @@ fn plan_apply_sortkey_mapping(
     PlanResult { edits: v.edits, findings: v.findings, skipped: v.skipped }
 }
 
+fn date_utils_specifier_for_rel(rel: &str) -> String {
+    if rel.starts_with("frontend/shared/") {
+        let parts: Vec<&str> = rel.split('/').collect();
+        let dir_parts = &parts[..parts.len().saturating_sub(1)];
+        let target = ["frontend", "shared", "lib", "date-utils"];
+        let mut common = 0usize;
+        while common < dir_parts.len() && common < target.len() && dir_parts[common] == target[common] {
+            common += 1;
+        }
+        let ups = dir_parts.len().saturating_sub(common);
+        let prefix = if ups == 0 { "./".to_string() } else { "../".repeat(ups) };
+        format!("{prefix}{}", target[common..].join("/"))
+    } else {
+        "@shared/lib/date-utils".to_string()
+    }
+}
+
+fn is_date_utils_import_source(rel: &str, src: &str) -> bool {
+    if rel.starts_with("frontend/shared/") {
+        src == "@shared/lib/date-utils" || src == "./date-utils" || src.ends_with("/lib/date-utils")
+    } else {
+        src == "@shared/lib/date-utils"
+    }
+}
+
+fn extract_to_iso_receiver<'a>(expr: &'a Expression<'a>) -> Option<&'a Expression<'a>> {
+    let Expression::CallExpression(iso_call) = expr else { return None; };
+    if !iso_call.arguments.is_empty() || iso_call.optional {
+        return None;
+    }
+    let Expression::StaticMemberExpression(iso_mem) = &iso_call.callee else { return None; };
+    if iso_mem.optional || iso_mem.property.name.as_str() != "toISOString" {
+        return None;
+    }
+    Some(&iso_mem.object)
+}
+
+struct VietnamDateKeyVisitor<'a, 'p> {
+    clean: &'a str,
+    rel: &'a str,
+    delta: usize,
+    program: &'p Program<'a>,
+    needed_helpers: BTreeSet<&'static str>,
+    edits: Vec<TextEdit>,
+    findings: Vec<Value>,
+    skipped: Vec<Value>,
+}
+
+impl<'a, 'p> Visit<'a> for VietnamDateKeyVisitor<'a, 'p> {
+    fn visit_expression(&mut self, expr: &Expression<'a>) {
+        match expr {
+            Expression::CallExpression(call) if !call.optional => {
+                if let Expression::StaticMemberExpression(mem) = &call.callee {
+                    if !mem.optional && mem.property.name.as_str() == "slice" && call.arguments.len() == 2 {
+                        if let Some(recv) = extract_to_iso_receiver(&mem.object) {
+                            let is_zero = matches!(&call.arguments[0], Argument::NumericLiteral(n) if n.value == 0.0);
+                            let helper_opt = match &call.arguments[1] {
+                                Argument::NumericLiteral(n) if n.value == 10.0 => Some("toVietnamDateKey"),
+                                Argument::NumericLiteral(n) if n.value == 16.0 => Some("toVietnamDateTimeInput"),
+                                _ => None,
+                            };
+                            if is_zero {
+                                if let Some(helper) = helper_opt {
+                                    let (line, _) = byte_offset_to_line_col(self.clean, call.span.start as usize);
+                                    if has_comments_inside(self.program, call.span.start, call.span.end) {
+                                        self.skipped.push(json!({ "file": self.rel, "line": line, "reason": "comment_inside_iso_slice" }));
+                                        return;
+                                    }
+                                    let rsp = recv.span();
+                                    let recv_txt = &self.clean[rsp.start as usize..rsp.end as usize];
+                                    let orig = &self.clean[call.span.start as usize..call.span.end as usize];
+                                    let repl = format!("{helper}({recv_txt})");
+                                    self.needed_helpers.insert(helper);
+                                    self.edits.push(TextEdit {
+                                        start: call.span.start as usize + self.delta,
+                                        end: call.span.end as usize + self.delta,
+                                        new_text: repl.clone(),
+                                    });
+                                    self.findings.push(json!({
+                                        "file": self.rel,
+                                        "line": line,
+                                        "before": orig,
+                                        "after": repl,
+                                    }));
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Expression::ComputedMemberExpression(comp) if !comp.optional => {
+                let is_idx_zero = matches!(&comp.expression, Expression::NumericLiteral(n) if n.value == 0.0);
+                if is_idx_zero {
+                    if let Expression::CallExpression(split_call) = &comp.object {
+                        if !split_call.optional && split_call.arguments.len() == 1 {
+                            let is_t_sep = match &split_call.arguments[0] {
+                                Argument::StringLiteral(sl) => sl.value.as_str() == Some("T"),
+                                Argument::TemplateLiteral(tl) => {
+                                    tl.expressions.is_empty()
+                                        && tl.quasis.len() == 1
+                                        && tl.quasis[0].value.raw.as_str() == "T"
+                                }
+                                _ => false,
+                            };
+                            if is_t_sep {
+                                if let Expression::StaticMemberExpression(mem) = &split_call.callee {
+                                    if !mem.optional && mem.property.name.as_str() == "split" {
+                                        if let Some(recv) = extract_to_iso_receiver(&mem.object) {
+                                            let (line, _) = byte_offset_to_line_col(self.clean, comp.span.start as usize);
+                                            if has_comments_inside(self.program, comp.span.start, comp.span.end) {
+                                                self.skipped.push(json!({ "file": self.rel, "line": line, "reason": "comment_inside_iso_split" }));
+                                                return;
+                                            }
+                                            let rsp = recv.span();
+                                            let recv_txt = &self.clean[rsp.start as usize..rsp.end as usize];
+                                            let orig = &self.clean[comp.span.start as usize..comp.span.end as usize];
+                                            let repl = format!("toVietnamDateKey({recv_txt})");
+                                            self.needed_helpers.insert("toVietnamDateKey");
+                                            self.edits.push(TextEdit {
+                                                start: comp.span.start as usize + self.delta,
+                                                end: comp.span.end as usize + self.delta,
+                                                new_text: repl.clone(),
+                                            });
+                                            self.findings.push(json!({
+                                                "file": self.rel,
+                                                "line": line,
+                                                "before": orig,
+                                                "after": repl,
+                                            }));
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        walk::walk_expression(self, expr);
+    }
+}
+
+fn plan_vietnam_date_key(rel: &str, clean: &str, delta: usize, program: &Program<'_>) -> PlanResult {
+    if rel == "frontend/shared/lib/date-utils.ts" || rel.starts_with("frontend/scripts/") {
+        return PlanResult { edits: Vec::new(), findings: Vec::new(), skipped: Vec::new() };
+    }
+    let mut v = VietnamDateKeyVisitor {
+        clean,
+        rel,
+        delta,
+        program,
+        needed_helpers: BTreeSet::new(),
+        edits: Vec::new(),
+        findings: Vec::new(),
+        skipped: Vec::new(),
+    };
+    v.visit_program(program);
+    if v.edits.is_empty() {
+        return PlanResult { edits: Vec::new(), findings: v.findings, skipped: v.skipped };
+    }
+
+    let mut scan = LucideScanVisitor {
+        declared: HashSet::new(),
+        referenced: HashSet::new(),
+        binding_positions: Vec::new(),
+        ident_refs: Vec::new(),
+    };
+    scan.visit_program(program);
+
+    let mut already_imported: HashSet<String> = HashSet::new();
+    let mut mergeable_imp: Option<(&ImportDeclaration<'_>, Vec<String>)> = None;
+    let mut last_import_end: Option<usize> = None;
+
+    for stmt in &program.body {
+        let oxc_ast::ast::Statement::ImportDeclaration(imp) = stmt else { continue; };
+        let imp: &ImportDeclaration<'_> = imp;
+        last_import_end = Some(imp.span.end as usize);
+        let src_val = imp.source.value.as_str().unwrap_or("");
+        if imp.import_kind == ImportOrExportKind::Type || !is_date_utils_import_source(rel, src_val) {
+            continue;
+        }
+        let Some(specs) = &imp.specifiers else { continue; };
+        let mut named_items = Vec::new();
+        let mut all_named = !specs.is_empty();
+        for sp in specs {
+            match sp {
+                ImportDeclarationSpecifier::ImportSpecifier(ispec) => {
+                    already_imported.insert(ispec.local.name.as_str().to_string());
+                    let sp_txt = clean[ispec.span.start as usize..ispec.span.end as usize].trim().to_string();
+                    named_items.push(sp_txt);
+                }
+                _ => {
+                    all_named = false;
+                }
+            }
+        }
+        if all_named && mergeable_imp.is_none() && !has_comments_inside(program, imp.span.start, imp.span.end) {
+            mergeable_imp = Some((imp, named_items));
+        }
+    }
+
+    let missing: Vec<&'static str> = v
+        .needed_helpers
+        .iter()
+        .copied()
+        .filter(|h| !already_imported.contains(*h))
+        .collect();
+
+    for h in &missing {
+        if scan.declared.contains(*h) {
+            return PlanResult {
+                edits: Vec::new(),
+                findings: Vec::new(),
+                skipped: vec![json!({ "file": rel, "line": 1, "reason": format!("identifier_collision:{h}") })],
+            };
+        }
+    }
+
+    if !missing.is_empty() {
+        if let Some((imp, mut items)) = mergeable_imp {
+            for h in &missing {
+                items.push((*h).to_string());
+            }
+            items.sort();
+            items.dedup();
+            let quote = if clean.as_bytes().get(imp.source.span.start as usize) == Some(&b'"') { '"' } else { '\'' };
+            let orig_imp = &clean[imp.span.start as usize..imp.span.end as usize];
+            let semi = if orig_imp.trim_end().ends_with(';') { ";" } else { "" };
+            let src_val = imp.source.value.as_str().unwrap_or("@shared/lib/date-utils");
+            let new_imp = format!("import {{ {} }} from {quote}{src_val}{quote}{semi}", items.join(", "));
+            v.edits.push(TextEdit {
+                start: imp.span.start as usize + delta,
+                end: imp.span.end as usize + delta,
+                new_text: new_imp,
+            });
+        } else {
+            let target_spec = date_utils_specifier_for_rel(rel);
+            let spec_list = missing.join(", ");
+            if let Some(end_pos) = last_import_end {
+                v.edits.push(TextEdit {
+                    start: end_pos + delta,
+                    end: end_pos + delta,
+                    new_text: format!("\nimport {{ {spec_list} }} from '{target_spec}';"),
+                });
+            } else {
+                v.edits.push(TextEdit {
+                    start: delta,
+                    end: delta,
+                    new_text: format!("import {{ {spec_list} }} from '{target_spec}';\n"),
+                });
+            }
+        }
+    }
+
+    PlanResult { edits: v.edits, findings: v.findings, skipped: v.skipped }
+}
+
 fn plan_for_file(
     tx: TransformId,
     file_path: &Path,
@@ -1040,6 +1304,7 @@ fn plan_for_file(
         TransformId::LucideNamedImport => plan_lucide_named_import(rel, clean, delta, &parsed.program),
         TransformId::RouteSearchOptional => plan_route_search_optional(rel, clean, delta, &parsed.program),
         TransformId::ApplySortkeyMapping => plan_apply_sortkey_mapping(rel, clean, delta, &parsed.program, mapping_entry),
+        TransformId::VietnamDateKey => plan_vietnam_date_key(rel, clean, delta, &parsed.program),
     }
 }
 
@@ -1391,6 +1656,7 @@ pub fn run(args: &[String]) -> i32 {
         TransformId::LucideNamedImport,
         TransformId::RouteSearchOptional,
         TransformId::ApplySortkeyMapping,
+        TransformId::VietnamDateKey,
     ];
     if cmd == "list" {
         let items: Vec<Value> = all_tx.iter().map(|t| json!({
@@ -1759,4 +2025,39 @@ pub fn run(args: &[String]) -> i32 {
         }
     });
     emit_out(want_json, diff, &payload, &diffs, EXIT_OK)
+}
+
+#[cfg(test)]
+mod vietnam_date_key_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn apply_plan(rel: &str, src: &str) -> String {
+        let p = Path::new(rel);
+        let res = plan_for_file(TransformId::VietnamDateKey, p, rel, src, None);
+        if res.edits.is_empty() {
+            return src.to_string();
+        }
+        apply_text_edits(src, &res.edits).expect("valid edits")
+    }
+
+    #[test]
+    fn vietnam_date_key_rewrites_slice_and_split_idempotently() {
+        let src = "import { z } from 'zod';\nexport const f = (d: Date) => [d.toISOString().slice(0, 10), new Date().toISOString().split('T')[0], new Date().toISOString().split(`T`)[0], d.toISOString().slice(0, 16)];\n";
+        let out1 = apply_plan("frontend/bizdoc/src/sample.ts", src);
+        assert!(out1.contains("import { toVietnamDateKey, toVietnamDateTimeInput } from '@shared/lib/date-utils';"));
+        assert!(out1.contains("[toVietnamDateKey(d), toVietnamDateKey(new Date()), toVietnamDateKey(new Date()), toVietnamDateTimeInput(d)]"));
+        // Idempotent second pass
+        let res2 = plan_for_file(TransformId::VietnamDateKey, Path::new("frontend/bizdoc/src/sample.ts"), "frontend/bizdoc/src/sample.ts", &out1, None);
+        assert!(res2.edits.is_empty());
+
+        // Relative import inside frontend/shared/**
+        let out_shared = apply_plan("frontend/shared/components/foo/bar.tsx", "import React from 'react';\nconst x = new Date().toISOString().slice(0, 10);\n");
+        assert!(out_shared.contains("import { toVietnamDateKey } from '../../lib/date-utils';"));
+
+        // App-local @/lib/date-utils must NOT be confused with @shared/lib/date-utils
+        let out_app_alias = apply_plan("frontend/bizdoc/src/page.tsx", "import { formatLocalDate } from '@/lib/date-utils';\nconst x = new Date().toISOString().split('T')[0];\n");
+        assert!(out_app_alias.contains("import { formatLocalDate } from '@/lib/date-utils';"));
+        assert!(out_app_alias.contains("import { toVietnamDateKey } from '@shared/lib/date-utils';"));
+    }
 }

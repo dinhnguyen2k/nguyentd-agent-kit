@@ -17,7 +17,109 @@ const IDLE_TTL_MS = Number(process.env.COGAIN_TS_DAEMON_IDLE_MS || 15 * 60 * 100
 const MAX_OPEN_PROJECTS = Number(process.env.COGAIN_TS_DAEMON_MAX_PROJECTS || 6);
 const MAX_RSS_MB = Number(process.env.COGAIN_TS_DAEMON_MAX_RSS_MB || 5120);
 const EXPECTED_VERSION = process.env.COGAIN_TSGO_VERSION || '';
+const STRICT_VERSION = process.env.COGAIN_TSGO_STRICT_VERSION === '1';
 const TSGO_BIN = process.env.COGAIN_TSGO_BIN || '';
+
+const WATCHED_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts']);
+const IGNORED_DIRS = new Set(['node_modules', 'dist', '.git', 'coverage', '.vite', '.turbo']);
+
+function readPidVmRssKb(pid) {
+  try {
+    const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
+    const m = /^VmRSS:\s+(\d+)\s+kB/m.exec(status);
+    return m ? Number(m[1]) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function collectDescendantPids(rootPid) {
+  const seen = new Set([rootPid]);
+  const stack = [rootPid];
+  while (stack.length > 0) {
+    const pid = stack.pop();
+    const taskDir = `/proc/${pid}/task`;
+    let tids = [];
+    try {
+      tids = fs.readdirSync(taskDir);
+    } catch {
+      continue;
+    }
+    for (const tid of tids) {
+      try {
+        const raw = fs.readFileSync(`${taskDir}/${tid}/children`, 'utf8').trim();
+        if (!raw) continue;
+        for (const tok of raw.split(/\s+/)) {
+          const child = Number(tok);
+          if (Number.isInteger(child) && child > 0 && !seen.has(child)) {
+            seen.add(child);
+            stack.push(child);
+          }
+        }
+      } catch {
+        // Tiến trình con đã thoát
+      }
+    }
+  }
+  return [...seen];
+}
+
+function measureProcessTreeRssMb(rootPid = process.pid) {
+  let totalKb = 0;
+  const pids = collectDescendantPids(rootPid);
+  for (const pid of pids) {
+    totalKb += readPidVmRssKb(pid);
+  }
+  if (totalKb > 0) {
+    return Math.round(totalKb / 1024);
+  }
+  return Math.round(process.memoryUsage().rss / (1024 * 1024));
+}
+
+function isTrackableTsFile(name) {
+  if (name === 'package.json' || /^tsconfig(\.[^/]+)?\.json$/.test(name)) return true;
+  if (name.endsWith('.d.ts')) return true;
+  const ext = path.extname(name);
+  return WATCHED_EXTS.has(ext);
+}
+
+function scanDirForNewFiles(dir, trackedMap, createdOut) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const ent of entries) {
+    if (IGNORED_DIRS.has(ent.name)) continue;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      scanDirForNewFiles(full, trackedMap, createdOut);
+    } else if (ent.isFile() && isTrackableTsFile(ent.name) && !trackedMap.has(full)) {
+      const st = statFile(full);
+      if (st) {
+        trackedMap.set(full, { ...st, sha1: sha1File(full) });
+        createdOut.push(full);
+      }
+    }
+  }
+}
+
+function resolveProjectScanDirs(configPath, rootDir) {
+  const projDir = path.dirname(configPath);
+  const dirs = [];
+  const srcDir = path.join(projDir, 'src');
+  if (fs.existsSync(srcDir)) {
+    dirs.push(srcDir);
+  } else {
+    dirs.push(projDir);
+  }
+  const sharedDir = path.join(rootDir, 'frontend', 'shared');
+  if (projDir !== sharedDir && fs.existsSync(sharedDir)) {
+    dirs.push(sharedDir);
+  }
+  return dirs;
+}
 
 function findNativePreviewEntry(rootDir) {
   const candidates = [
@@ -93,10 +195,12 @@ async function main() {
     process.exit(2);
   }
   if (EXPECTED_VERSION && located.version !== EXPECTED_VERSION) {
-    console.error(
-      `[ts-native-daemon] Lệch phiên bản @typescript/native-preview: có ${located.version}, yêu cầu ${EXPECTED_VERSION}`,
-    );
-    process.exit(3);
+    const msg = `[ts-native-daemon] Cảnh báo lệch phiên bản @typescript/native-preview: có ${located.version}, mặc định ${EXPECTED_VERSION}`;
+    if (STRICT_VERSION) {
+      console.error(msg);
+      process.exit(3);
+    }
+    console.error(`${msg} (tiếp tục với version thực tế để digest tự phân tách)`);
   }
 
   const mod = await import(pathToFileURL(located.apiEntry).href);
@@ -178,6 +282,11 @@ async function main() {
         trackedMap.set(absPath, { ...st, sha1: h });
       }
     }
+
+    // Quét thư mục nguồn của project để phát hiện tệp MỚI tạo trên đĩa (tránh False Green khi tạo file .ts/.tsx/.d.ts mới)
+    for (const scanDir of resolveProjectScanDirs(configPath, ROOT_DIR)) {
+      scanDirForNewFiles(scanDir, trackedMap, created);
+    }
     return { changed, created, deleted, configTouched };
   }
 
@@ -197,7 +306,7 @@ async function main() {
   }
 
   async function ensureProjectsAndSnapshot(configPaths, explicitChanges, forceInvalidate) {
-    const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+    const rssMb = measureProcessTreeRssMb(process.pid);
     if (rssMb > MAX_RSS_MB) {
       await resetApi();
     }
@@ -376,7 +485,8 @@ async function main() {
           version: located.version,
           openProjects: [...openProjects.keys()],
           snapshotId: snapshot?.id ?? null,
-          rssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+          wrapperRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+          rssMb: measureProcessTreeRssMb(process.pid),
         });
         return;
       }

@@ -587,6 +587,46 @@
       "mode": "read-only",
       "standalone_kit": true,
       "help_check": true
+    },
+    {
+      "id": "context",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["context"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "check",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["check"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "run",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["run"],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "edit-safe",
+      "owner_skill": "codemod",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["edit-safe"],
+      "runtime": "bash",
+      "mode": "preview-apply",
+      "standalone_kit": true,
+      "help_check": true
     }
   ]
 }

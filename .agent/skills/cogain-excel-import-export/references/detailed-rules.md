@@ -32,14 +32,14 @@ Tài liệu này lưu chi tiết thiết kế schema header/sheet, gom tra cứu
 2. Bước parse chỉ báo lỗi của chính ô giá trị (sai kiểu, sai định dạng ngày/số, ô bắt buộc trống qua `CellRequired`, vượt độ dài) kèm `sheet + dòng + trường`.
    Mã danh mục/khóa tham chiếu không báo lỗi và không bỏ dòng (`continue`) ở bước parse; giữ nguyên giá trị thô (kể cả rỗng) để `ValidateImportDtosAsync` kiểm tra tập trung một lần cho toàn bộ các dòng (trừ dòng con không gắn được vào mã cha trong sheet cha thì báo ngay kèm `sheet + dòng`).
 3. Ngày tháng sau khi parse thành công phải chuẩn hóa về định dạng thống nhất (`yyyy-MM-dd`) trước khi gọi gRPC/backend.
-4. Gom mã tra cứu trong một hàm riêng (`CollectImportLookupCodes`) vào đối tượng `ImportLookupCodes` dùng `HashSet<string>(StringComparer.OrdinalIgnoreCase)` cho mã và `HashSet<Guid>` cho ID ngay từ đầu (bỏ qua `null`/khoảng trắng, không tạo danh sách trung gian `.ToList()` thừa).
+4. Gom mã tra cứu trong một hàm riêng vào đối tượng lookup codes dùng `HashSet<string>(StringComparer.OrdinalIgnoreCase)` cho mã và `HashSet<Guid>` cho ID ngay từ đầu (bỏ qua `null`/khoảng trắng, không tạo danh sách trung gian `.ToList()` thừa).
 5. Kết quả tra cứu gom vào `ResolvedImportLookups` / `ResolvedExportLookups` (tránh truyền 8-10 biến rời rạc).
    Tự ngắt sớm khi tập mã rỗng; các nguồn tra cứu DB/gRPC độc lập chạy song song bằng `Task.WhenAll`; gom toàn bộ lỗi thiếu tham chiếu trước khi lưu DB.
 
 ## 3. Chi Tiết `Infrastructure.Services.Excel` Cho Xuất Dữ Liệu & Báo Cáo
 
 1. **Xuất dữ liệu tái nhập được (`ExcelDataExporter` trong `GenerateExportDataBytesAsync`)**:
-   - Đã có `ExcelSheetDefinition<T>`: dùng `ExcelDataExporter.WriteBytes(ExcelDataSheet.From(rows, definition, overrides...))` (kèm `ExcelDataColumnOverride` nếu chỉnh `Width` / `WrapText`).
+   - Đã có `ExcelSheetDefinition<T>`: dùng `ExcelDataExporter.WriteBytes(ExcelDataSheet.From(rows, definition, overrides...))` (chỉ truyền override cột nếu cần chỉnh `Width` / `WrapText`).
    - Bảng phẳng chưa dùng attribute DTO: dùng `ExcelDataExporter.WriteBytes(ExcelDataSheet.FromColumns(sheetName, rows, columns))` với `ExcelDataColumn<T>`.
    - Cấm thêm cột STT, dòng tổng cộng, tiêu đề gộp hoặc đổi thứ tự cột làm gãy đối xứng khi nhập lại qua `ImportFromExcel`.
 2. **Xuất báo cáo đọc / đối soát (`ExcelReportWriter`)**:

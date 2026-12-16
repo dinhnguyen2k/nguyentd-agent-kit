@@ -1315,10 +1315,11 @@ Cách dùng:
     if sub == "list" {
         println!(
             "Built-in deterministic wave recipes:
-  - zod4-guid              : z.string().uuid(...) -> z.guid(...) (khóa lỗi E14 GUID .NET trên Zod 4)
-  - route-search-optional  : .catch('') -> .optional().catch(undefined) trên SearchSchema (khóa lỗi E16)
-  - radix-select-empty     : value={{x ?? ''}} -> value={{x || undefined}} trên Select (khóa lỗi E11)
-  - ast-grep               : --pattern <P> --rewrite <R> --lang <ts|tsx|cs> (ủy quyền ast-grep đa luồng)"
+  - zod4-guid                : z.string().uuid(...) -> z.guid(...) (khóa lỗi E14 GUID .NET trên Zod 4)
+  - route-search-optional    : .catch('') -> .optional().catch(undefined) trên SearchSchema (khóa lỗi E16)
+  - radix-select-empty       : value={{x ?? ''}} -> value={{x || undefined}} trên Select (khóa lỗi E11)
+  - baseservice-create-write : Chuyển override Create() bọc CreateWithWorkItemAsync(base.Create) sang ExecuteCreateWriteAsync(write.PersistAsync)
+  - ast-grep                 : --pattern <P> --rewrite <R> --lang <ts|tsx|cs> (ủy quyền ast-grep đa luồng)"
         );
         return EXIT_OK;
     }
@@ -1356,6 +1357,10 @@ Cách dùng:
         eprintln!("✖ Cần --recipe <id> hoặc cặp --pattern / --rewrite.");
         return EXIT_INVALID_ARGS;
     };
+    if recipe == "baseservice-create-write" {
+        let cs_scope = flag_val(args, "--path").unwrap_or("backend/src/Services");
+        return run_baseservice_create_write_xform(&root, &root.join(cs_scope), apply, want_json);
+    }
     let (re, replacement): (Regex, &str) = match recipe {
         "zod4-guid" => (Regex::new(r"\bz\.string\(\)\.uuid\(").unwrap(), "z.guid("),
         "route-search-optional" => (
@@ -1421,6 +1426,572 @@ Cách dùng:
     } else {
         println!(
             "xform ({recipe}, apply={apply}): {} tệp khớp",
+            changed_files.len()
+        );
+        for f in &changed_files {
+            println!("  - {f}");
+        }
+    }
+    EXIT_OK
+}
+
+fn scan_csharp_balanced(src: &str, start: usize, open_ch: char, close_ch: char) -> Option<usize> {
+    let bytes = src.as_bytes();
+    if bytes.get(start).copied() != Some(open_ch as u8) {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut i = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if b == b'/' && next == Some(b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && next == Some(b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        if b == b'@' && next == Some(b'"') {
+            i += 2;
+            while i < bytes.len() {
+                if bytes[i] == b'"' {
+                    if bytes.get(i + 1) == Some(&b'"') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            let q = b;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == open_ch as u8 {
+            depth += 1;
+        } else if b == close_ch as u8 {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn scan_csharp_until_semicolon(src: &str, start: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let mut p_depth = 0i32;
+    let mut b_depth = 0i32;
+    let mut s_depth = 0i32;
+    let mut i = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if b == b'/' && next == Some(b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && next == Some(b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        if b == b'@' && next == Some(b'"') {
+            i += 2;
+            while i < bytes.len() {
+                if bytes[i] == b'"' {
+                    if bytes.get(i + 1) == Some(&b'"') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            let q = b;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        match b {
+            b'(' => p_depth += 1,
+            b')' => p_depth -= 1,
+            b'{' => b_depth += 1,
+            b'}' => {
+                if b_depth == 0 && p_depth == 0 && s_depth == 0 {
+                    return None;
+                }
+                b_depth -= 1;
+            }
+            b'[' => s_depth += 1,
+            b']' => s_depth -= 1,
+            b';' if p_depth == 0 && b_depth == 0 && s_depth == 0 => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn split_csharp_top_level_args(args_src: &str) -> Vec<&str> {
+    let bytes = args_src.as_bytes();
+    let mut out = Vec::new();
+    let mut p_depth = 0i32;
+    let mut b_depth = 0i32;
+    let mut s_depth = 0i32;
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if b == b'/' && next == Some(b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && next == Some(b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        if b == b'@' && next == Some(b'"') {
+            i += 2;
+            while i < bytes.len() {
+                if bytes[i] == b'"' {
+                    if bytes.get(i + 1) == Some(&b'"') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            let q = b;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        match b {
+            b'(' => p_depth += 1,
+            b')' => p_depth -= 1,
+            b'{' => b_depth += 1,
+            b'}' => b_depth -= 1,
+            b'[' => s_depth += 1,
+            b']' => s_depth -= 1,
+            b',' if p_depth == 0 && b_depth == 0 && s_depth == 0 => {
+                out.push(args_src[seg_start..i].trim());
+                seg_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let tail = args_src[seg_start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+enum DbCreateLambdaShape<'a> {
+    PureBaseCreate,
+    PreStepsBeforeBaseCreate(&'a str),
+}
+
+fn classify_db_create_lambda<'a>(raw: &'a str, dto_param: &str) -> Option<DbCreateLambdaShape<'a>> {
+    static PURE_RE: OnceLock<Regex> = OnceLock::new();
+    let pure_re = PURE_RE.get_or_init(|| {
+        Regex::new(r"^(?:async\s*)?\(\s*\)\s*=>\s*(?:await\s+)?base\.Create\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$").unwrap()
+    });
+    let t = raw.trim();
+    if let Some(cap) = pure_re.captures(t) {
+        if &cap[1] == dto_param {
+            return Some(DbCreateLambdaShape::PureBaseCreate);
+        }
+    }
+    static BLOCK_HEAD_RE: OnceLock<Regex> = OnceLock::new();
+    let head_re = BLOCK_HEAD_RE.get_or_init(|| Regex::new(r"^(?:async\s*)?\(\s*\)\s*=>\s*\{").unwrap());
+    if let Some(m) = head_re.find(t) {
+        let open_brace = m.end() - 1;
+        if scan_csharp_balanced(t, open_brace, '{', '}') == Some(t.len() - 1) {
+            let inner = t[open_brace + 1..t.len() - 1].trim();
+            static TAIL_RET_RE: OnceLock<Regex> = OnceLock::new();
+            let tail_re = TAIL_RET_RE.get_or_init(|| {
+                Regex::new(r"return\s+(?:await\s+)?base\.Create\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*;\s*$").unwrap()
+            });
+            if let Some(rcap) = tail_re.captures(inner) {
+                if &rcap[1] == dto_param {
+                    let rm = rcap.get(0).unwrap();
+                    let pre = inner[..rm.start()].trim();
+                    if !pre.is_empty()
+                        && !pre.contains("base.Create")
+                        && !pre.contains("try")
+                        && !pre.contains("using ")
+                        && !Regex::new(r"\b_[A-Za-z0-9_]*\s*=").unwrap().is_match(pre)
+                    {
+                        return Some(DbCreateLambdaShape::PreStepsBeforeBaseCreate(pre));
+                    } else if pre.is_empty() {
+                        return Some(DbCreateLambdaShape::PureBaseCreate);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_create_with_work_item_call<'a>(
+    expr: &'a str,
+    dto_param: &str,
+) -> Option<(&'a str, &'a str, &'a str, DbCreateLambdaShape<'a>, &'a str)> {
+    let mut t = expr.trim();
+    if let Some(rest) = t.strip_prefix("await ") {
+        t = rest.trim_start();
+    } else if let Some(rest) = t.strip_prefix("await\n") {
+        t = rest.trim_start();
+    }
+    static CALL_HEAD_RE: OnceLock<Regex> = OnceLock::new();
+    let head_re = CALL_HEAD_RE.get_or_init(|| {
+        Regex::new(r"^([A-Za-z_][A-Za-z0-9_]*)\.CreateWithWorkItemAsync(\s*<[A-Za-z0-9_,\s]+>)?\s*\(").unwrap()
+    });
+    let cap = head_re.captures(t)?;
+    let full = cap.get(0).unwrap();
+    let open_paren = full.end() - 1;
+    let close_paren = scan_csharp_balanced(t, open_paren, '(', ')')?;
+    if close_paren != t.len() - 1 {
+        return None;
+    }
+    let recv = cap.get(1).unwrap().as_str();
+    let generic = cap.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+    let args = split_csharp_top_level_args(&t[open_paren + 1..close_paren]);
+    let valid_arg_count = args.len() == 3
+        || (args.len() == 4 && matches!(args[3].replace(' ', "").as_str(), "useTransaction:true" | "true"));
+    if !valid_arg_count {
+        return None;
+    }
+    let cat_arg = args[0];
+    let lambda_shape = classify_db_create_lambda(args[1], dto_param)?;
+    let build_arg = args[2];
+    Some((recv, generic, cat_arg, lambda_shape, build_arg))
+}
+
+fn pre_declares_var_used_in_build_req(pre: &str, build_req: &str) -> bool {
+    static DECL_RE: OnceLock<Regex> = OnceLock::new();
+    let decl_re = DECL_RE.get_or_init(|| {
+        Regex::new(r"\b(?:var|[A-Za-z_][A-Za-z0-9_<>?]*)\s+([a-z][A-Za-z0-9_]*)\s*=").unwrap()
+    });
+    for cap in decl_re.captures_iter(pre) {
+        let var_name = &cap[1];
+        let word_re = Regex::new(&format!(r"\b{}\b", regex::escape(var_name))).unwrap();
+        if word_re.is_match(build_req) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn rewrite_baseservice_create_override(src: &str) -> Option<String> {
+    if src.contains("ExecuteCreateWriteAsync")
+        || !src.contains("CreateWithWorkItemAsync")
+        || src.contains("AfterCreateAsync")
+        || src.matches("base.Create(").count() > 1
+    {
+        return None;
+    }
+    static SIG_RE: OnceLock<Regex> = OnceLock::new();
+    let sig_re = SIG_RE.get_or_init(|| {
+        Regex::new(r"(?m)^([ \t]*)public[ \t]+override[ \t]+(?:async[ \t]+)?Task<Result<([A-Za-z0-9_]+)>>[ \t]+Create\(\s*([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)\s*\)").unwrap()
+    });
+    let cap = sig_re.captures(src)?;
+    let sig_match = cap.get(0).unwrap();
+    let indent = &cap[1];
+    let dto_out = &cap[2];
+    let dto_in_type = &cap[3];
+    let dto_param = &cap[4];
+
+    let after_sig_idx = sig_match.end();
+    let rest = &src[after_sig_idx..];
+    let trimmed_offset = rest.len() - rest.trim_start().len();
+    let body_start = after_sig_idx + trimmed_offset;
+
+    let (method_end, outer_pre, call_info) = if src[body_start..].starts_with("=>") {
+        let semi = scan_csharp_until_semicolon(src, body_start + 2)?;
+        let expr_str = &src[body_start + 2..semi];
+        let info = parse_create_with_work_item_call(expr_str, dto_param)?;
+        (semi + 1, "", info)
+    } else if src[body_start..].starts_with('{') {
+        let close_brace = scan_csharp_balanced(src, body_start, '{', '}')?;
+        let block_inner = &src[body_start + 1..close_brace];
+        // Find top-level `return ` at brace depth 0 inside block_inner
+        let mut b_depth = 0i32;
+        let mut p_depth = 0i32;
+        let bytes = block_inner.as_bytes();
+        let mut last_top_return: Option<usize> = None;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            let next = bytes.get(i + 1).copied();
+            if b == b'/' && next == Some(b'/') {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' { i += 1; }
+                continue;
+            }
+            if b == b'/' && next == Some(b'*') {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') { i += 1; }
+                i += 2;
+                continue;
+            }
+            if b == b'"' || b == b'\'' {
+                let q = b;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' { i += 2; continue; }
+                    if bytes[i] == q { i += 1; break; }
+                    i += 1;
+                }
+                continue;
+            }
+            match b {
+                b'{' => b_depth += 1,
+                b'}' => b_depth -= 1,
+                b'(' => p_depth += 1,
+                b')' => p_depth -= 1,
+                b'r' if b_depth == 0 && p_depth == 0 => {
+                    let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+                    if prev_ok && block_inner[i..].starts_with("return ") || (prev_ok && block_inner[i..].starts_with("return\n")) {
+                        last_top_return = Some(i);
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let ret_pos = last_top_return?;
+        let ret_semi = scan_csharp_until_semicolon(block_inner, ret_pos + 6)?;
+        // Must have only whitespace/comments after ret_semi inside block_inner
+        if !block_inner[ret_semi + 1..].trim().is_empty() {
+            return None;
+        }
+        let pre = block_inner[..ret_pos].trim();
+        let ret_expr = &block_inner[ret_pos + 6..ret_semi];
+        let info = parse_create_with_work_item_call(ret_expr, dto_param)?;
+        (close_brace + 1, pre, info)
+    } else {
+        return None;
+    };
+
+    let (recv, generic, cat_arg, lambda_shape, build_arg) = call_info;
+    let combined_pre: Option<String> = match (outer_pre.is_empty(), lambda_shape) {
+        (true, DbCreateLambdaShape::PureBaseCreate) => None,
+        (true, DbCreateLambdaShape::PreStepsBeforeBaseCreate(inner_pre)) => Some(inner_pre.to_string()),
+        (false, DbCreateLambdaShape::PureBaseCreate) => Some(outer_pre.to_string()),
+        (false, DbCreateLambdaShape::PreStepsBeforeBaseCreate(_)) => return None,
+    };
+
+    if let Some(ref pre_txt) = combined_pre {
+        if pre_txt.contains("base.Create")
+            || pre_txt.contains("using ")
+            || pre_txt.contains("try")
+            || pre_declares_var_used_in_build_req(pre_txt, build_arg)
+            || Regex::new(r"\b_[A-Za-z0-9_]*\s*=").unwrap().is_match(pre_txt)
+        {
+            return None;
+        }
+    }
+
+    let inner_indent = format!("{indent}    ");
+    let arg_indent = format!("{indent}        ");
+    let exec_hook = format!(
+        "{indent}protected override Task<Result<{dto_out}>> ExecuteCreateWriteAsync({dto_in_type} {dto_param}, PreparedWrite write)\n{inner_indent}=> {recv}.CreateWithWorkItemAsync{generic}(\n{arg_indent}{cat_arg},\n{arg_indent}write.PersistAsync,\n{arg_indent}{build_arg});"
+    );
+
+    let replacement = if let Some(pre_txt) = combined_pre {
+        let reindented_pre = pre_txt
+            .lines()
+            .map(|l| {
+                let lt = l.trim();
+                if lt.is_empty() {
+                    String::new()
+                } else {
+                    format!("{inner_indent}{lt}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "{indent}public override async Task<Result<{dto_out}>> Create({dto_in_type} {dto_param})\n{indent}{{\n{reindented_pre}\n{inner_indent}return await base.Create({dto_param});\n{indent}}}\n\n{exec_hook}"
+        )
+    } else {
+        exec_hook
+    };
+
+    let mut out = String::with_capacity(src.len() + 256);
+    out.push_str(&src[..sig_match.start()]);
+    out.push_str(&replacement);
+    out.push_str(&src[method_end..]);
+    Some(out)
+}
+
+fn combined_service_partials_blocked_or_non_snapshot(file_path: &Path, self_raw: &str) -> bool {
+    let mut has_snapshots =
+        self_raw.contains("CollectSnapshotsAsync") || self_raw.contains("UseSnapshots(");
+    let mut base_create_count = self_raw.matches("base.Create(").count();
+    if self_raw.contains("AfterCreateAsync") || base_create_count > 1 {
+        return true;
+    }
+    if let (Some(parent), Some(fname)) = (
+        file_path.parent(),
+        file_path.file_name().and_then(|s| s.to_str()),
+    ) {
+        let stem = fname.split('.').next().unwrap_or("");
+        if !stem.is_empty() {
+            if let Ok(entries) = fs::read_dir(parent) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p == file_path {
+                        continue;
+                    }
+                    let Some(other_name) = p.file_name().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if other_name.ends_with(".cs")
+                        && (other_name == format!("{stem}.cs")
+                            || other_name.starts_with(&format!("{stem}.")))
+                    {
+                        if let Ok(txt) = fs::read_to_string(&p) {
+                            if txt.contains("ExecuteCreateWriteAsync")
+                                || txt.contains("AfterCreateAsync")
+                            {
+                                return true;
+                            }
+                            base_create_count += txt.matches("base.Create(").count();
+                            if base_create_count > 1 {
+                                return true;
+                            }
+                            if txt.contains("CollectSnapshotsAsync") || txt.contains("UseSnapshots(")
+                            {
+                                has_snapshots = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    !has_snapshots
+}
+
+fn run_baseservice_create_write_xform(root: &Path, scope_path: &Path, apply: bool, want_json: bool) -> i32 {
+    let targets = if scope_path.exists() {
+        collect_files(scope_path, &[".cs"], true)
+    } else {
+        Vec::new()
+    };
+    let mut changed_files: Vec<String> = targets
+        .par_iter()
+        .filter_map(|p| {
+            let rel = to_posix_rel(root, p);
+            if !rel.contains(".Services/") || rel.contains("/Migrations/") {
+                return None;
+            }
+            let raw = fs::read_to_string(p).ok()?;
+            if combined_service_partials_blocked_or_non_snapshot(p, &raw) {
+                return None;
+            }
+            let next = rewrite_baseservice_create_override(&raw)?;
+            if next != raw {
+                if apply && atomic_write_bytes(p, next.as_bytes()).is_err() {
+                    return None;
+                }
+                Some(rel)
+            } else {
+                None
+            }
+        })
+        .collect();
+    changed_files.sort();
+
+    if want_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "schema_version": SCHEMA_VERSION,
+                "recipe": "baseservice-create-write",
+                "applied": apply,
+                "changed_count": changed_files.len(),
+                "changed_files": changed_files,
+            }))
+            .unwrap()
+        );
+    } else {
+        println!(
+            "xform (baseservice-create-write, apply={apply}): {} tệp khớp",
             changed_files.len()
         );
         for f in &changed_files {
@@ -2561,5 +3132,47 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn baseservice_create_write_rewrites_pure_and_prevalidated_overrides_idempotently() {
+        let pure_src = r#"public class DemoService
+{
+    public override async Task<Result<DemoDto>> Create(CreateDemoDto dto)
+    {
+        return await _workItemLifecycleService.CreateWithWorkItemAsync<DemoDto>(
+            WorkItemCategoryCode,
+            () => base.Create(dto),
+            BuildCreateWorkItemRequest);
+    }
+}"#;
+        let out_pure = rewrite_baseservice_create_override(pure_src).expect("should rewrite pure");
+        assert!(!out_pure.contains("public override"));
+        assert!(out_pure.contains("protected override Task<Result<DemoDto>> ExecuteCreateWriteAsync(CreateDemoDto dto, PreparedWrite write)"));
+        assert!(out_pure.contains("write.PersistAsync,"));
+        assert!(rewrite_baseservice_create_override(&out_pure).is_none());
+
+        let pre_src = r#"public class PreService
+{
+    public override Task<Result<PreDto>> Create(PreUpsertDto dto)
+        => _workItemLifecycleService.CreateWithWorkItemAsync(
+            WorkItemCategoryCode,
+            async () =>
+            {
+                await ValidateDetailsAsync(dto, null);
+                return await base.Create(dto);
+            },
+            (res, cat, creator) => BuildCreateWorkItemRequest(res, cat, creator, dto));
+}"#;
+        let out_pre = rewrite_baseservice_create_override(pre_src).expect("should rewrite prevalidated");
+        assert!(out_pre.contains("await ValidateDetailsAsync(dto, null);\n        return await base.Create(dto);"));
+        assert!(out_pre.contains("protected override Task<Result<PreDto>> ExecuteCreateWriteAsync(PreUpsertDto dto, PreparedWrite write)"));
+        assert!(rewrite_baseservice_create_override(&out_pre).is_none());
+
+        // Astra P0-01..P0-04 guards: refuse when AfterCreateAsync or secondary base.Create exists
+        let with_after_create = format!("{pure_src}\n// protected override Task AfterCreateAsync(...)");
+        assert!(rewrite_baseservice_create_override(&with_after_create).is_none());
+        let with_second_base_create = format!("{pure_src}\n// () => base.Create(otherDto)");
+        assert!(rewrite_baseservice_create_override(&with_second_base_create).is_none());
     }
 }

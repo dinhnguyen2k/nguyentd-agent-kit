@@ -842,49 +842,51 @@ fn detect_and_record_sibling_repair_escape(root: &Path, session_id: &str, rel: &
     });
 
     let inv_key = format!("escaped-sibling-repair:{}", slugify_rel_for_invariant(rel));
-    let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
-    if fb_path.exists() {
-        let already_open = crate::error_log::read_feedback_records_pub(&fb_path)
-            .ok()
-            .is_some_and(|(recs, _)| {
-                recs.iter().any(|r| {
-                    r.get("status").and_then(|v| v.as_str()) == Some("open")
-                        && r.get("recurrence_key").and_then(|v| v.as_str())
-                            == Some(inv_key.as_str())
-                })
-            });
-        if !already_open {
-            let _ = crate::error_log::run_feedback(&[
-                "add".to_string(),
-                "--source".to_string(),
-                "merge-gate".to_string(),
-                "--escaped".to_string(),
-                "--repeated".to_string(),
-                "--path".to_string(),
-                rel.to_string(),
-                "--invariant".to_string(),
-                inv_key.clone(),
-                "--event-ref".to_string(),
-                format!("sibling-repair:{origin_sid}->{sid}"),
-                "--symptom".to_string(),
-                format!(
-                    "Phiên độc lập '{sid}' phải sửa đè tệp '{rel}' vừa được phiên '{origin_sid}' chỉnh sửa trong <=90 phút (lỗi lọt cổng kiểm chứng giữa các phiên)."
-                ),
-                "--root".to_string(),
-                root.to_string_lossy().to_string(),
-                "--quiet".to_string(),
-            ]);
+    // Chống tự đầu độc FEEDBACK.jsonl: các phiên con chạy nối tiếp trên cùng tính năng (như OMP Kiosk v1..v4)
+    // không tự bơm `repeated: true` vào FEEDBACK.jsonl trừ khi bật rõ COGAIN_AUTO_SIBLING_FEEDBACK=1.
+    let auto_fb = std::env::var_os("COGAIN_AUTO_SIBLING_FEEDBACK").is_some();
+    if auto_fb {
+        let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
+        if fb_path.exists() {
+            let already_open = crate::error_log::read_feedback_records_pub(&fb_path)
+                .ok()
+                .is_some_and(|(recs, _)| {
+                    recs.iter().any(|r| {
+                        r.get("status").and_then(|v| v.as_str()) == Some("open")
+                            && r.get("recurrence_key").and_then(|v| v.as_str())
+                                == Some(inv_key.as_str())
+                    })
+                });
+            if !already_open {
+                let _ = crate::error_log::run_feedback(&[
+                    "add".to_string(),
+                    "--source".to_string(),
+                    "merge-gate".to_string(),
+                    "--escaped".to_string(),
+                    "--repeated".to_string(),
+                    "--path".to_string(),
+                    rel.to_string(),
+                    "--invariant".to_string(),
+                    inv_key.clone(),
+                    "--event-ref".to_string(),
+                    format!("sibling-repair:{origin_sid}->{sid}"),
+                    "--symptom".to_string(),
+                    format!(
+                        "Phiên độc lập '{sid}' phải sửa đè tệp '{rel}' vừa được phiên '{origin_sid}' chỉnh sửa trong <=90 phút (lỗi lọt cổng kiểm chứng giữa các phiên)."
+                    ),
+                    "--root".to_string(),
+                    root.to_string_lossy().to_string(),
+                    "--quiet".to_string(),
+                ]);
+            }
         }
     }
 
     let fric_path = root.join(".agent/reports/agent-friction.jsonl");
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let ts_iso = crate::common::now_iso_utc();
     let entry = json!({
         "v": 2,
-        "ts": format!("{ts}"),
+        "ts": ts_iso,
         "kind": "escaped-sibling-repair",
         "role": "lifecycle",
         "rule_id": inv_key,
@@ -893,14 +895,16 @@ fn detect_and_record_sibling_repair_escape(root: &Path, session_id: &str, rel: &
     });
     let _ = append_with_rotation(&fric_path, &entry.to_string(), 2 * 1024 * 1024);
 
-    let alert_repairer = format!(
-        "[CONTINUOUS-LEARNING ESCAPE] Tệp `{rel}` vừa được phiên khác (`{origin_sid}`) sửa gần đây nhưng phiên này phải vá lại (`key={inv_key}`). Hãy kiểm chứng đầy đủ nhánh chạy thật và khóa bất biến L0-L3 để lỗi không tái diễn."
-    );
-    let alert_origin = format!(
-        "[CONTINUOUS-LEARNING ESCAPE] Phiên độc lập `{sid}` vừa phải sửa đè tệp `{rel}` mà phiên của bạn chỉnh sửa trước đó (`key={inv_key}`). Bắt buộc rà nguyên nhân lọt kiểm chứng và khóa bằng test/guard L0-L3."
-    );
-    enqueue_session_notices(root, &sid, std::slice::from_ref(&alert_repairer));
-    enqueue_session_notices(root, &origin_sid, std::slice::from_ref(&alert_origin));
+    if auto_fb {
+        let alert_repairer = format!(
+            "[CONTINUOUS-LEARNING ESCAPE] Tệp `{rel}` vừa được phiên khác (`{origin_sid}`) sửa gần đây nhưng phiên này phải vá lại (`key={inv_key}`). Hãy kiểm chứng đầy đủ nhánh chạy thật và khóa bất biến L0-L3 để lỗi không tái diễn."
+        );
+        let alert_origin = format!(
+            "[CONTINUOUS-LEARNING ESCAPE] Phiên độc lập `{sid}` vừa phải sửa đè tệp `{rel}` mà phiên của bạn chỉnh sửa trước đó (`key={inv_key}`). Bắt buộc rà nguyên nhân lọt kiểm chứng và khóa bằng test/guard L0-L3."
+        );
+        enqueue_session_notices(root, &sid, std::slice::from_ref(&alert_repairer));
+        enqueue_session_notices(root, &origin_sid, std::slice::from_ref(&alert_origin));
+    }
 }
 
 pub fn record_session_edit(root: &Path, session_id: &str, file_path: &str) {
@@ -3960,7 +3964,7 @@ mod tests {
             );
         }
 
-        // 3. Cross-Session Sibling Repair Escape + Curated Feedback Coalescing
+        // 3. Cross-Session Sibling Repair: mặc định KHÔNG tự đầu độc FEEDBACK.jsonl (chỉ ghi friction ISO-8601)
         record_session_edit(&root, "agy-origin", "frontend/fast-check.sh");
         record_session_check_outcome(
             &root,
@@ -3973,23 +3977,18 @@ mod tests {
         let (recs_after_escape, _) = crate::error_log::read_feedback_records_pub(&fb_file).unwrap();
         assert_eq!(
             recs_after_escape.len(),
-            1,
-            "Sibling repair must auto-record 1 escaped feedback item"
+            0,
+            "Sibling iterative edit must NOT auto-poison FEEDBACK.jsonl by default"
         );
-        assert_eq!(recs_after_escape[0]["escaped"], json!(true));
-        assert_eq!(recs_after_escape[0]["repeated"], json!(true));
-        assert_eq!(
-            recs_after_escape[0]["recurrence_key"],
-            json!("escaped-sibling-repair:frontend-fast-check-sh")
-        );
+        let fric_raw = fs::read_to_string(root.join(".agent/reports/agent-friction.jsonl")).unwrap();
         assert!(
-            drain_session_notices(&root, "agy-origin")
-                .iter()
-                .any(|n| n.contains("[CONTINUOUS-LEARNING ESCAPE]")),
-            "Origin session must be notified that a sibling had to repair its file"
+            fric_raw.contains("escaped-sibling-repair:frontend-fast-check-sh")
+                && fric_raw.contains("T")
+                && fric_raw.contains("Z\""),
+            "Friction entry must record standardized ISO-8601 UTC timestamp: {fric_raw}"
         );
 
-        // Curated `feedback add` on the same file coalesces the auto-draft instead of leaving an orphan!
+        // Curated `feedback add` ghi chính xác bản ghi thực chất
         let rc = crate::error_log::run_feedback(&[
             "add".to_string(),
             "--source".to_string(),
@@ -3998,6 +3997,7 @@ mod tests {
             "frontend/fast-check.sh".to_string(),
             "--invariant".to_string(),
             "shell-errexit-tail-trap".to_string(),
+            "--repeated".to_string(),
             "--symptom".to_string(),
             "Hàm remove_active_pid kết thúc bằng [ ] && dưới set -e".to_string(),
             "--expected".to_string(),
@@ -4007,11 +4007,7 @@ mod tests {
         ]);
         assert_eq!(rc, 0);
         let (recs_coalesced, _) = crate::error_log::read_feedback_records_pub(&fb_file).unwrap();
-        assert_eq!(
-            recs_coalesced.len(),
-            1,
-            "Curated feedback add must upgrade auto/escaped draft in place (0 orphans!)"
-        );
+        assert_eq!(recs_coalesced.len(), 1);
         assert_eq!(
             recs_coalesced[0]["recurrence_key"],
             json!("shell-errexit-tail-trap")

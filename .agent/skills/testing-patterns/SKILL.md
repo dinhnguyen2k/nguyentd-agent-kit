@@ -16,8 +16,8 @@ Creating new test files belongs to `test-author`, and full test suites (`dotnet 
 2. **RED**: `test-author` writes the smallest test rejecting wrong behavior from spec/public contract (report RED as unobserved unless execution authorized).
 3. **GREEN**: production writer implements minimal safe behavior satisfying contract & invariants.
 4. **REFACTOR**: preserve behavior; report `test-spec-conflict` if an existing test contradicts spec instead of weakening assertions.
-5. **SQLite != PostgreSQL**: unit tests run SQLite in-memory; any behavior depending on PG collation, `EF.Functions`, or JSONB requires `IntegrationTestBase` against real Postgres.
+5. **SQLite != PostgreSQL**: một số test unit cũ chạy SQLite in-memory; mọi hành vi phụ thuộc PG collation, `EF.Functions`, hoặc JSONB phải kiểm chứng trên PostgreSQL thật qua Testcontainers (ví dụ `MasterDataPostgresFixture`).
 
 ## Cogain Stack Notes
-- **Backend (xUnit + Moq + FluentAssertions)**: inherit `ServiceDeskTestBase` for pure/unit seams (~1.5 ms) and `CoreDbTestBase` only when testing EF queries/mapping; never introduce mutable static state that breaks parallel test runs.
+- **Backend (xUnit + Moq + FluentAssertions)**: đặt regression test hẹp trong các project test hiện hữu cùng miền (`Architecture.Tests`, `Excel.UnitTests`, `MasterData.UnitTests`); tuyệt đối không đưa trạng thái static thay đổi được làm hỏng chạy song song.
 - **Frontend (Vitest)**: test pure mappers, schemas, and hooks with deterministic inputs; mock network boundaries instead of internal implementation details.
