@@ -626,6 +626,13 @@ pub fn query_active_learned_invariants(
         if status == "wontfix" {
             continue;
         }
+        let rec_key = rec
+            .get("recurrence_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if rec_key.starts_with("escaped-sibling-repair:") {
+            continue;
+        }
         let is_open = matches!(status, "open" | "triaged" | "approved");
         if open_only && !is_open {
             continue;

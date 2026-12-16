@@ -1662,14 +1662,11 @@ fn detect_adhoc_inline_script_hint(
         return None;
     }
     let fric_path = root.join(".agent/reports/agent-friction.jsonl");
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let ts_iso = crate::common::now_iso_utc();
     let preview: String = command.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(220).collect();
     let entry = json!({
         "v": 2,
-        "ts": format!("{ts}"),
+        "ts": ts_iso,
         "kind": "ad-hoc-inline-script",
         "role": "lifecycle",
         "rule_id": "INV-LEARN-04-rust-first",

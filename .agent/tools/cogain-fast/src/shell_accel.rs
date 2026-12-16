@@ -2299,7 +2299,8 @@ pub(crate) fn record_gate_slo_sample(
             let reports_dir = root.join(".agent").join("reports");
             if reports_dir.is_dir() {
                 let line = serde_json::json!({
-                    "ts": now_secs,
+                    "v": 2,
+                    "ts": crate::common::now_iso_utc(),
                     "source": "perpetual-slo-governor",
                     "category": op,
                     "mode": mode,

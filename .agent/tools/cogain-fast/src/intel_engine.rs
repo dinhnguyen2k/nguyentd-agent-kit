@@ -99,6 +99,7 @@ pub struct ImpactAuditReport {
     pub test_files: Vec<String>,
     pub hotspots: Vec<HotspotFile>,
     pub findings: Vec<ImpactFinding>,
+    pub shards: BTreeMap<String, Vec<String>>,
     pub callers_sample: Vec<String>,
     pub open_invariants: Vec<String>,
 }
@@ -979,6 +980,7 @@ pub fn run_impact_audit(root: &Path, target: &str) -> ImpactAuditReport {
     let mut test_files = Vec::new();
     let mut hotspots = Vec::new();
     let mut all_findings = Vec::new();
+    let mut shard_buckets: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
 
     for (rel, lines, pub_m, findings, is_test, is_be) in per_file {
         total_lines += lines;
@@ -986,8 +988,27 @@ pub fn run_impact_audit(root: &Path, target: &str) -> ImpactAuditReport {
             test_files.push(rel.clone());
         } else if is_be {
             backend_files += 1;
+            let low = rel.to_ascii_lowercase();
+            let bucket = if low.contains("import") || low.contains("export") || low.contains("excel") {
+                "backend_import_export"
+            } else {
+                "backend_core"
+            };
+            shard_buckets
+                .entry(bucket.to_string())
+                .or_default()
+                .push((lines, rel.clone()));
         } else {
             frontend_files += 1;
+            let bucket = if rel.starts_with("frontend/shared/") {
+                "frontend_shared"
+            } else {
+                "frontend_app"
+            };
+            shard_buckets
+                .entry(bucket.to_string())
+                .or_default()
+                .push((lines, rel.clone()));
         }
         let fcount = findings.len();
         all_findings.extend(findings);
@@ -1001,8 +1022,14 @@ pub fn run_impact_audit(root: &Path, target: &str) -> ImpactAuditReport {
         }
     }
 
+    let mut shards: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (k, mut items) in shard_buckets {
+        items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        shards.insert(k, items.into_iter().map(|(_, f)| f).collect());
+    }
+
     hotspots.sort_by(|a, b| b.lines.cmp(&a.lines));
-    hotspots.truncate(12);
+    hotspots.truncate(16);
     test_files.sort();
     all_findings.sort_by(|a, b| {
         a.severity
@@ -1011,7 +1038,7 @@ pub fn run_impact_audit(root: &Path, target: &str) -> ImpactAuditReport {
             .then_with(|| a.line.cmp(&b.line))
     });
 
-    // Tìm nhanh danh sách mở trong FEEDBACK.jsonl liên quan tới target
+    // Tìm nhanh danh sách mở trong FEEDBACK.jsonl liên quan tới target (lọc bỏ escaped-sibling-repair giả)
     let mut open_invariants = Vec::new();
     let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
     if let Ok((recs, _)) = crate::error_log::read_feedback_records_pub(&fb_path) {
@@ -1019,10 +1046,13 @@ pub fn run_impact_audit(root: &Path, target: &str) -> ImpactAuditReport {
             if r.get("status").and_then(|v| v.as_str()) != Some("open") {
                 continue;
             }
+            let key = r.get("recurrence_key").and_then(|v| v.as_str()).unwrap_or("");
+            if key.starts_with("escaped-sibling-repair:") {
+                continue;
+            }
             let raw_str = r.to_string().to_ascii_lowercase();
             if raw_str.contains(&needle) || raw_str.contains(&needle_kebab) {
                 let id = r.get("id").and_then(|v| v.as_str()).unwrap_or("?");
-                let key = r.get("recurrence_key").and_then(|v| v.as_str()).unwrap_or("?");
                 let sym = r.get("symptom").and_then(|v| v.as_str()).unwrap_or("");
                 open_invariants.push(format!("{id} [{key}]: {sym}"));
             }
@@ -1038,7 +1068,8 @@ pub fn run_impact_audit(root: &Path, target: &str) -> ImpactAuditReport {
         frontend_files,
         test_files: test_files.into_iter().take(15).collect(),
         hotspots,
-        findings: all_findings.into_iter().take(40).collect(),
+        findings: all_findings.into_iter().take(60).collect(),
+        shards,
         callers_sample: Vec::new(),
         open_invariants,
     }
@@ -1067,6 +1098,7 @@ pub fn run_context(args: &[String]) -> i32 {
     let as_json = args.iter().any(|a| a == "--json");
     let early_cutoff_mode = args.iter().any(|a| a == "--early-cutoff");
     let impact_only = args.iter().any(|a| a == "--impact");
+    let full_mode = args.iter().any(|a| a == "--full");
     let deep_mode = args.iter().any(|a| a == "--deep");
     let update_store = args.iter().any(|a| a == "--update");
     let mut root_arg: Option<String> = None;
@@ -1175,9 +1207,16 @@ pub fn run_context(args: &[String]) -> i32 {
         report.test_files.len(),
         report.total_lines
     );
+    let hotspot_cap = if full_mode { 16 } else { 8 };
+    let finding_cap = if full_mode { 60 } else { 15 };
+    let shard_cap = if full_mode { 1000 } else { 6 };
+
     if !report.hotspots.is_empty() {
-        println!("  Điểm nóng độ phức tạp (top {}):", report.hotspots.len().min(6));
-        for h in report.hotspots.iter().take(6) {
+        println!(
+            "  Điểm nóng độ phức tạp (top {}):",
+            report.hotspots.len().min(hotspot_cap)
+        );
+        for h in report.hotspots.iter().take(hotspot_cap) {
             println!(
                 "    - {} ({} dòng, {} public fn, {} cảnh báo)",
                 h.file, h.lines, h.public_methods, h.findings
@@ -1185,12 +1224,38 @@ pub fn run_context(args: &[String]) -> i32 {
         }
     }
     if !report.findings.is_empty() {
-        println!("  Rủi ro tiền-kiểm phát hiện tĩnh ({}):", report.findings.len());
-        for f in report.findings.iter().take(12) {
+        println!(
+            "  Rủi ro tiền-kiểm phát hiện tĩnh ({}):",
+            report.findings.len()
+        );
+        for f in report.findings.iter().take(finding_cap) {
             println!("    - [{}] {}:{} ({}): {}", f.severity, f.file, f.line, f.code, f.detail);
+        }
+        if !full_mode && report.findings.len() > finding_cap {
+            println!(
+                "    (+{} cảnh báo khác — dùng `--full` hoặc `--json` để xem hết)",
+                report.findings.len() - finding_cap
+            );
         }
     } else {
         println!("  Rủi ro tiền-kiểm phát hiện tĩnh: 0 lỗi P0/P1 theo luật hiện tại.");
+    }
+    if !impact_only && !report.shards.is_empty() {
+        println!("  Phân vùng rời nhau sẵn sàng giao `researcher` ({} shards):", report.shards.len());
+        let mut any_truncated = false;
+        for (shard_name, files) in &report.shards {
+            println!("    [{shard_name}] ({} tệp):", files.len());
+            for f in files.iter().take(shard_cap) {
+                println!("      - {f}");
+            }
+            if files.len() > shard_cap {
+                any_truncated = true;
+                println!("      (+{} tệp khác)", files.len() - shard_cap);
+            }
+        }
+        if any_truncated && !full_mode {
+            println!("    -> Mặc định gọn <=110 dòng để không bị cắt output; thêm `--full` hoặc `--json` để lấy 100% danh sách.");
+        }
     }
     if !report.test_files.is_empty() {
         println!(
@@ -1199,7 +1264,7 @@ pub fn run_context(args: &[String]) -> i32 {
             report
                 .test_files
                 .iter()
-                .take(6)
+                .take(if full_mode { 15 } else { 6 })
                 .cloned()
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -1212,7 +1277,7 @@ pub fn run_context(args: &[String]) -> i32 {
         }
     }
 
-    if !impact_only && report.matched_files <= 120 {
+    if full_mode {
         println!();
         let _ = crate::transforms::run_slice(std::slice::from_ref(&tgt));
     }
