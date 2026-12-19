@@ -691,6 +691,14 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
             .or_else(|| args.get("prompt"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        if tn.eq_ignore_ascii_case("research") {
+            let reason = "Không gọi subagent built-in 'research' (thiếu bộ luật và cổng Cogain). Hãy dùng TypeName: 'researcher' của Cogain.".to_string();
+            record_hook_friction(&root, "dispatch-gate-deny", "main", "builtin-subagent-research", tn, &reason);
+            return json!({
+                "decision": "deny",
+                "reason": format!("[boundary-guard] {reason}")
+            });
+        }
         if is_coding_specialist(tn) {
             if let Err(reason) = check_dispatch_gate_text(&root, prompt) {
                 record_hook_friction(&root, "dispatch-gate-deny", "main", "dispatch-gate", tn, &reason);
@@ -1250,6 +1258,88 @@ fn has_active_bg_task_in_transcript(conv_id: &str) -> bool {
     has_active_bg_task_in_transcript_str(slice)
 }
 
+fn is_git_fetch_or_pull_cmd(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    lower.contains("git fetch") || lower.contains("git pull") || lower.contains("git merge")
+}
+
+/// Kiểm tra nhanh (<10ms, 0 mạng) xem các file rule/gate gốc trên `origin/develop` có thay đổi so với mốc đồng bộ hay không.
+/// Chống lặp thông báo trong cùng phiên theo cặp `(status, synced_commit, current_commit)`.
+fn maybe_collect_upstream_rule_drift_notice(root: &Path, conv_id: &str) -> Option<String> {
+    if !root.join(".git").exists() {
+        return None;
+    }
+    let (fp, notice) = crate::intel_engine::maybe_upstream_rule_drift_notice(root)?;
+    let should_emit = mutate_agy_conv_state(root, conv_id, |obj| {
+        let prev = obj
+            .get("lastUpstreamRuleDriftFp")
+            .and_then(|v| v.as_str());
+        if prev == Some(fp.as_str()) {
+            false
+        } else {
+            obj.insert("lastUpstreamRuleDriftFp".to_string(), json!(fp));
+            obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
+            true
+        }
+    });
+    if should_emit {
+        Some(notice)
+    } else {
+        None
+    }
+}
+
+/// Kiểm tra nhanh (<1ms) linked worktree thiếu symlink harness hoặc phiên AGY mất `workspacePaths`.
+/// Chỉ nhắc đúng 1 lần mỗi phiên để tránh lặp.
+fn maybe_collect_worktree_wiring_notice(
+    root: &Path,
+    conv_id: &str,
+    empty_ws: bool,
+) -> Option<String> {
+    let mut issues: Vec<String> = Vec::new();
+    // Linked git worktree có `.git` là regular file (trỏ về gitdir gốc), không phải thư mục.
+    if root.join(".git").is_file() {
+        let mut missing = Vec::new();
+        if !root.join(".agents/hooks.json").exists() {
+            missing.push(".agents/hooks.json");
+        }
+        if !root.join(".omp/hooks").exists() {
+            missing.push(".omp/hooks");
+        }
+        if !missing.is_empty() {
+            issues.push(format!(
+                "[WORKTREE-WIRING] Linked worktree `{}` chưa nối đủ harness ({}). Hãy chạy `cogain-fast treehouse --all` từ checkout chính để kích hoạt đầy đủ hook và bộ agent.",
+                root.display(),
+                missing.join(", ")
+            ));
+        }
+    }
+    if empty_ws {
+        issues.push(
+            "[WORKSPACE-MISSING] Phiên AGY không gắn workspacePaths; hãy mở phiên kèm workspace `cogain-core` để nạp đủ rules, agents và hooks."
+                .to_string(),
+        );
+    }
+    if issues.is_empty() {
+        return None;
+    }
+    let notice = issues.join("\n");
+    let should_emit = mutate_agy_conv_state(root, conv_id, |obj| {
+        if obj.get("worktreeWiringWarned").and_then(|v| v.as_bool()) == Some(true) {
+            false
+        } else {
+            obj.insert("worktreeWiringWarned".to_string(), json!(true));
+            obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
+            true
+        }
+    });
+    if should_emit {
+        Some(notice)
+    } else {
+        None
+    }
+}
+
 pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
     let event_name = payload
         .get("hookEventName")
@@ -1370,6 +1460,11 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                     if let Some(cmd) = cmd_opt {
                         if let Some(premise) = record_session_check_outcome(&root, conv_id, cmd, outcome) {
                             notices.push(premise);
+                        }
+                        if is_git_fetch_or_pull_cmd(cmd) {
+                            if let Some(drift_notice) = maybe_collect_upstream_rule_drift_notice(&root, conv_id) {
+                                notices.push(drift_notice);
+                            }
                         }
                     }
                 }
@@ -1533,6 +1628,18 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 }
             }
             let mut drained = drain_session_notices(&root, conv_id);
+            if !is_subagent {
+                if let Some(drift_notice) = maybe_collect_upstream_rule_drift_notice(&root, conv_id) {
+                    drained.push(drift_notice);
+                }
+                let empty_ws = payload
+                    .get("workspacePaths")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| a.is_empty());
+                if let Some(wt_notice) = maybe_collect_worktree_wiring_notice(&root, conv_id, empty_ws) {
+                    drained.push(wt_notice);
+                }
+            }
             // Zero-Turn Subagent Auto-Hydration: trên lượt đầu của subagent/swarm worker, biên dịch gói X-Ray tất định (<20ms, <=3.5KB)
             let inv_num = payload
                 .get("invocationNum")
@@ -1730,7 +1837,10 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
                 .or_else(|| payload.get("userPrompt"))
                 .and_then(|v| v.as_str());
             reset_session_turn_counters(&root, session_id, prompt);
-            let notices = drain_session_notices(&root, session_id);
+            let mut notices = drain_session_notices(&root, session_id);
+            if let Some(drift_notice) = maybe_collect_upstream_rule_drift_notice(&root, session_id) {
+                notices.push(drift_notice);
+            }
             if notices.is_empty() {
                 json!({})
             } else {
@@ -1751,6 +1861,11 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
                 if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
                     if let Some(premise) = record_session_check_outcome(&root, session_id, cmd, outcome) {
                         notices.push(premise);
+                    }
+                    if is_git_fetch_or_pull_cmd(cmd) {
+                        if let Some(drift_notice) = maybe_collect_upstream_rule_drift_notice(&root, session_id) {
+                            notices.push(drift_notice);
+                        }
                     }
                 }
             }
@@ -1951,6 +2066,14 @@ pub fn evaluate_omp_dispatch(payload: &Value) -> Value {
     };
     for item in items {
         let agent = item.get("agent").and_then(|v| v.as_str()).unwrap_or("");
+        if agent.eq_ignore_ascii_case("scout") {
+            let reason = "Không gọi agent built-in 'scout' (lệch bộ luật Cogain). Hãy dùng agent: 'researcher' của Cogain.".to_string();
+            record_hook_friction(&root, "dispatch-gate-deny", "main", "builtin-subagent-scout", agent, &reason);
+            return json!({
+                "block": true,
+                "reason": format!("[dispatch-gate] {reason}")
+            });
+        }
         if is_coding_specialist(agent) {
             let task_text = item.get("task").and_then(|v| v.as_str()).unwrap_or("");
             if let Err(reason) = check_dispatch_gate_text(&root, task_text) {
@@ -1979,7 +2102,13 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
         "reset_turn" => {
             let prompt = payload.get("userPrompt").and_then(|v| v.as_str());
             reset_session_turn_counters(&root, sid, prompt);
-            let notices = drain_session_notices(&root, sid);
+            let mut notices = drain_session_notices(&root, sid);
+            if let Some(drift_notice) = maybe_collect_upstream_rule_drift_notice(&root, sid) {
+                notices.push(drift_notice);
+            }
+            if let Some(wt_notice) = maybe_collect_worktree_wiring_notice(&root, sid, false) {
+                notices.push(wt_notice);
+            }
             let mut resp = json!({ "ok": true });
             if let Some(warn) = detect_recent_other_sessions(&root, sid, 20 * 60 * 1000, true) {
                 resp["concurrentWarning"] = json!(warn);
@@ -2038,10 +2167,18 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
             let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
             let outcome = determine_omp_check_outcome(payload);
             let mut notices = Vec::new();
+            if let Some(hint) = crate::lifecycle::track_omp_raw_search(&root, sid, tool_name, &input) {
+                notices.push(hint);
+            }
             if tool_name == "bash" {
                 if let Some(cmd) = input.get("command").and_then(|v| v.as_str()) {
                     if let Some(premise) = record_session_check_outcome(&root, sid, cmd, outcome) {
                         notices.push(premise);
+                    }
+                    if is_git_fetch_or_pull_cmd(cmd) {
+                        if let Some(drift_notice) = maybe_collect_upstream_rule_drift_notice(&root, sid) {
+                            notices.push(drift_notice);
+                        }
                     }
                 }
             }
@@ -2080,6 +2217,37 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
                 let changed = build_changed_lines_map_from_checks(&root, &checks);
                 if let Some(ux) = run_post_edit_tsx_ux_check(&root, &checks, Some(&changed)) {
                     notices.push(format!("[ui-ux-ast]\n{ux}"));
+                }
+                // Đồng bộ với AGY PostToolUse: Warm LSP sau mỗi lần sửa .ts/.tsx (frontend) và .cs (backend),
+                // để OMP nhận lỗi biên dịch ngay mà không phải bật `task.enableLsp` (tránh nhân đôi tiến trình LSP).
+                let lsp_targets: Vec<String> = checks
+                    .iter()
+                    .filter_map(|c| c.pointer("/tool_input/file_path").and_then(|v| v.as_str()))
+                    .filter(|p| {
+                        let Some(rel) = crate::lifecycle::resolve_repo_rel_edit_path(&root, p) else {
+                            return false;
+                        };
+                        let l = rel.to_ascii_lowercase();
+                        ((l.ends_with(".ts") || l.ends_with(".tsx")) && l.starts_with("frontend/"))
+                            || (l.ends_with(".cs") && l.starts_with("backend/"))
+                    })
+                    .map(|p| p.to_string())
+                    .collect();
+                if !lsp_targets.is_empty() {
+                    if let Ok(resp) = query_warm_lsp_check(&root, &lsp_targets) {
+                        let errs = format_warm_lsp_errors(&resp, 5);
+                        if !errs.is_empty() {
+                            notices.push(format!("[warm-lsp]\n{errs}"));
+                        }
+                        let clean_files: Vec<String> = resp
+                            .get("cleanFiles")
+                            .and_then(|v| v.as_array())
+                            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                            .unwrap_or_default();
+                        if !clean_files.is_empty() {
+                            mark_session_files_checked(&root, sid, Some(&clean_files));
+                        }
+                    }
                 }
             }
             for queued in drain_session_notices(&root, sid) {
@@ -3037,6 +3205,79 @@ mod tests {
         );
 
         let _ = fs::remove_file(&tr_path);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn blocks_builtin_research_and_scout_and_warns_unwired_worktree() {
+        let root = std::env::temp_dir().join(format!(
+            "cogain-dispatch-wt-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(".agent/contracts")).unwrap();
+        fs::copy(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contracts/agent-registry.json"),
+            root.join(".agent/contracts/agent-registry.json"),
+        )
+        .unwrap();
+        // Simulate linked git worktree (`.git` as a file) without `.agents/hooks.json` or `.omp/hooks`
+        fs::write(root.join(".git"), "gitdir: /tmp/fake-main/.git/worktrees/wt1\n").unwrap();
+
+        // 1. AGY blocks built-in `research`, allows Cogain `researcher`
+        let agy_deny = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": "c-builtin-1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": { "TypeName": "research", "Role": "Scout", "Prompt": "check files" }
+            }
+        }));
+        assert_eq!(agy_deny["decision"], "deny");
+        assert!(agy_deny["reason"].as_str().unwrap_or("").contains("researcher"));
+
+        let agy_allow = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": "c-builtin-1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": { "TypeName": "researcher", "Role": "Investigator", "Prompt": "check files" }
+            }
+        }));
+        assert_eq!(agy_allow["decision"], "allow");
+
+        // 2. OMP blocks built-in `scout`, allows Cogain `researcher`
+        let omp_block = evaluate_omp_dispatch(&json!({
+            "cwd": root.to_string_lossy(),
+            "toolName": "task",
+            "input": { "tasks": [{ "agent": "scout", "task": "explore repo" }] }
+        }));
+        assert_eq!(omp_block["block"], true);
+        assert!(omp_block["reason"].as_str().unwrap_or("").contains("researcher"));
+
+        let omp_ok = evaluate_omp_dispatch(&json!({
+            "cwd": root.to_string_lossy(),
+            "toolName": "task",
+            "input": { "tasks": [{ "agent": "researcher", "task": "explore repo" }] }
+        }));
+        assert!(omp_ok.get("block").is_none());
+
+        // 3. Unwired linked worktree + empty workspacePaths emits warning once per session
+        let first_notice = maybe_collect_worktree_wiring_notice(&root, "wt-sess-1", true);
+        let msg = first_notice.expect("unwired worktree + empty workspace must warn");
+        assert!(msg.contains("[WORKTREE-WIRING]") && msg.contains("cogain-fast treehouse --all"));
+        assert!(msg.contains("[WORKSPACE-MISSING]"));
+        assert!(
+            maybe_collect_worktree_wiring_notice(&root, "wt-sess-1", true).is_none(),
+            "must not repeat warning in same session"
+        );
+
+        // Once wired, no worktree warning fires for a fresh session
+        fs::create_dir_all(root.join(".agents")).unwrap();
+        fs::write(root.join(".agents/hooks.json"), "{}").unwrap();
+        fs::create_dir_all(root.join(".omp/hooks")).unwrap();
+        assert!(maybe_collect_worktree_wiring_notice(&root, "wt-sess-2", false).is_none());
+
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -263,10 +263,10 @@
       "path_contains": ["backend/src/Services/"],
       "exclude_contains": ["BaseService", "Tests"],
       "required_when_pattern": "override\\s+[^\\n]*BeforeApplyAutoFilterAsync[\\s\\S]{0,300}?\\.Include\\s*\\(",
-      "required_pattern": "BeforeGetByIdAsync|AggregateShape",
-      "message": "Service nạp `.Include(...)` trong `BeforeApplyAutoFilterAsync` bắt buộc đồng bộ `BeforeGetByIdAsync` hoặc `AggregateShape` để GetById không thiếu quan hệ con.",
+      "required_pattern": "BeforeGetByIdAsync|AggregateShape|CreateBaseQuery",
+      "message": "Service nạp `.Include(...)` trong `BeforeApplyAutoFilterAsync` bắt buộc đồng bộ `BeforeGetByIdAsync`, `CreateBaseQuery` hoặc `AggregateShape` để GetById không thiếu quan hệ con.",
       "red_snippet": "protected override IQueryable<Doc> BeforeApplyAutoFilterAsync(IQueryable<Doc> q) => q.Include(x => x.Lines);",
-      "green_snippet": "protected override IQueryable<Doc> BeforeApplyAutoFilterAsync(IQueryable<Doc> q) => q.Include(x => x.Lines);\nprotected override IQueryable<Doc> BeforeGetByIdAsync(IQueryable<Doc> q) => q.Include(x => x.Lines);"
+      "green_snippet": "protected override IQueryable<Doc> BeforeApplyAutoFilterAsync(IQueryable<Doc> q) => q.Include(x => x.Lines);\nprotected override IQueryable<Doc> BeforeGetByIdAsync(Guid id, string includeString) => ...;"
     },
     {
       "id": "INV-01-agy-coding-agent-must-declare-write-tools",

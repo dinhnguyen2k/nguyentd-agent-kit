@@ -307,6 +307,24 @@ fi"
   fi
 done
 
+for pat in \
+  "frontend/**/*.test.*" \
+  "frontend/**/*.spec.*" \
+  "frontend/**/*.e2e.*" \
+  "frontend/**/test.tsx" \
+  "frontend/**/__tests__/"
+do
+  if ! grep -qxF "$pat" "$GIT_EXCLUDE" 2>/dev/null; then
+    if (( CHECK_ONLY )); then
+      echo "  MISSING $pat trong $GIT_EXCLUDE"
+      fail=1
+    else
+      mkdir -p "$(dirname "$GIT_EXCLUDE")"
+      printf '%s\n' "$pat" >> "$GIT_EXCLUDE"
+    fi
+  fi
+done
+
 echo "== entry files =="
 for f in CLAUDE.md GEMINI.md ANTIGRAVITY.md; do
   link "$f" "AGENTS.md"

@@ -910,12 +910,34 @@ fn validate_core_rule_wiring(ctx: &mut ValidatorCtx) {
     }
 }
 
+fn validate_local_test_excludes(ctx: &mut ValidatorCtx) {
+    if !ctx.root.join(".git").exists() {
+        return;
+    }
+    let git_exclude = crate::shell_accel::resolve_git_info_exclude_fast(&ctx.root);
+    let content = fs::read_to_string(&git_exclude).unwrap_or_default();
+    let lines: HashSet<&str> = content.lines().map(str::trim).collect();
+    let missing: Vec<&str> = crate::local_commit::LOCAL_FRONTEND_TEST_EXCLUDES
+        .iter()
+        .copied()
+        .filter(|pat| !lines.contains(pat))
+        .collect();
+    if !missing.is_empty() {
+        ctx.errors.push(format!(
+            "{}: thiếu mẫu loại trừ test frontend cục bộ [{}]; chạy `cogain-fast sh-accel install-wiring` để đồng bộ.",
+            git_exclude.display(),
+            missing.join(", ")
+        ));
+    }
+}
+
 fn validate_harness_links(ctx: &mut ValidatorCtx) {
     if ctx.is_standalone_kit {
         return;
     }
     // INV-03: Kiểm tra nguồn luật cốt lõi tách biệt hoàn toàn với canonicalize(skill_root).
     validate_core_rule_wiring(ctx);
+    validate_local_test_excludes(ctx);
 
     let Ok(canon_skill_root) = fs::canonicalize(&ctx.skill_root) else {
         ctx.errors.push(
@@ -1583,6 +1605,30 @@ fn validate_task_manifest_schema(ctx: &mut ValidatorCtx) {
     }
 }
 
+/// Khóa ý gốc của luật/prompt: mỗi tệp trong `required_anchors` phải còn đủ các cụm bắt buộc.
+/// Sinh ra từ lỗi lặp lại: nén/viết lại văn bản cho vừa ngân sách đã âm thầm làm mất ý gốc (người dùng phải sửa 2 lần).
+/// Muốn bỏ một ý có chủ đích thì sửa `required_anchors` trong `context-budget.json` để việc bỏ luôn hiện trong diff.
+fn check_required_anchors(root: &Path, budget: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Some(map) = budget.get("required_anchors").and_then(|v| v.as_object()) else {
+        return errors;
+    };
+    for (rel, anchors) in map {
+        let Ok(text) = fs::read_to_string(root.join(rel)) else {
+            errors.push(format!("context-budget.json required_anchors: không đọc được '{rel}'"));
+            continue;
+        };
+        for a in anchors.as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+            if !text.contains(a) {
+                errors.push(format!(
+                    "{rel}: mất ý gốc bắt buộc `{a}` (sửa lại văn bản, hoặc bỏ có chủ đích bằng cách sửa required_anchors trong context-budget.json)"
+                ));
+            }
+        }
+    }
+    errors
+}
+
 fn validate_context_budget(ctx: &mut ValidatorCtx) {
     if !ctx.context_budget_path.exists() {
         ctx.errors.push(
@@ -1594,6 +1640,8 @@ fn validate_context_budget(ctx: &mut ValidatorCtx) {
     let Some(budget) = ctx.read_json(&bp) else {
         return;
     };
+    let anchor_errors = check_required_anchors(&ctx.root, &budget);
+    ctx.errors.extend(anchor_errors);
     let ver = budget.get("version").and_then(|v| v.as_u64());
     let base_files_val = budget.get("base_files").and_then(|v| v.as_array());
     let profiles_val = budget.get("profiles").and_then(|v| v.as_object());
@@ -3636,12 +3684,6 @@ fn validate_skill_hygiene_syntax_cli_registry_and_harness_drift(ctx: &mut Valida
         let rel = ctx.rel(&vite_fc);
         js_checks.push((vite_fc, rel));
     }
-    let ts_daemon = ctx.root.join(".agent/harness/fastcheck/ts-native-daemon.mjs");
-    if ts_daemon.exists() {
-        let rel = ctx.rel(&ts_daemon);
-        js_checks.push((ts_daemon, rel));
-    }
-
     // 3. CLI registry validation
     struct CliHelpJob {
         id: String,
@@ -4715,6 +4757,96 @@ fn validate_shell_errexit_safety(ctx: &mut ValidatorCtx) {
     }
 }
 
+fn validate_upstream_rule_baseline(ctx: &mut ValidatorCtx) {
+    if !ctx.root.join(".git").exists() {
+        return;
+    }
+    if let Ok(rep) = crate::intel_engine::inspect_upstream_rule_drift(&ctx.root, None, false) {
+        if rep.has_drift() {
+            let cur_short = &rep.current_commit[..rep.current_commit.len().min(10)];
+            let base_short = rep
+                .synced_commit
+                .as_deref()
+                .map(|s| &s[..s.len().min(10)])
+                .unwrap_or("uninitialized");
+            ctx.warnings.push(format!(
+                "{}: lệch so với `{}` (`{cur_short}` vs `{base_short}`, +{} ~{} -{}). Chạy `cogain-fast check rules --diff` để đồng bộ rồi `--ack`.",
+                crate::intel_engine::UPSTREAM_RULE_BASELINE_REL,
+                rep.git_ref,
+                rep.added.len(),
+                rep.modified.len(),
+                rep.removed.len()
+            ));
+        }
+    }
+}
+
+/// Khóa bất biến pipeline build: không quay lại điều kiện `$(CI)`, daemon TS đã bỏ, và build BE không tắt nodeReuse.
+fn validate_build_pipeline_invariants(ctx: &mut ValidatorCtx) {
+    let props = ctx.root.join("backend/Directory.Build.props");
+    if let Ok(text) = fs::read_to_string(&props) {
+        if text.contains("'$(CI)'") {
+            ctx.errors.push(
+                "backend/Directory.Build.props: điều kiện `$(CI)` làm máy dev rơi vào nhánh CI; dùng `$(GITLAB_CI)`".into(),
+            );
+        }
+    }
+    if ctx.root.join(".agent/harness/fastcheck/ts-native-daemon.mjs").exists() {
+        ctx.errors
+            .push(".agent/harness/fastcheck/ts-native-daemon.mjs: daemon TS đã bị loại bỏ, cần xóa tệp này".into());
+    }
+    for rel in [".agent/tools/cogain-fast/src/gitlab.rs", ".agent/scripts/ci-parity.sh"] {
+        let Ok(text) = fs::read_to_string(ctx.root.join(rel)) else {
+            continue;
+        };
+        for (idx, line) in text.lines().enumerate() {
+            if (line.contains("build-be") || line.contains("fast-build.sh")) && line.contains("/nodeReuse:false") {
+                ctx.errors
+                    .push(format!("{rel}:{}: lệnh build BE không được kèm /nodeReuse:false", idx + 1));
+            }
+        }
+    }
+    // Tương thích OMP/AGY: hook OMP phải nhận đúng động từ mới, không nuốt cảnh báo mềm, header agent không dạy gom tìm kiếm vào `eval`.
+    if let Ok(text) = fs::read_to_string(ctx.root.join(".agent/harness/omp/hooks/pre/workflow-context.ts")) {
+        if !text.contains("test-be") || !text.contains("(?:check|") {
+            ctx.errors.push(
+                ".agent/harness/omp/hooks/pre/workflow-context.ts: regex tool_result phải nhận `cogain-fast check` và `test-be`".into(),
+            );
+        }
+        if !text.contains("(?:rg|grep") {
+            ctx.errors.push(
+                ".agent/harness/omp/hooks/pre/workflow-context.ts: phải chuyển rg/grep/find tới Rust để [KIT-ACCEL] hoạt động".into(),
+            );
+        }
+    }
+    if let Ok(text) = fs::read_to_string(ctx.root.join(".agent/harness/omp/hooks/pre/boundary-guard.ts")) {
+        if !text.contains("systemMessage") {
+            ctx.errors.push(
+                ".agent/harness/omp/hooks/pre/boundary-guard.ts: không được vứt `systemMessage` của omp-guard khi warn_only".into(),
+            );
+        }
+    }
+    for dir in [".agent/harness/omp/agents", ".agent/harness/agy/agents"] {
+        let Ok(rd) = fs::read_dir(ctx.root.join(dir)) else {
+            continue;
+        };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            if let Ok(text) = fs::read_to_string(&p) {
+                if text.contains("gom trong một `eval`") {
+                    ctx.errors.push(format!(
+                        "{}: header không được khuyến khích gom đọc/tìm vào `eval` (lách cogain-fast context)",
+                        p.display()
+                    ));
+                }
+            }
+        }
+    }
+}
+
 fn validate_repo_internal(
     root: &Path,
     write_catalog: bool,
@@ -4746,6 +4878,8 @@ fn validate_repo_internal(
     validate_no_unbounded_loop_and_timeout_regressions(&mut ctx);
     validate_shell_errexit_safety(&mut ctx);
     validate_feedback_ledger(&mut ctx);
+    validate_upstream_rule_baseline(&mut ctx);
+    validate_build_pipeline_invariants(&mut ctx);
 
     if write_catalog {
         if let Err(e) = write_catalog_file(&ctx.root, &ctx.skills, governance.as_ref()) {
@@ -5304,5 +5438,31 @@ done
         let (g_errs, g_warns) = validate_feedback_ledger_on_root(root);
         assert!(g_errs.is_empty(), "GREEN must have 0 errors: {g_errs:?}");
         assert!(g_warns.is_empty(), "GREEN must have 0 warnings: {g_warns:?}");
+    }
+
+    #[test]
+    fn inv_rule_rewrite_must_not_silently_drop_original_intent() {
+        let dir = std::env::temp_dir().join(format!("anchors-{}-{}", std::process::id(), line!()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let budget = json!({ "required_anchors": {
+            "AGENTS.md": [".planning/codebase/", "Salsa Early Cutoff", "ocelot-keys|service-versions"]
+        }});
+        let original = "Tài liệu `.planning/codebase/` chỉ nạp theo nhu cầu.\n`check` (Salsa Early Cutoff + AST)\n`edit-safe <codemod|ocelot-keys|service-versions>`";
+        // GREEN: bản gốc còn đủ ý
+        fs::write(dir.join("AGENTS.md"), original).unwrap();
+        assert!(check_required_anchors(&dir, &budget).is_empty());
+        // RED (đúng lỗi đã xảy ra): nén văn bản làm mất bullet `.planning/codebase/` và mô tả `check`
+        fs::write(dir.join("AGENTS.md"), "`check` gọn\n`edit-safe <codemod|ocelot-keys|service-versions>`").unwrap();
+        let errs = check_required_anchors(&dir, &budget);
+        assert_eq!(errs.len(), 2, "phải báo đúng 2 ý bị mất: {errs:?}");
+        assert!(errs.iter().any(|e| e.contains(".planning/codebase/")));
+        assert!(errs.iter().any(|e| e.contains("Salsa Early Cutoff")));
+        // RED: tệp bị xóa/đổi tên cũng phải báo, không được im lặng bỏ qua
+        fs::remove_file(dir.join("AGENTS.md")).unwrap();
+        assert_eq!(check_required_anchors(&dir, &budget).len(), 1);
+        // Không khai báo required_anchors thì không ép gì (tương thích ngược)
+        assert!(check_required_anchors(&dir, &json!({})).is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

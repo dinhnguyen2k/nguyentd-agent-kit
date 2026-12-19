@@ -2010,6 +2010,60 @@ fn strip_any_heredoc_body(command: &str) -> String {
     out
 }
 
+/// Vòng lặp (`while|until|for ... do ... done`) vừa `sleep` vừa `dotnet build|test`: kiểu poll trạng thái build trên workspace.
+fn is_workspace_build_poll(command: &str) -> bool {
+    let loop_re = Regex::new(r"(?is)\b(?:while|until|for)\b.*?\bdo\b.*?\bdone\b").unwrap();
+    let sleep_re = Regex::new(r"(?is)\bsleep\b").unwrap();
+    let build_re = Regex::new(r"(?is)\bdotnet\s+(?:build|test)\b").unwrap();
+    let hit = loop_re
+        .find_iter(command)
+        .any(|m| sleep_re.is_match(m.as_str()) && build_re.is_match(m.as_str()));
+    hit
+}
+
+/// Mệnh đề đầu của lệnh là `node|nodejs|bun -e|--eval|-p|--print|-` hoặc `python|python3 -c|-` (bỏ qua tiền tố `VAR=x`, `env`, `timeout N`, `npx`) VÀ mã nhúng có dấu hiệu đọc/duyệt tệp.
+/// Script tính toán thuần (`print(3>=2)`, `re.sub` trên chuỗi) không bị chặn; `rg "node -e"` hay `echo python3 -c` cũng không vì chỉ xét lệnh thực thi ở đầu mệnh đề.
+/// `raw_command` dùng để soi cả thân heredoc (`python3 - <<EOF`) mà `command` đã bị cắt.
+fn is_inline_script_command(command: &str, raw_command: &str) -> bool {
+    static FILE_IO_RE: OnceLock<Regex> = OnceLock::new();
+    let file_io = FILE_IO_RE.get_or_init(|| {
+        Regex::new(r#"(?i)(readFileSync|readFile|readdirSync|createReadStream|require\(\s*['"](?:node:)?fs|\bfs\.|\bopen\s*\(|pathlib|\bPath\s*\(|os\.(?:listdir|walk|scandir)|\bglob|json\.load\(|csv\.|subprocess|child_process|process\.stdin|sys\.stdin|\.read\s*\()"#).unwrap()
+    });
+    let Ok(clauses) = split_shell_clauses(command) else {
+        return false;
+    };
+    clauses.iter().any(|clause| {
+        let toks: Vec<&str> = clause.split_whitespace().collect();
+        let mut i = 0;
+        while i < toks.len() {
+            let t = toks[i];
+            let base = t.rsplit('/').next().unwrap_or(t);
+            if (t.contains('=') && !t.starts_with('-') && !t.contains('/')) || matches!(base, "env" | "npx" | "pnpx" | "bunx") {
+                i += 1;
+            } else if base == "timeout" {
+                i += 1;
+                if i < toks.len() && toks[i].starts_with('-') {
+                    i += 1;
+                }
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let Some(first) = toks.get(i) else {
+            return false;
+        };
+        let bin = first.rsplit('/').next().unwrap_or(first);
+        let flags = &toks[i + 1..];
+        let is_script = match bin {
+            "node" | "nodejs" | "bun" => flags.iter().any(|f| matches!(*f, "-e" | "--eval" | "-p" | "--print" | "-")),
+            "python" | "python3" => flags.iter().any(|f| matches!(*f, "-c" | "-")),
+            _ => false,
+        };
+        is_script && (file_io.is_match(clause) || file_io.is_match(raw_command))
+    })
+}
+
 fn is_verifier_e2e_shell_command(raw_command: &str, eph_stripped_body: &str) -> bool {
     let low_all = raw_command.to_ascii_lowercase();
     let touches_app_mut_raw = (low_all.contains("backend/") || low_all.contains("frontend/"))
@@ -2121,11 +2175,19 @@ fn is_narrow_pure_unit_test_clause(clause: &str) -> bool {
             }
             positional.push(clean);
         }
-        if !saw_run || positional.len() != 1 {
+        if !saw_run || positional.is_empty() {
             return false;
         }
-        let target = positional[0].trim_matches('/');
-        if re.is_match(target) {
+        // Nhiều đích vẫn hẹp nếu từng đích đều hẹp (AI_RULES §2 cho phép test unit hẹp cùng miền).
+        return positional.iter().all(|t| is_narrow_vitest_target(t, re));
+    }
+    false
+}
+
+fn is_narrow_vitest_target(raw: &str, test_file_re: &Regex) -> bool {
+    {
+        let target = raw.trim_matches('/');
+        if test_file_re.is_match(target) {
             return true;
         }
         // Cho phép thư mục unit test hẹp (ít nhất 2 tầng đường dẫn như `src/routes/kiosk/_lib` hoặc `src/lib/__tests__`),
@@ -2137,9 +2199,8 @@ fn is_narrow_pure_unit_test_clause(clause: &str) -> bool {
             || low_t.contains("e2e")
             || low_t.contains("playwright")
             || low_t.contains("integration");
-        return !is_broad && target.contains('/');
+        !is_broad && target.contains('/')
     }
-    false
 }
 
 fn is_narrow_pure_unit_test_command(eph_stripped_quote: &str, shell_c_inner: &[String]) -> bool {
@@ -2218,11 +2279,41 @@ fn credential_read_decision(
                 .filter_map(Value::as_str)
                 .any(matches_secret_path)
         });
+    let matched_gitlab_token = [
+        "file_path", "path", "Path", "AbsolutePath", "TargetFile", "SearchPath", "search_path", "glob",
+    ]
+    .iter()
+    .filter_map(|key| input.get(*key).and_then(Value::as_str))
+    .any(|p| {
+        let l = p.to_ascii_lowercase();
+        l.contains("gitlabtoken") || l.contains("gitlab-token")
+    });
     Some(if blocked {
-        GuardDecision::deny("R5-secret-read", &cache.groups["secret_source"].deny_message)
+        let mut msg = cache.groups["secret_source"].deny_message.clone();
+        if matched_gitlab_token {
+            msg.push_str(" Dùng `cogain-fast gitlab-mr` / `cogain-fast gitlab-tag` / `cogain-fast ship` (tự nạp token nội bộ) thay vì đọc file token trực tiếp.");
+        }
+        GuardDecision::deny("R5-secret-read", &msg)
     } else {
         GuardDecision::allow()
     })
+}
+
+/// Lệnh đọc nguồn credential nhưng đầu ra không chứa giá trị: đếm/liệt kê/im lặng (`grep -c|-l|-q`), chỉ in tên khóa (`grep -o '^[A-Z_]*='`) hoặc che giá trị bằng `sed 's/=.*/=x/'`.
+fn is_value_free_secret_reader(clause: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            r#"^\s*(?:(?:grep|rg)\s+(?:[^|;&]*\s)?(?:-[A-Za-z]*[clLq][A-Za-z]*|--count|--files-with-matches|--files-without-match|--quiet)(?:\s|$)|(?:grep|rg)\s+(?:[^|;&]*\s)?-[A-Za-z]*o[A-Za-z]*\s+["']\^\[A-Z_\]|sed\s+(?:-[A-Za-z]+\s+)*["']s[/#|]=\.\*[/#|][^"']*["']\s+\S+\s*$)"#,
+        )
+        .unwrap()
+    });
+    // Tệp token thô không có dạng KEY=value nên `sed 's/=.*/'` vẫn in nguyên giá trị.
+    let low = clause.to_ascii_lowercase();
+    if low.contains("token") || low.contains("pgpass") {
+        return false;
+    }
+    re.is_match(clause)
 }
 
 fn credential_shell_decision(cache: &RegistryCache, command: &str) -> Option<GuardDecision> {
@@ -2250,11 +2341,14 @@ fn credential_shell_decision(cache: &RegistryCache, command: &str) -> Option<Gua
             for clause in &sub_clauses {
                 if group_matches(cache, "secret_source", clause)
                     && group_matches(cache, "secret_reader", clause)
+                    && !is_value_free_secret_reader(clause)
                 {
-                    return Some(GuardDecision::deny(
-                        "R5-secret-read",
-                        &cache.groups["secret_source"].deny_message,
-                    ));
+                    let mut msg = cache.groups["secret_source"].deny_message.clone();
+                    let cl_lower = clause.to_ascii_lowercase();
+                    if cl_lower.contains("gitlabtoken") || cl_lower.contains("gitlab-token") {
+                        msg.push_str(" Dùng `cogain-fast gitlab-mr` / `cogain-fast gitlab-tag` / `cogain-fast ship` (tự nạp token nội bộ) thay vì đọc file token trực tiếp.");
+                    }
+                    return Some(GuardDecision::deny("R5-secret-read", &msg));
                 }
             }
         }
@@ -2949,6 +3043,13 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         return GuardDecision::deny("R11-db-nondev-write", deny_msg);
     }
 
+    if is_workspace_build_poll(&eph_stripped_body) {
+        return GuardDecision::deny(
+            "R10-workspace-build-poll",
+            "Không lặp `dotnet build|test` kèm `sleep` trên workspace; dùng `cogain-fast build-be` (có khóa build) hoặc `cogain-fast test-be --no-build` thay vòng poll.",
+        );
+    }
+
     // R5 secret_inline, R6 db_destructive, R9 migration_runner (RegexSet + smart patterns)
     for (group, rule_id) in [
         ("secret_inline", "R5-secret-inline"),
@@ -3001,6 +3102,16 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         }
     }
 
+    // R10-inline-script đứng SAU các luật cụ thể hơn (R5 đọc bí mật, R4 gate chỉ đọc...) để chúng giữ nguyên rule_id của mình.
+    if is_inline_script_command(&eph_stripped_body, raw_command)
+        && !is_allowlisted(&reg_cache, options, "R10-inline-script", "", Some(&body_stripped))
+    {
+        return GuardDecision::deny(
+            "R10-inline-script",
+            "Không dùng `node -e`/`python3 -c` (hay `python3 - <<EOF`) để đọc hoặc lọc tệp. Đọc mã: tool đọc native (`read_file`/`read`); lọc JSON/log: `jq`/`rg`; ai gọi/định nghĩa: `cogain-lsp`/`cogain-fast slice`; quy mô và test liên quan: `cogain-fast context`. Bảng đầy đủ ở AGENTS.md.",
+        );
+    }
+
     GuardDecision::allow()
 }
 
@@ -3049,6 +3160,8 @@ fn classify_r5_target_class(chk: &Value, rule_id: &str) -> &'static str {
         .to_ascii_lowercase();
     if hint.contains("appsettings") {
         "[R5:appsettings]"
+    } else if hint.contains("gitlabtoken") || hint.contains("gitlab-token") {
+        "[R5:gitlabtoken]"
     } else if hint.contains(".pgpass") {
         "[R5:pgpass]"
     } else if hint.contains("e2e") || hint.contains("auth") {
@@ -3340,6 +3453,52 @@ fn is_safe_git_restore_head_clause(clause: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inv_inline_script_read_is_denied_but_legit_mentions_are_not() {
+        // RED: đúng các cách agent đã dùng để đọc/lọc tệp ngoài công cụ kit
+        for bad in [
+            "node -e \"console.log(require('fs').readFileSync('a.json','utf8'))\"",
+            "python3 -c 'import json; print(json.load(open(\"a.json\")))'",
+            "cd frontend && node --eval \"require('fs').readdirSync('.')\"",
+            "FOO=1 python -c \"print(open('a.txt').read())\"",
+            "timeout 30 node -p \"require('fs').readFileSync('x','utf8')\"",
+            "npx bun -e \"await Bun.file('a').text(); require('fs').readFileSync('a')\"",
+            "rg foo src | head -n 3; python3 -c 'print(open(\"a\").read())'",
+        ] {
+            assert!(is_inline_script_command(bad, bad), "phải chặn: {bad}");
+        }
+        // Script qua stdin: thân heredoc bị cắt khỏi `command` nhưng vẫn soi được qua raw_command
+        assert!(is_inline_script_command(
+            "python3 -",
+            "python3 - <<'EOF'\nimport os\nprint(os.listdir('.'))\nEOF"
+        ));
+        // GREEN: tính toán thuần, chỉ nhắc tới chuỗi, hoặc chạy tệp script có sẵn
+        for ok in [
+            "rg \"node -e\" docs/",
+            "echo \"python3 -c is banned\"",
+            "node scripts/gate/run-pre-commit.mjs",
+            "python3 tools/gen.py --out x",
+            "jq '.a' a.json",
+            "node --test scripts/gate/__tests__/gate-properties.test.mjs",
+            "pnpm exec vitest run",
+            "python3 -c 'print(3 >= 2)'",
+            "node -p \"1+1\"",
+            "python3 -c 'import re; print(re.sub(r\"a\", \"b\", \"x\"))'",
+        ] {
+            assert!(!is_inline_script_command(ok, ok), "không được chặn nhầm: {ok}");
+        }
+    }
+
+    #[test]
+    fn inv_workspace_build_poll_denies_loop_with_sleep_and_dotnet_build_only() {
+        assert!(is_workspace_build_poll(
+            "for i in $(seq 1 60); do dotnet build HR.API.csproj && break; sleep 10; done"
+        ));
+        assert!(is_workspace_build_poll("until dotnet test X.csproj; do sleep 5; done"));
+        assert!(!is_workspace_build_poll("dotnet build HR.API.csproj; sleep 5"));
+        assert!(!is_workspace_build_poll("for f in a b; do echo $f; done; dotnet build X.csproj"));
+    }
 
     #[test]
     fn added_lines_diff_skips_unchanged_legacy_lines() {
@@ -3908,7 +4067,12 @@ mod tests {
             }),
             &impl_opts,
         );
-        assert!(!ro_open.blocked, "read-only open() must not trigger R3: {ro_open:?}");
+        // R10-inline-script (cấm node -e/python3 -c đọc tệp) là luật khác; ý của test này chỉ là R3 không được bắn nhầm.
+        assert_ne!(
+            ro_open.rule_id.as_deref(),
+            Some("R3-self-protect-shell"),
+            "read-only open() must not trigger R3: {ro_open:?}"
+        );
 
         // Write-mode open(..., 'w') on protected path MUST still trigger R3-self-protect-shell
         let rw_open = evaluate_boundary_payload(
@@ -3973,5 +4137,24 @@ mod tests {
             &impl_opts,
         );
         assert_eq!(mixed_trx.rule_id.as_deref(), Some("R2-test-write-shell"));
+
+        // Reading gitlabtoken directly (cat or tr redirection) must deny R5 AND suggest cogain-fast gitlab-mr/ship
+        for cmd in [
+            "TOKEN=$(cat .agent/.config/gitlabtoken)",
+            "TOKEN=$(tr -d '\\r\\n' < .agent/.config/gitlabtoken)",
+        ] {
+            let gl_shell = evaluate_boundary_payload(
+                &json!({
+                    "tool_name": "Bash",
+                    "tool_input": { "command": cmd }
+                }),
+                &impl_opts,
+            );
+            assert_eq!(gl_shell.rule_id.as_deref(), Some("R5-secret-read"), "cmd={cmd}");
+            assert!(
+                gl_shell.reason.as_deref().unwrap_or("").contains("cogain-fast gitlab-mr"),
+                "R5 gitlabtoken deny must suggest cogain-fast gitlab-mr: {gl_shell:?}"
+            );
+        }
     }
 }

@@ -192,14 +192,14 @@
         "echo_command": false,
         "deny_message": "Permission Denied (R5): cấm đọc trực tiếp nguồn credential bằng tool, shell hoặc eval. Dùng `cogain-fast pg-readonly` cho PostgreSQL; khai báo route Ocelot (CacheKeys) dùng `cogain-fast ocelot-keys list|add --service <Svc> [--key <Key> --value <Value> --merge]`; sàn gRPC (RequiredServiceVersions) dùng `cogain-fast service-versions list|set --service <Svc> [--dependency <Dep> --version <x.y.z>]`; cần xem tên khóa cấu hình hãy đọc lớp `IOptions<T>` / `GetSection(...)` trong mã C# và thêm `-g '!appsettings*.json'` khi `rg`.",
         "patterns": [
-          "(?:^|[/\\\\\\s\"'`=:(])(?:appsettings[^/\\\\\\r\\n\"'`]*\\.json(?:[^\\w.]|$)|\\.env[.\\w*-]*(?:[^\\w.-]|$)|\\.pgpass(?:[^\\w.]|$)|\\.cogain-e2e\\.env(?:[^\\w.]|$))"
+          "(?:^|[/\\s\"'`=:(])(?:appsettings[^/\\\\\\r\\n\"'`]*\\.json(?:[^\\w.]|$)|\\.env[.\\w*-]*(?:[^\\w.-]|$)|\\.pgpass(?:[^\\w.]|$)|\\.cogain-e2e\\.env(?:[^\\w.]|$)|\\.agent/\\.config/gitlabtoken(?:[^\\w.]|$)|\\.config/cogain/gitlab-?token(?:[^\\w.]|$))"
         ]
       },
       "secret_reader": {
         "id": "R5",
         "echo_command": false,
         "patterns": [
-          "(?:^|[;&|\\n]|\\$\\()\\s*(?:(?:env|command|sudo|exec)\\s+)*[\"']?(?:[^\\s\"'`;&|]*/)?(?:cat|jq|rg|grep|sed|head|tail|awk|less|more|bat|xxd|od|strings|base64|dd|tee|source|python[23]?|node|bun|perl|ruby)[\"']?\\b",
+          "(?:^|[;&|\\n]|\\$\\()\\s*(?:(?:env|command|sudo|exec)\\s+)*[\"']?(?:[^\\s\"'`;&|]*/)?(?:cat|jq|rg|grep|sed|head|tail|awk|less|more|bat|xxd|od|strings|base64|dd|tee|tr|source|python[23]?|node|bun|perl|ruby)[\"']?\\b",
           "\\b(?:read|open|readFile(?:Sync)?|read_text|read_bytes|read_to_string|require|import)\\s*\\(",
           "\\b(?:Bun\\.file|Path)\\s*\\(",
           "(?:\\bBun\\.\\$|\\bsh|\\$)\\s*`",

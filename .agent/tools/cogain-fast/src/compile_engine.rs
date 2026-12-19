@@ -9,11 +9,9 @@ use crate::shell_accel::{
 use crate::verification_evidence::{
     append_proof_record, compute_git_dirty_hashes_under_prefixes, CheckKind, ProofRecord,
 };
-use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,8 +19,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
@@ -207,7 +203,6 @@ pub struct CheckFeOptions {
     pub typecheck_mode: TypecheckMode,
     pub cold: bool,
     pub prod_parity: bool,
-    pub no_daemon: bool,
     pub skip_cone_receipt: bool,
 }
 
@@ -334,204 +329,6 @@ fn resolve_tsgo_binary(root: &Path) -> Option<PathBuf> {
 }
 
 // =============================================================================
-// Persistent Native TypeScript Daemon Client (Phase 2B — Unix Socket HTTP)
-// =============================================================================
-
-#[cfg(unix)]
-fn ts_daemon_sock_path(root: &Path) -> PathBuf {
-    root.join(".agent")
-        .join("scratch")
-        .join(".runtime")
-        .join("ts-native-daemon.sock")
-}
-
-/// Giải mã HTTP Transfer-Encoding: chunked nếu server gửi dạng chunked.
-fn decode_http_body(headers: &str, raw_body: &str) -> String {
-    let is_chunked = headers
-        .lines()
-        .any(|l| l.to_ascii_lowercase().contains("transfer-encoding:") && l.to_ascii_lowercase().contains("chunked"));
-    if !is_chunked {
-        return raw_body.to_string();
-    }
-    let mut out = String::new();
-    let mut rest = raw_body;
-    while let Some((size_line, after_size)) = rest.split_once("\r\n") {
-        let hex_part = size_line.split(';').next().unwrap_or("").trim();
-        let Ok(len) = usize::from_str_radix(hex_part, 16) else {
-            return raw_body.to_string();
-        };
-        if len == 0 {
-            break;
-        }
-        if after_size.len() < len {
-            out.push_str(after_size);
-            break;
-        }
-        out.push_str(&after_size[..len]);
-        rest = after_size[len..].strip_prefix("\r\n").unwrap_or(&after_size[len..]);
-    }
-    out
-}
-
-#[cfg(unix)]
-fn unix_http_request(
-    sock: &Path,
-    method: &str,
-    path: &str,
-    body_json: Option<&str>,
-    timeout_secs: u64,
-) -> Result<(u16, String), String> {
-    let mut stream = UnixStream::connect(sock).map_err(|e| format!("connect: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(timeout_secs)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let body = body_json.unwrap_or("");
-    let req = format!(
-        "{method} {path} HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream
-        .write_all(req.as_bytes())
-        .map_err(|e| format!("write: {e}"))?;
-    let mut resp = String::new();
-    stream
-        .read_to_string(&mut resp)
-        .map_err(|e| format!("read: {e}"))?;
-    let Some((head, body_part)) = resp.split_once("\r\n\r\n") else {
-        return Err("malformed HTTP response".to_string());
-    };
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|c| c.parse::<u16>().ok())
-        .unwrap_or(500);
-    Ok((status, decode_http_body(head, body_part)))
-}
-
-#[cfg(unix)]
-fn ensure_ts_native_daemon(root: &Path, tsgo_bin: Option<&Path>) -> Result<PathBuf, String> {
-    let sock = ts_daemon_sock_path(root);
-    if sock.exists() {
-        if let Ok((200, body)) = unix_http_request(&sock, "GET", "/health", None, 2) {
-            if let Ok(v) = serde_json::from_str::<Value>(&body) {
-                if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
-                    return Ok(sock);
-                }
-            }
-        }
-    }
-    // Khóa flock chống race khi nhiều app worker song song cùng khởi động daemon 1 lúc
-    let lock_path = sock.with_extension("spawn.lock");
-    let _spawn_lock = KernelFileLock::acquire(&lock_path);
-    if sock.exists() {
-        if let Ok((200, body)) = unix_http_request(&sock, "GET", "/health", None, 2) {
-            if let Ok(v) = serde_json::from_str::<Value>(&body) {
-                if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
-                    return Ok(sock);
-                }
-            }
-        }
-    }
-    let daemon_script = root
-        .join(".agent")
-        .join("harness")
-        .join("fastcheck")
-        .join("ts-native-daemon.mjs");
-    if !daemon_script.is_file() {
-        return Err("missing ts-native-daemon.mjs".to_string());
-    }
-    if let Some(parent) = sock.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut cmd = Command::new("node");
-    cmd.arg(&daemon_script)
-        .current_dir(root)
-        .env("COGAIN_TS_DAEMON_ROOT", root)
-        .env("COGAIN_TS_DAEMON_SOCK", &sock)
-        .env("COGAIN_TSGO_VERSION", EXPECTED_TSGO_VERSION)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(b) = tsgo_bin {
-        cmd.env("COGAIN_TSGO_BIN", b);
-    }
-    // Tách session để daemon sống độc lập vượt qua vòng đời CLI hiện tại
-    unsafe {
-        cmd.pre_exec(|| {
-            extern "C" {
-                fn setsid() -> i32;
-            }
-            setsid();
-            Ok(())
-        });
-    }
-    let _child = cmd.spawn().map_err(|e| format!("spawn daemon: {e}"))?;
-    for _ in 0..50 {
-        thread::sleep(Duration::from_millis(100));
-        if let Ok((200, body)) = unix_http_request(&sock, "GET", "/health", None, 2) {
-            if let Ok(v) = serde_json::from_str::<Value>(&body) {
-                if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
-                    return Ok(sock);
-                }
-            }
-        }
-    }
-    Err("timeout waiting for ts-native-daemon".to_string())
-}
-
-#[cfg(unix)]
-fn run_app_typecheck_via_daemon(
-    root: &Path,
-    app: &str,
-    tsgo_bin: Option<&Path>,
-) -> Result<(bool, String, bool), String> {
-    let sock = ensure_ts_native_daemon(root, tsgo_bin)?;
-    let app_dir = root.join("frontend").join(app);
-    let mut config_paths = Vec::new();
-    if app == "shared" {
-        config_paths.push("frontend/shared/tsconfig.json".to_string());
-    } else {
-        config_paths.push(format!("frontend/{app}/tsconfig.app.json"));
-        if app_dir.join("tsconfig.node.json").is_file() {
-            config_paths.push(format!("frontend/{app}/tsconfig.node.json"));
-        }
-    }
-    let payload = json!({ "configPaths": config_paths }).to_string();
-    let (status, body) = unix_http_request(&sock, "POST", "/check-project", Some(&payload), 180)?;
-    if status != 200 {
-        return Err(format!("daemon status {status}: {body}"));
-    }
-    let v: Value = serde_json::from_str(&body).map_err(|e| format!("parse daemon json: {e}"))?;
-    let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
-    let reused = v
-        .get("reusedSnapshot")
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let mut err_lines = Vec::new();
-    if let Some(projs) = v.get("projects").and_then(|x| x.as_array()) {
-        for p in projs {
-            if let Some(errs) = p.get("errors").and_then(|x| x.as_array()) {
-                for e in errs {
-                    if let Some(f) = e.get("formatted").and_then(|x| x.as_str()) {
-                        err_lines.push(f.to_string());
-                    }
-                }
-            }
-        }
-    }
-    Ok((ok, err_lines.join("\n"), reused))
-}
-
-#[cfg(not(unix))]
-fn run_app_typecheck_via_daemon(
-    _root: &Path,
-    _app: &str,
-    _tsgo_bin: Option<&Path>,
-) -> Result<(bool, String, bool), String> {
-    Err("unix socket unavailable".to_string())
-}
-
-// =============================================================================
 // Child Process Helpers (process_group(0) + signal/cancel aware)
 // =============================================================================
 
@@ -599,6 +396,30 @@ fn run_tsgo_cli_single(
     }
 }
 
+/// Chỉ cần kiểm `tsconfig.node.json` khi tsbuildinfo chưa có hoặc cấu hình gốc/vite/vitest/eslint/package.json mới hơn nó.
+/// Rủi ro đã biết: module mà vite.config.ts import gián tiếp không kích hoạt kiểm tra lại (dùng `--cold` để ép).
+fn tsconfig_node_stale(app_dir: &Path, node_bf: &Path) -> bool {
+    let Ok(bf_mtime) = fs::metadata(node_bf).and_then(|m| m.modified()) else {
+        return true;
+    };
+    [
+        "tsconfig.node.json",
+        "tsconfig.json",
+        "vite.config.ts",
+        "vitest.config.ts",
+        "eslint.config.js",
+        "eslint.config.mjs",
+        "package.json",
+    ]
+    .iter()
+    .any(|name| {
+        fs::metadata(app_dir.join(name))
+            .and_then(|m| m.modified())
+            .map(|t| t > bf_mtime)
+            .unwrap_or(false)
+    })
+}
+
 fn run_typecheck_cli(
     root: &Path,
     app: &str,
@@ -656,9 +477,11 @@ fn run_typecheck_cli(
     match opts.typecheck_mode {
         TypecheckMode::Tsgo => {
             // Chạy tsconfig.app.json và tsconfig.node.json SONG SONG để giảm latency mỗi app!
-            let has_node = app_dir.join("tsconfig.node.json").is_file();
+            let node_bf_path = tmp_dir.join("tsgo-node.tsbuildinfo");
+            let has_node = app_dir.join("tsconfig.node.json").is_file()
+                && (opts.cold || tsconfig_node_stale(&app_dir, &node_bf_path));
             let app_bf = tmp_dir.join("tsgo-app.tsbuildinfo").to_string_lossy().to_string();
-            let node_bf = tmp_dir.join("tsgo-node.tsbuildinfo").to_string_lossy().to_string();
+            let node_bf = node_bf_path.to_string_lossy().to_string();
             if has_node {
                 let app_dir_n = app_dir.clone();
                 let tsgo_n = tsgo_bin.map(|p| p.to_path_buf());
@@ -879,16 +702,6 @@ fn check_single_fe_app(
 
     let run_typecheck = || -> (bool, String, String, u128) {
         let ts0 = Instant::now();
-        if opts.typecheck_mode == TypecheckMode::Tsgo && !opts.cold && !opts.no_daemon {
-            if let Ok((ok, out, reused)) = run_app_typecheck_via_daemon(&opts.root, app, tsgo_bin) {
-                let label = if reused {
-                    "tsgo native daemon [snapshot hit]"
-                } else {
-                    "tsgo native daemon [incremental]"
-                };
-                return (ok, out, label.to_string(), ts0.elapsed().as_millis());
-            }
-        }
         let (ok, out) = run_typecheck_cli(&opts.root, app, opts, tsgo_bin, gomaxprocs);
         let label = match opts.typecheck_mode {
             TypecheckMode::Tsgo => "tsgo native --incremental",
@@ -1227,7 +1040,6 @@ pub fn run_check_fe(args: &[String]) -> i32 {
     let mut typecheck_mode = TypecheckMode::Tsgo;
     let mut cold = false;
     let mut prod_parity = false;
-    let mut no_daemon = false;
     let mut apps: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -1266,7 +1078,7 @@ pub fn run_check_fe(args: &[String]) -> i32 {
                 i += 1;
             }
             "--no-daemon" => {
-                no_daemon = true;
+                // No-op: daemon TypeScript đã bị gỡ; giữ cờ để tương thích CLI cũ.
                 i += 1;
             }
             "--root" if i + 1 < args.len() => {
@@ -1279,15 +1091,15 @@ pub fn run_check_fe(args: &[String]) -> i32 {
                 println!("Usage: cogain-fast check-fe [app_name...] [options]");
                 println!("");
                 println!("Options:");
-                println!("  --quick, -q     Chỉ kiểm tra TypeScript (persistent native daemon / tsgo)");
+                println!("  --quick, -q     Chỉ kiểm tra TypeScript (tsgo)");
                 println!("  --all, -a       Kiểm tra @cogain/shared trước rồi toàn bộ 7 apps (LPT song song)");
                 println!("  --routes, -r    Chạy tsr generate trước khi kiểm tra");
-                println!("  --tsgo          Mặc định: native tsgo (daemon thường trú + fallback CLI song song)");
+                println!("  --tsgo          Mặc định: native tsgo CLI (app + node song song)");
                 println!("  --tsc           Dùng tsc -p --noEmit --incremental");
                 println!("  --tsc-build     Dùng tsc -b --incremental");
-                println!("  --cold          Bỏ qua daemon & Merkle Cone, xóa tsbuildinfo trước khi kiểm");
+                println!("  --cold          Bỏ qua Merkle Cone, xóa tsbuildinfo trước khi kiểm");
                 println!("  --prod-parity   Dùng cấu hình Vite đầy đủ (tuần tự), chỉ tắt minify");
-                println!("  --no-daemon     Bỏ qua persistent native TS daemon, chạy thẳng tsgo CLI");
+                println!("  --no-daemon     No-op (giữ tương thích CLI cũ; daemon đã gỡ)");
                 println!("  --root <dir>    Thư mục gốc repo");
                 println!("  --help, -h      Xem hướng dẫn");
                 return EXIT_OK;
@@ -1335,7 +1147,6 @@ pub fn run_check_fe(args: &[String]) -> i32 {
         typecheck_mode,
         cold,
         prod_parity,
-        no_daemon,
         skip_cone_receipt: false,
     };
     run_check_fe_options(&opts)
@@ -1573,13 +1384,7 @@ pub(crate) fn run_build_be_options(opts: &BuildBeOptions) -> i32 {
         skip_restore = false;
     }
 
-    let mut build_flags: Vec<String> = vec![
-        "/p:EnableSourceLink=false".into(),
-        "/p:EnableSourceControlManagerQueries=false".into(),
-        "/p:DeterministicSourcePaths=false".into(),
-        "/p:EmbedUntrackedSources=false".into(),
-        "/nologo".into(),
-    ];
+    let mut build_flags: Vec<String> = vec!["/nologo".into()];
     if !has_arg_lc(&opts.extra_args, |lc| lc.starts_with("/clp:") || lc.starts_with("-clp:")) {
         build_flags.push("/clp:ErrorsOnly".into());
     }
@@ -1607,6 +1412,9 @@ pub(crate) fn run_build_be_options(opts: &BuildBeOptions) -> i32 {
     println!("📦 Building: {display_target}");
 
     let t0 = Instant::now();
+    // Tuần tự hóa build BE: nhiều phiên cùng ghi backend/obj sẽ tranh khóa MSBuild và phá incremental.
+    #[cfg(unix)]
+    let _build_lock = KernelFileLock::acquire(&backend_dir.join("obj/.cogain-be-build.lock"));
     let mut cmd = Command::new("dotnet");
     cmd.arg("build")
         .arg(&target)
@@ -1881,9 +1689,168 @@ pub fn run_build_be(args: &[String]) -> i32 {
     run_build_be_options(&opts)
 }
 
+/// Ghép filter VSTest: lọc người dùng + (với `Excel.UnitTests` khi không `--include-slow`) loại suite import/benchmark chậm.
+pub(crate) fn compose_test_filter(user: Option<&str>, assembly: &str, include_slow: bool) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(f) = user.map(str::trim).filter(|f| !f.is_empty()) {
+        parts.push(format!("({f})"));
+    }
+    if assembly == "Excel.UnitTests" && !include_slow {
+        parts.push("FullyQualifiedName!~MasterDataImport".into());
+        parts.push("FullyQualifiedName!~Benchmarks".into());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("&"))
+    }
+}
+
+/// Đọc giá trị thẻ đơn giản trong csproj (`<AssemblyName>`, `<TargetFramework>`), không dùng XML parser.
+fn csproj_tag_value(text: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let end = start + text[start..].find(&close)?;
+    let v = text[start..end].trim();
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// Đường dẫn DLL test sau build Debug: `bin/Debug/<tfm>/<AssemblyName>.dll`.
+pub(crate) fn test_dll_path(csproj: &Path, text: &str) -> PathBuf {
+    let stem = csproj.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let asm = csproj_tag_value(text, "AssemblyName").unwrap_or_else(|| stem.to_string());
+    let tfm = csproj_tag_value(text, "TargetFramework").unwrap_or_else(|| "net8.0".into());
+    csproj
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("bin/Debug")
+        .join(tfm)
+        .join(format!("{asm}.dll"))
+}
+
+const TEST_BE_USAGE: &str = "Usage: cogain-fast test-be <TestProject.csproj|ShortName> [--filter <expr>] [--no-build] [--include-slow]\n  --filter <expr>   Biểu thức TestCaseFilter của VSTest (vd: FullyQualifiedName~Foo)\n  --no-build        Bỏ qua build, chạy DLL hiện có\n  --include-slow    Không loại suite MasterDataImport/Benchmarks của Excel.UnitTests";
+
+/// Build (tùy chọn) rồi chạy 1 test project qua `dotnet vstest` trên DLL đã biên dịch, không qua `dotnet test` (tránh MSBuild evaluate lại).
+pub fn run_test_be(args: &[String]) -> i32 {
+    let mut target: Option<String> = None;
+    let mut filter: Option<String> = None;
+    let mut no_build = false;
+    let mut include_slow = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--filter" if i + 1 < args.len() => {
+                filter = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--no-build" => {
+                no_build = true;
+                i += 1;
+            }
+            "--include-slow" => {
+                include_slow = true;
+                i += 1;
+            }
+            "-h" | "--help" => {
+                println!("{TEST_BE_USAGE}");
+                return EXIT_OK;
+            }
+            other if target.is_none() && !other.starts_with('-') => {
+                target = Some(other.to_string());
+                i += 1;
+            }
+            other => {
+                eprintln!("❌ test-be: tham số không hợp lệ `{other}`\n{TEST_BE_USAGE}");
+                return EXIT_FAIL;
+            }
+        }
+    }
+    let Some(target) = target else {
+        eprintln!("❌ test-be: thiếu tên project test\n{TEST_BE_USAGE}");
+        return EXIT_FAIL;
+    };
+
+    let root = match resolve_target_root(None) {
+        Ok(r) => r,
+        Err((m, c)) => {
+            eprintln!("❌ {m}");
+            return c;
+        }
+    };
+    let csproj = resolve_short_backend_target(&root, &target);
+    if !csproj.is_file() {
+        eprintln!("❌ test-be: không tìm thấy project `{target}`");
+        return EXIT_FAIL;
+    }
+
+    if !no_build {
+        let opts = BuildBeOptions {
+            root: root.clone(),
+            project: Some(csproj.to_string_lossy().to_string()),
+            use_full_sln: false,
+            do_restore: false,
+            leaf_mode: false,
+            no_msbuild_server: false,
+            resolve_only: false,
+            extra_args: Vec::new(),
+            skip_cone_receipt: false,
+        };
+        let code = run_build_be_options(&opts);
+        if code != EXIT_OK {
+            return code;
+        }
+    }
+
+    let text = fs::read_to_string(&csproj).unwrap_or_default();
+    let dll = test_dll_path(&csproj, &text);
+    if !dll.is_file() {
+        eprintln!("❌ test-be: thiếu DLL test {} (chạy lại không kèm --no-build)", dll.display());
+        return EXIT_FAIL;
+    }
+    let assembly = dll.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+    let filter = compose_test_filter(filter.as_deref(), &assembly, include_slow);
+
+    let mut cmd = Command::new("dotnet");
+    cmd.arg("vstest").arg(&dll).env("DOTNET_NOLOGO", "1").current_dir(&root);
+    if let Some(f) = filter {
+        cmd.arg(format!("--TestCaseFilter:{f}"));
+    }
+    match cmd.status() {
+        Ok(s) if s.success() => EXIT_OK,
+        _ => EXIT_FAIL,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn inv_compose_test_filter_excludes_slow_suites_only_for_excel_unit_tests() {
+        assert_eq!(
+            compose_test_filter(Some("FullyQualifiedName~Foo"), "Excel.UnitTests", false).as_deref(),
+            Some("(FullyQualifiedName~Foo)&FullyQualifiedName!~MasterDataImport&FullyQualifiedName!~Benchmarks")
+        );
+        assert_eq!(compose_test_filter(None, "Excel.UnitTests", true), None);
+        assert_eq!(compose_test_filter(None, "HR.UnitTests", false), None);
+        assert_eq!(compose_test_filter(Some("  "), "HR.UnitTests", false), None);
+    }
+
+    #[test]
+    fn inv_test_dll_path_reads_assembly_name_and_target_framework() {
+        let csproj = Path::new("/r/backend/tests/Excel.UnitTests/Excel.UnitTests.csproj");
+        let custom = "<AssemblyName>Custom.Asm</AssemblyName><TargetFramework>net8.0</TargetFramework>";
+        assert_eq!(
+            test_dll_path(csproj, custom),
+            PathBuf::from("/r/backend/tests/Excel.UnitTests/bin/Debug/net8.0/Custom.Asm.dll")
+        );
+        assert_eq!(
+            test_dll_path(csproj, "<Project></Project>"),
+            PathBuf::from("/r/backend/tests/Excel.UnitTests/bin/Debug/net8.0/Excel.UnitTests.dll")
+        );
+    }
 
     #[test]
     fn inv_can_certify_be_blocks_all_partial_and_custom_target_flags() {
@@ -2006,22 +1973,5 @@ mod tests {
         // Verify grandchild is gone (ESRCH)
         let alive = unsafe { kill(grandchild_pid, 0) == 0 };
         assert!(!alive, "Grandchild process {grandchild_pid} leaked after kill_process_group");
-    }
-
-    #[test]
-    fn inv_decode_http_body_handles_both_plain_and_chunked_transfer_encoding() {
-        let plain = decode_http_body(
-            "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11",
-            "{\"ok\":true}",
-        );
-        assert_eq!(plain, "{\"ok\":true}");
-
-        let chunked = decode_http_body(
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked",
-            "6\r\n{\"ok\":\r\n5\r\ntrue}\r\n0\r\n\r\n",
-        );
-        assert_eq!(chunked, "{\"ok\":true}");
-        let v: Value = serde_json::from_str(&chunked).unwrap();
-        assert_eq!(v["ok"], json!(true));
     }
 }

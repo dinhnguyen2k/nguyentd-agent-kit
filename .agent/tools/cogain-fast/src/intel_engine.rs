@@ -3,7 +3,10 @@ use crate::common::{
     sha256_hex, to_posix_rel, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK,
 };
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Declaration, Statement};
+use oxc_ast::ast::{
+    BinaryOperator, Declaration, Expression, Statement, TSEnumMemberName,
+};
+use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
 use rayon::prelude::*;
@@ -1303,7 +1306,7 @@ pub fn run_context(args: &[String]) -> i32 {
 pub fn run_check(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast check - Cổng kiểm chứng đơn nhất (Early Cutoff InterfaceHash + AST + i18n + Warm LSP + UI-Audit + Build/Typecheck)\n\nCách dùng:\n  cogain-fast check [--files <f1,f2>] [--build] [--quick] [--early-cutoff]\n  cogain-fast check fe <app...> [--quick]\n  cogain-fast check be <Service.API.csproj>\n  cogain-fast check i18n|parity|linq|archetype|stealth|spec|system|bench [args...]"
+            "cogain-fast check - Cổng kiểm chứng đơn nhất (Early Cutoff InterfaceHash + Rust Lint-Gate + Rule Watchdog + i18n + Warm LSP + UI-Audit + Build/Typecheck)\n\nCách dùng:\n  cogain-fast check [--files <f1,f2>] [--build] [--quick] [--early-cutoff]\n  cogain-fast check fe <app...> [--quick]\n  cogain-fast check be <Service.API.csproj>\n  cogain-fast check lint|rules|i18n|parity|linq|archetype|stealth|spec|system|bench [args...]"
         );
         return EXIT_OK;
     }
@@ -1312,6 +1315,8 @@ pub fn run_check(args: &[String]) -> i32 {
             "fe" => return crate::compile_engine::run_check_fe(&args[1..]),
             "be" => return crate::compile_engine::run_build_be(&args[1..]),
             "i18n" => return crate::local_commit::run_i18n(&args[1..]),
+            "lint" => return run_lint_gate_cli(&args[1..]),
+            "rules" => return run_rules_watch_cli(&args[1..]),
             "parity" => return crate::parity::run(&args[1..]),
             "linq" => return crate::lean_ops::run_scan_linq(&args[1..]),
             "archetype" => return crate::lean_ops::run_audit_archetype(&args[1..]),
@@ -1322,9 +1327,27 @@ pub fn run_check(args: &[String]) -> i32 {
             _ => {}
         }
     }
-    // Chạy tóm tắt Early Cutoff nhanh (<20ms) trước khi gọi verify hợp nhất
+    // Chạy tóm tắt Early Cutoff + Native Rust Lint Gate (<15ms, 0 Node spawn) khớp bộ luật MR CI develop
     if let Ok(root) = resolve_target_root(None) {
-        let changed = collect_git_changed_code_files(&root);
+        let mut scoped_files: Vec<String> = Vec::new();
+        let mut idx = 0usize;
+        while idx < args.len() {
+            if args[idx] == "--files" && idx + 1 < args.len() {
+                idx += 1;
+                scoped_files.extend(
+                    args[idx]
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                );
+            }
+            idx += 1;
+        }
+        let changed = if scoped_files.is_empty() {
+            collect_git_changed_code_files(&root)
+        } else {
+            scoped_files
+        };
         if !changed.is_empty() {
             let ec = evaluate_early_cutoff(&root, &changed, false);
             if ec.downstream_saved {
@@ -1333,6 +1356,24 @@ pub fn run_check(args: &[String]) -> i32 {
                     ec.elapsed_ms,
                     ec.early_cutoff_files.len()
                 );
+            }
+            let lint_rep = run_native_lint_gate(&root, &changed, None);
+            if lint_rep.violations.is_empty() {
+                println!(
+                    "⚡ Rust Lint-Gate PASS ({}ms, {} tệp, 0 Node spawn).",
+                    lint_rep.elapsed_ms, lint_rep.files_checked
+                );
+            } else {
+                println!(
+                    "✖ Rust Lint-Gate phát hiện {} vi phạm ({}ms, {} tệp):",
+                    lint_rep.violations.len(),
+                    lint_rep.elapsed_ms,
+                    lint_rep.files_checked
+                );
+                for v in lint_rep.violations.iter().take(25) {
+                    println!("  - [{}] {}:{} - {}", v.rule, v.file, v.line, v.message);
+                }
+                return EXIT_FAIL;
             }
         }
     }
@@ -1344,11 +1385,11 @@ pub fn run_check(args: &[String]) -> i32 {
     crate::transforms::run_verify(&filtered)
 }
 
-/// Động từ 3/5: `cogain-fast run <db|probe|sql-dev|servers|freshness|panel|ui|prune> ...`
+/// Động từ 3/5: `cogain-fast run <db|probe|sql-dev|servers|freshness|panel|ui|prune|office> ...`
 pub fn run_runtime_verb(args: &[String]) -> i32 {
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast run - Tay & mắt thực thi an toàn (DB chỉ đọc, HTTP probe, SQL dev, dev server, UI audit, phản biện panel)\n\nCách dùng:\n  cogain-fast run db <pg-readonly args...>\n  cogain-fast run probe <api-probe args...>\n  cogain-fast run sql-dev <pg-dev-exec args...>\n  cogain-fast run servers | freshness | panel <args...> | ui <args...> | prune <args...>"
+            "cogain-fast run - Tay & mắt thực thi an toàn (DB chỉ đọc, HTTP probe, SQL dev, dev server, đọc Office, UI audit, phản biện panel)\n\nCách dùng:\n  cogain-fast run db <pg-readonly args...>\n  cogain-fast run probe <api-probe args...>\n  cogain-fast run sql-dev <pg-dev-exec args...>\n  cogain-fast run office <file.xlsx|file.docx> [--sheets | --sheet <tên|số|all> | --headings | --limit <n>]\n  cogain-fast run servers | freshness | panel <args...> | ui <args...> | prune <args...>"
         );
         return EXIT_OK;
     }
@@ -1361,8 +1402,9 @@ pub fn run_runtime_verb(args: &[String]) -> i32 {
         "panel" => crate::panel::run(&args[1..]),
         "ui" => crate::ui_audit::run_ui(&args[1..]),
         "prune" => crate::lean_ops::run_prune_state(&args[1..]),
+        "office" => crate::office_reader::run(&args[1..]),
         other => {
-            eprintln!("✖ Nhánh `run` không hợp lệ '{other}'. Chọn: db | probe | sql-dev | servers | freshness | panel | ui | prune.");
+            eprintln!("✖ Nhánh `run` không hợp lệ '{other}'. Chọn: db | probe | sql-dev | servers | freshness | panel | ui | prune | office.");
             EXIT_INVALID_ARGS
         }
     }
@@ -1481,6 +1523,1239 @@ fn run_ship_proof_check(args: &[String]) -> i32 {
     } else {
         EXIT_FAIL
     }
+}
+
+// ============================================================================
+// NATIVE RUST LINT GATE (<15ms, 0 Node spawn) — khớp 1-đối-1 .gitlab/ci/lint-gate.yml
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LintViolation {
+    pub rule: String,
+    pub file: String,
+    pub line: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NativeLintReport {
+    pub elapsed_ms: u128,
+    pub files_checked: usize,
+    pub violations: Vec<LintViolation>,
+}
+
+const RESTRICTED_SHARED_BARRELS: &[&str] = &[
+    "@shared/components",
+    "@shared/components/index",
+    "@shared/hooks",
+    "@shared/hooks/index",
+    "@shared/hooks/master-data",
+    "@shared/hooks/master-data/index",
+    "@shared/services",
+    "@shared/services/index",
+    "@shared/services/master-data",
+    "@shared/services/master-data/index",
+];
+
+const HEAVY_CLIENT_LIBS: &[&str] = &[
+    "xlsx",
+    "exceljs",
+    "jspdf",
+    "jsqr",
+    "qr-scanner",
+    "docx",
+    "docx-preview",
+    "pdfjs-dist",
+    "pdf-lib",
+    "mammoth",
+    "html2canvas",
+    "@react-pdf/renderer",
+];
+
+fn is_heavy_client_lib(spec: &str) -> bool {
+    if spec.starts_with("@pdfme/") || HEAVY_CLIENT_LIBS.contains(&spec) {
+        return true;
+    }
+    HEAVY_CLIENT_LIBS
+        .iter()
+        .any(|lib| spec.starts_with(lib) && spec.as_bytes().get(lib.len()) == Some(&b'/'))
+}
+
+/// Khớp `scripts/gate/allow-directives.mjs` (commit `ccd403f379`, 16/12/2026): miễn trừ `// cogain-allow:` bị tắt toàn repo.
+const ALLOW_DIRECTIVES_ENABLED: bool = false;
+
+fn has_cogain_allow(lines: &[&str], line_idx: usize, rule: &str) -> bool {
+    has_cogain_allow_any(lines, line_idx, &[rule])
+}
+
+fn has_cogain_allow_any(lines: &[&str], line_idx: usize, rules: &[&str]) -> bool {
+    if !ALLOW_DIRECTIVES_ENABLED {
+        return false;
+    }
+    let check_line = |l: &str| {
+        if let Some(pos) = l.find("cogain-allow:") {
+            let rest = &l[pos + "cogain-allow:".len()..];
+            return rest
+                .split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ';')
+                .any(|tok| rules.contains(&tok));
+        }
+        false
+    };
+    if line_idx < lines.len() && check_line(lines[line_idx]) {
+        return true;
+    }
+    if line_idx > 0 && check_line(lines[line_idx - 1]) {
+        return true;
+    }
+    false
+}
+
+/// Kiểm tra tệp FE `.ts/.tsx` bằng `oxc_parser` + `oxc_ast_visit` thuần Rust:
+/// - Toàn file (khớp `frontend/.oxlintrc.json` của `origin/develop`): `no-restricted-imports`, `no-restricted-syntax`, `no-console`, `no-debugger`, `no-empty`, `eqeqeq`, `typescript/no-duplicate-enum-values`.
+/// - Chỉ dòng mới thêm/sửa khi `added_lines` là `Some(set)` (khớp `scripts/gate/fe-diff-rules.mjs`): `fe-utc-date-slice-in-vn-tz`, `no-double-cast`, `no-explicit-any`, `no-static-heavy-import`.
+pub fn lint_fe_source_ast(
+    rel_path: &str,
+    source: &str,
+    added_lines: Option<&BTreeSet<usize>>,
+) -> Vec<LintViolation> {
+    let lower = rel_path.to_ascii_lowercase();
+    if lower.ends_with(".d.ts") || lower.ends_with("routetree.gen.ts") {
+        return Vec::new();
+    }
+    let source_type = SourceType::from_path(rel_path).unwrap_or_else(|_| SourceType::tsx());
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+
+    struct FeLintVisitor<'a> {
+        rel: &'a str,
+        source: &'a str,
+        lines: Vec<&'a str>,
+        added_lines: Option<&'a BTreeSet<usize>>,
+        is_e2e: bool,
+        is_qr_component: bool,
+        is_vite_lucide_exempt: bool,
+        in_catch: bool,
+        violations: Vec<LintViolation>,
+    }
+
+    impl<'a> FeLintVisitor<'a> {
+        fn push_at(&mut self, offset: u32, rule: &str, aliases: &[&str], diff_only: bool, msg: &str) {
+            let (line, _) = crate::common::byte_offset_to_line_col(self.source, offset as usize);
+            if diff_only {
+                if let Some(set) = self.added_lines {
+                    if !set.contains(&line) {
+                        return;
+                    }
+                }
+            }
+            let idx = line.saturating_sub(1);
+            let mut allow_names = Vec::with_capacity(1 + aliases.len());
+            allow_names.push(rule);
+            allow_names.extend_from_slice(aliases);
+            if has_cogain_allow_any(&self.lines, idx, &allow_names) {
+                return;
+            }
+            // Tôn trọng oxlint-disable-next-line / eslint-disable-next-line nếu có
+            if idx > 0
+                && (self.lines[idx - 1].contains("oxlint-disable")
+                    || self.lines[idx - 1].contains("eslint-disable"))
+            {
+                return;
+            }
+            self.violations.push(LintViolation {
+                rule: rule.to_string(),
+                file: self.rel.to_string(),
+                line,
+                message: msg.to_string(),
+            });
+        }
+    }
+
+    impl<'a> Visit<'a> for FeLintVisitor<'a> {
+        fn visit_import_declaration(&mut self, it: &oxc_ast::ast::ImportDeclaration<'a>) {
+            if let Some(spec) = it.source.value.as_str() {
+                if RESTRICTED_SHARED_BARRELS.contains(&spec) {
+                    self.push_at(
+                        it.span.start,
+                        "no-restricted-imports",
+                        &[],
+                        false,
+                        &format!("Import thẳng file định nghĩa, không qua barrel `{spec}`."),
+                    );
+                }
+                if !self.is_qr_component && (spec == "qrcode" || spec == "qrcode.react") {
+                    self.push_at(
+                        it.span.start,
+                        "no-restricted-imports",
+                        &[],
+                        false,
+                        "Dùng QrCode/QrCodeCanvas từ `@shared/components/qr-code` thay vì import trực tiếp `qrcode` / `qrcode.react`.",
+                    );
+                }
+                let is_type_only = it.import_kind == oxc_ast::ast::ImportOrExportKind::Type
+                    || it.specifiers.as_ref().is_some_and(|specs| {
+                        !specs.is_empty()
+                            && specs.iter().all(|s| match s {
+                                oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(sp) => {
+                                    sp.import_kind == oxc_ast::ast::ImportOrExportKind::Type
+                                }
+                                _ => false,
+                            })
+                    });
+                if !is_type_only && is_heavy_client_lib(spec) {
+                    self.push_at(
+                        it.span.start,
+                        "no-static-heavy-import",
+                        &["static-heavy-import"],
+                        true,
+                        &format!(
+                            "Không import tĩnh thư viện nặng `{spec}`; dùng `await import('{spec}')` trong handler hoặc `import type`."
+                        ),
+                    );
+                }
+                if !self.is_vite_lucide_exempt && spec == "lucide-react" {
+                    if let Some(specs) = &it.specifiers {
+                        let has_ns = specs.iter().any(|s| {
+                            matches!(s, oxc_ast::ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(_))
+                        });
+                        if has_ns {
+                            self.push_at(
+                                it.span.start,
+                                "no-restricted-syntax",
+                                &[],
+                                false,
+                                "Không dùng `import * as ... from 'lucide-react'` vì phá tree-shaking; import từng icon cụ thể.",
+                            );
+                        }
+                    }
+                }
+            }
+            walk::walk_import_declaration(self, it);
+        }
+
+        fn visit_ts_as_expression(&mut self, it: &oxc_ast::ast::TSAsExpression<'a>) {
+            let mut inner = &it.expression;
+            while let Expression::ParenthesizedExpression(p) = inner {
+                inner = &p.expression;
+            }
+            if let Expression::TSAsExpression(inner_as) = inner {
+                if matches!(inner_as.type_annotation, oxc_ast::ast::TSType::TSUnknownKeyword(_)) {
+                    self.push_at(
+                        it.span.start,
+                        "no-double-cast",
+                        &[],
+                        true,
+                        "Tránh ép kiểu `as unknown as`; dùng kiểu dữ liệu chính xác hoặc type guard.",
+                    );
+                }
+            }
+            walk::walk_ts_as_expression(self, it);
+        }
+
+        fn visit_ts_any_keyword(&mut self, it: &oxc_ast::ast::TSAnyKeyword) {
+            self.push_at(
+                it.span.start,
+                "no-explicit-any",
+                &[],
+                true,
+                "Tránh dùng `any` ở dòng mới thêm; dùng kiểu cụ thể hoặc `unknown`.",
+            );
+            walk::walk_ts_any_keyword(self, it);
+        }
+
+        fn visit_debugger_statement(&mut self, it: &oxc_ast::ast::DebuggerStatement) {
+            self.push_at(
+                it.span.start,
+                "no-debugger",
+                &[],
+                false,
+                "Cấm để lại `debugger;` trong mã sản phẩm.",
+            );
+            walk::walk_debugger_statement(self, it);
+        }
+
+        fn visit_catch_clause(&mut self, it: &oxc_ast::ast::CatchClause<'a>) {
+            let prev = self.in_catch;
+            self.in_catch = true;
+            walk::walk_catch_clause(self, it);
+            self.in_catch = prev;
+        }
+
+        fn visit_block_statement(&mut self, it: &oxc_ast::ast::BlockStatement<'a>) {
+            if it.body.is_empty() && !self.in_catch {
+                let raw = slice_span(self.source, it.span.start as usize, it.span.end as usize);
+                // Khối có comment giải thích bên trong không bị coi là rỗng
+                if !raw.contains("//") && !raw.contains("/*") {
+                    self.push_at(
+                        it.span.start,
+                        "no-empty",
+                        &[],
+                        false,
+                        "Cấm khối lệnh rỗng `{}` không có xử lý hoặc giải thích.",
+                    );
+                }
+            }
+            let prev = self.in_catch;
+            self.in_catch = false;
+            walk::walk_block_statement(self, it);
+            self.in_catch = prev;
+        }
+
+        fn visit_binary_expression(&mut self, it: &oxc_ast::ast::BinaryExpression<'a>) {
+            if matches!(it.operator, BinaryOperator::Equality | BinaryOperator::Inequality) {
+                let is_null_side = |e: &Expression<'a>| matches!(e, Expression::NullLiteral(_));
+                if !is_null_side(&it.left) && !is_null_side(&it.right) {
+                    self.push_at(
+                        it.span.start,
+                        "eqeqeq",
+                        &[],
+                        false,
+                        "Dùng so sánh chặt `===` / `!==` thay cho `==` / `!=` (chỉ miễn trừ so sánh với `null`).",
+                    );
+                }
+            }
+            walk::walk_binary_expression(self, it);
+        }
+
+        fn visit_call_expression(&mut self, it: &oxc_ast::ast::CallExpression<'a>) {
+            if let Expression::StaticMemberExpression(mem) = &it.callee {
+                let prop = mem.property.name.as_str();
+                // 1. no-console (chỉ cho info/warn/error; miễn e2e)
+                if !self.is_e2e {
+                    if let Expression::Identifier(obj) = &mem.object {
+                        if obj.name.as_str() == "console"
+                            && !matches!(prop, "info" | "warn" | "error")
+                        {
+                            self.push_at(
+                                it.span.start,
+                                "no-console",
+                                &[],
+                                false,
+                                &format!("Cấm `console.{prop}(...)` trong FE (chỉ cho phép `console.info/warn/error`)."),
+                            );
+                        }
+                    }
+                }
+                // 2. .uuid() bị cấm (dùng z.guid())
+                if prop == "uuid" {
+                    self.push_at(
+                        it.span.start,
+                        "no-restricted-syntax",
+                        &[],
+                        false,
+                        "Dùng `z.guid()` thay cho `.uuid()` để tương thích GUID .NET không chuẩn RFC.",
+                    );
+                }
+                // 3. .toISOString().slice(...) / .split(...) (diff-only giống fe-diff-rules.mjs)
+                if matches!(prop, "slice" | "split") {
+                    if let Expression::CallExpression(inner_call) = &mem.object {
+                        if let Expression::StaticMemberExpression(inner_mem) = &inner_call.callee {
+                            if inner_mem.property.name.as_str() == "toISOString" {
+                                self.push_at(
+                                    it.span.start,
+                                    "fe-utc-date-slice-in-vn-tz",
+                                    &["utc-date-slice"],
+                                    true,
+                                    "Cấm `.toISOString().slice/split` gây lệch -1 ngày ở múi giờ VN (UTC+7); dùng `toVietnamDateKey()` hoặc `// cogain-allow: utc-date-slice`.",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            walk::walk_call_expression(self, it);
+        }
+
+        fn visit_ts_enum_declaration(&mut self, it: &oxc_ast::ast::TSEnumDeclaration<'a>) {
+            let mut seen_vals: HashMap<String, String> = HashMap::new();
+            for m in &it.body.members {
+                let member_name = match &m.id {
+                    TSEnumMemberName::Identifier(id) => id.name.as_str().to_string(),
+                    TSEnumMemberName::String(s) => s.value.as_str().unwrap_or("").to_string(),
+                    _ => String::new(),
+                };
+                if let Some(init) = &m.initializer {
+                    let val_key = match init {
+                        Expression::NumericLiteral(n) => Some(format!("num:{}", n.raw.as_deref().unwrap_or(""))),
+                        Expression::StringLiteral(s) => s.value.as_str().map(|v| format!("str:{v}")),
+                        _ => None,
+                    };
+                    if let Some(k) = val_key {
+                        if let Some(prev) = seen_vals.insert(k.clone(), member_name.clone()) {
+                            self.push_at(
+                                m.span.start,
+                                "typescript/no-duplicate-enum-values",
+                                &[],
+                                false,
+                                &format!("Giá trị enum bị trùng giữa `{prev}` và `{member_name}` ({k})."),
+                            );
+                        }
+                    }
+                }
+            }
+            walk::walk_ts_enum_declaration(self, it);
+        }
+    }
+
+    let mut visitor = FeLintVisitor {
+        rel: rel_path,
+        source,
+        lines: source.lines().collect(),
+        added_lines,
+        is_e2e: lower.contains("/e2e/"),
+        is_qr_component: lower.ends_with("shared/components/qr-code.tsx"),
+        is_vite_lucide_exempt: lower.ends_with("frontend/shared/vite-dev-lucide.ts"),
+        in_catch: false,
+        violations: Vec::new(),
+    };
+    visitor.visit_program(&parsed.program);
+
+    // Khớp `no-lint-disable-comment` (commit `ccd403f379` trong `scripts/gate/fe-diff-rules.mjs`):
+    // Chặn thêm mới comment `eslint-disable` / `oxlint-disable` trên dòng mới thêm/sửa (giữ nguyên comment cũ).
+    static RE_LINT_DISABLE: OnceLock<Regex> = OnceLock::new();
+    let re_lint_disable = RE_LINT_DISABLE
+        .get_or_init(|| Regex::new(r"(?://|/\*)\s*(?:eslint|oxlint)-disable").unwrap());
+    for (idx, line_text) in source.lines().enumerate() {
+        let line_no = idx + 1;
+        if let Some(set) = added_lines {
+            if !set.contains(&line_no) {
+                continue;
+            }
+        }
+        if re_lint_disable.is_match(line_text) {
+            visitor.violations.push(LintViolation {
+                rule: "no-lint-disable-comment".to_string(),
+                file: rel_path.to_string(),
+                line: line_no,
+                message: "Cấm thêm comment `eslint-disable` / `oxlint-disable` để tắt rule (khớp `fe-diff-rules.mjs`); sửa code đạt chuẩn thay vì tắt lint.".to_string(),
+            });
+        }
+    }
+    visitor.violations
+}
+
+/// Lấy tập số dòng (1-based) mới thêm/sửa của từng tệp qua `git diff -U0` (khớp chế độ diff-only của `be-conventions.mjs` & `fe-diff-rules.mjs`).
+fn collect_added_line_numbers_by_file(
+    root: &Path,
+    base_ref: Option<&str>,
+    files: &[String],
+) -> HashMap<String, BTreeSet<usize>> {
+    let mut map: HashMap<String, BTreeSet<usize>> = HashMap::new();
+    let code_files: Vec<&String> = files
+        .iter()
+        .filter(|f| {
+            let low = f.to_ascii_lowercase();
+            low.ends_with(".cs") || low.ends_with(".ts") || low.ends_with(".tsx")
+        })
+        .collect();
+    if code_files.is_empty() {
+        return map;
+    }
+    let mut args: Vec<String> = vec!["diff".into(), "-U0".into(), "--no-color".into()];
+    if let Some(base) = base_ref {
+        args.push(base.to_string());
+    } else {
+        args.push("HEAD".into());
+    }
+    args.push("--".into());
+    for f in &code_files {
+        args.push((*f).clone());
+    }
+    let Ok(out) = Command::new("git").args(&args).current_dir(root).output() else {
+        return map;
+    };
+    if !out.status.success() {
+        return map;
+    }
+    static RE_HUNK: OnceLock<Regex> = OnceLock::new();
+    let re_hunk = RE_HUNK.get_or_init(|| Regex::new(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@").unwrap());
+
+    let mut cur_file: Option<String> = None;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some(rest) = line.strip_prefix("+++ b/") {
+            let f = rest.trim().to_string();
+            // Khởi tạo tập rỗng ngay cả với file chỉ xóa dòng để không kiểm nhầm dòng cũ
+            map.entry(f.clone()).or_default();
+            cur_file = Some(f);
+            continue;
+        }
+        if let Some(caps) = re_hunk.captures(line) {
+            if let Some(ref f) = cur_file {
+                let start: usize = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+                let count: usize = caps.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(1);
+                let entry = map.entry(f.clone()).or_default();
+                for ln in start..start.saturating_add(count) {
+                    if ln > 0 {
+                        entry.insert(ln);
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Kiểm tra 5 luật vệ sinh C# mới trên `origin/develop:scripts/gate/be-conventions.mjs` hoàn toàn bằng Rust thuần.
+/// Nếu `added_lines` là `Some(set)` thì chỉ kiểm dòng mới thêm/sửa (diff-only); nếu `None` (file mới untracked) thì kiểm toàn file.
+pub fn lint_be_source_lines(
+    rel_path: &str,
+    source: &str,
+    added_lines: Option<&BTreeSet<usize>>,
+) -> Vec<LintViolation> {
+    let mut violations = Vec::new();
+    let lower = rel_path.to_ascii_lowercase();
+    if lower.ends_with(".designer.cs")
+        || lower.ends_with("modelsnapshot.cs")
+        || lower.contains("/migrations/")
+        || rel_path.starts_with("backend/tests/")
+    {
+        return violations;
+    }
+    let basename = Path::new(rel_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    let console_allowed_file = basename == "Program.cs" || basename.ends_with("Seeder.cs");
+
+    let raw_lines: Vec<&str> = source.lines().collect();
+    let cleaned = strip_comments_and_string_contents(source);
+    let code_lines: Vec<&str> = cleaned.lines().collect();
+
+    static RE_SYNC_OVER_ASYNC: OnceLock<Regex> = OnceLock::new();
+    static RE_ASYNC_VOID: OnceLock<Regex> = OnceLock::new();
+    static RE_NEW_HTTP: OnceLock<Regex> = OnceLock::new();
+    static RE_CONSOLE_WRITE: OnceLock<Regex> = OnceLock::new();
+    static RE_CATCH_KW: OnceLock<Regex> = OnceLock::new();
+
+    let re_sync = RE_SYNC_OVER_ASYNC
+        .get_or_init(|| Regex::new(r"\.GetAwaiter\s*\(\s*\)\s*\.\s*GetResult\s*\(\s*\)|\.Wait\s*\(\s*\)").unwrap());
+    let re_async_void = RE_ASYNC_VOID.get_or_init(|| Regex::new(r"\basync\s+void\b").unwrap());
+    let re_new_http = RE_NEW_HTTP.get_or_init(|| Regex::new(r"\bnew\s+HttpClient\s*\(").unwrap());
+    let re_console = RE_CONSOLE_WRITE.get_or_init(|| Regex::new(r"\bConsole\s*\.\s*Write(?:Line)?\s*\(").unwrap());
+    let re_catch = RE_CATCH_KW.get_or_init(|| Regex::new(r"\bcatch\b").unwrap());
+
+    for (idx, code) in code_lines.iter().enumerate() {
+        let line_no = idx + 1;
+        if let Some(set) = added_lines {
+            if !set.contains(&line_no) {
+                continue;
+            }
+        }
+        let raw = raw_lines.get(idx).copied().unwrap_or("");
+
+        if re_sync.is_match(code) && !has_cogain_allow(&raw_lines, idx, "no-sync-over-async") {
+            violations.push(LintViolation {
+                rule: "no-sync-over-async".into(),
+                file: rel_path.into(),
+                line: line_no,
+                message: "Cấm `.Wait()` / `.GetAwaiter().GetResult()` (dễ deadlock); dùng `await` hoặc `// cogain-allow: no-sync-over-async (<lý do>)`.".into(),
+            });
+        }
+        if re_async_void.is_match(code)
+            && !code.contains("EventArgs")
+            && !has_cogain_allow(&raw_lines, idx, "no-async-void")
+        {
+            violations.push(LintViolation {
+                rule: "no-async-void".into(),
+                file: rel_path.into(),
+                line: line_no,
+                message: "Cấm `async void` (exception không bắt được); trả về `Task` (trừ `*EventArgs` hoặc `// cogain-allow: no-async-void`).".into(),
+            });
+        }
+        if re_new_http.is_match(code) && !has_cogain_allow(&raw_lines, idx, "no-new-httpclient") {
+            violations.push(LintViolation {
+                rule: "no-new-httpclient".into(),
+                file: rel_path.into(),
+                line: line_no,
+                message: "Cấm `new HttpClient(...)` (cạn socket); inject `IHttpClientFactory` hoặc typed client.".into(),
+            });
+        }
+        if !console_allowed_file
+            && re_console.is_match(code)
+            && !has_cogain_allow(&raw_lines, idx, "no-console-in-backend")
+        {
+            violations.push(LintViolation {
+                rule: "no-console-in-backend".into(),
+                file: rel_path.into(),
+                line: line_no,
+                message: "Cấm `Console.Write/WriteLine` trong backend; dùng `ILogger<T>`.".into(),
+            });
+        }
+        if re_catch.is_match(code)
+            && !raw.contains("//")
+            && !has_cogain_allow(&raw_lines, idx, "no-empty-catch")
+            && is_empty_cs_catch_block(&raw_lines, &code_lines, idx)
+        {
+            violations.push(LintViolation {
+                rule: "no-empty-catch".into(),
+                file: rel_path.into(),
+                line: line_no,
+                message: "Cấm khối `catch` rỗng nuốt lỗi; log qua `ILogger`, throw lại, hoặc ghi comment giải thích.".into(),
+            });
+        }
+    }
+    violations
+}
+
+fn is_empty_cs_catch_block(raw_lines: &[&str], code_lines: &[&str], start_idx: usize) -> bool {
+    let mut paren_depth = 0i32;
+    let mut brace_depth = 0i32;
+    let mut started = false;
+    let mut body = String::new();
+    for offset in 0..80usize {
+        let idx = start_idx + offset;
+        if idx >= raw_lines.len() || idx >= code_lines.len() {
+            return false;
+        }
+        let raw = raw_lines[idx];
+        let code = code_lines[idx];
+        let mut start_col = 0usize;
+        if offset == 0 {
+            if let Some(pos) = code.find("catch") {
+                start_col = pos + "catch".len();
+            }
+        }
+        let raw_chars: Vec<char> = raw.chars().collect();
+        let code_chars: Vec<char> = code.chars().collect();
+        for c_idx in start_col..raw_chars.len().max(code_chars.len()) {
+            let code_ch = code_chars.get(c_idx).copied().unwrap_or(' ');
+            let raw_ch = raw_chars.get(c_idx).copied().unwrap_or(' ');
+            if !started {
+                if code_ch == '(' {
+                    paren_depth += 1;
+                } else if code_ch == ')' {
+                    paren_depth -= 1;
+                } else if code_ch == '{' && paren_depth == 0 {
+                    started = true;
+                    brace_depth = 1;
+                }
+                continue;
+            }
+            if code_ch == '{' {
+                brace_depth += 1;
+            } else if code_ch == '}' {
+                brace_depth -= 1;
+                if brace_depth == 0 {
+                    return body.trim().is_empty();
+                }
+            }
+            body.push(raw_ch);
+        }
+        if started {
+            body.push('\n');
+        }
+    }
+    false
+}
+
+/// Chạy Native Rust Lint Gate song song (`rayon`) trên tập tệp thay đổi (0 Node spawn, `< 15 ms`).
+pub fn run_native_lint_gate(
+    root: &Path,
+    files: &[String],
+    base_ref: Option<&str>,
+) -> NativeLintReport {
+    let t0 = Instant::now();
+    let added_map = collect_added_line_numbers_by_file(root, base_ref, files);
+
+    let per_file_violations: Vec<Vec<LintViolation>> = files
+        .par_iter()
+        .filter_map(|rel| {
+            let abs = root.join(rel);
+            let content = fs::read_to_string(&abs).ok()?;
+            let low = rel.to_ascii_lowercase();
+            if low.ends_with(".ts") || low.ends_with(".tsx") {
+                let added = added_map.get(rel);
+                Some(lint_fe_source_ast(rel, &content, added))
+            } else if low.ends_with(".cs") {
+                let added = added_map.get(rel);
+                Some(lint_be_source_lines(rel, &content, added))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let mut violations: Vec<LintViolation> = per_file_violations.into_iter().flatten().collect();
+    violations.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
+    NativeLintReport {
+        elapsed_ms: t0.elapsed().as_millis(),
+        files_checked: files.len(),
+        violations,
+    }
+}
+
+pub fn run_lint_gate_cli(args: &[String]) -> i32 {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "cogain-fast check lint - Cổng kiểm tra chuẩn develop thuần Rust (oxc_parser + rayon, 0 Node spawn, <15ms)\n\nCách dùng:\n  cogain-fast check lint [--base <ref>] [--files <f1,f2>] [--json]"
+        );
+        return EXIT_OK;
+    }
+    let as_json = args.iter().any(|a| a == "--json");
+    let mut base_ref: Option<String> = None;
+    let mut files_arg: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--base" if i + 1 < args.len() => {
+                i += 1;
+                base_ref = Some(args[i].clone());
+            }
+            "--files" if i + 1 < args.len() => {
+                i += 1;
+                files_arg.extend(
+                    args[i]
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                );
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let root = match resolve_target_root(None) {
+        Ok(r) => r,
+        Err((msg, _)) => {
+            eprintln!("{msg}");
+            return EXIT_FAIL;
+        }
+    };
+    let targets = if files_arg.is_empty() {
+        collect_git_changed_code_files(&root)
+    } else {
+        files_arg
+    };
+    let report = run_native_lint_gate(&root, &targets, base_ref.as_deref());
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    } else if report.violations.is_empty() {
+        println!(
+            "⚡ Rust Lint-Gate PASS ({}ms, {} tệp, 0 Node spawn).",
+            report.elapsed_ms, report.files_checked
+        );
+    } else {
+        println!(
+            "✖ Rust Lint-Gate phát hiện {} vi phạm ({}ms, {} tệp):",
+            report.violations.len(),
+            report.elapsed_ms,
+            report.files_checked
+        );
+        for v in &report.violations {
+            println!("  - [{}] {}:{} - {}", v.rule, v.file, v.line, v.message);
+        }
+    }
+    if report.violations.is_empty() {
+        EXIT_OK
+    } else {
+        EXIT_FAIL
+    }
+}
+
+// =============================================================================
+// 5. Upstream Rule & Gate Watchdog (`cogain-fast check rules` + Hook Auto-Notice)
+//    Bám trực tiếp Git blob SHA của `docs/coding-rules.md`, `frontend/.oxlintrc.json`,
+//    `scripts/gate/**`, `.gitlab/ci/{lint-gate,build-backend,build-frontend}.yml`,
+//    `.husky/pre-commit` trên `origin/develop` (<10ms, 0 Node spawn, 0 mạng mặc định).
+// =============================================================================
+
+pub const UPSTREAM_RULE_BASELINE_REL: &str = ".agent/contracts/upstream-rule-baseline.json";
+
+pub const DEFAULT_WATCHED_RULE_PATHS: &[&str] = &[
+    "docs/coding-rules.md",
+    "frontend/.oxlintrc.json",
+    "scripts/gate",
+    ".gitlab/ci/lint-gate.yml",
+    ".gitlab/ci/build-backend.yml",
+    ".gitlab/ci/build-frontend.yml",
+    ".husky/pre-commit",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpstreamRuleBaseline {
+    pub schema_version: u32,
+    #[serde(rename = "ref")]
+    pub git_ref: String,
+    pub synced_commit: String,
+    pub synced_at: String,
+    pub watched_paths: Vec<String>,
+    pub files: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpstreamRuleCommit {
+    pub sha: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpstreamRuleDriftReport {
+    pub status: String, // "synced" | "drifted" | "uninitialized"
+    pub elapsed_ms: u128,
+    #[serde(rename = "ref")]
+    pub git_ref: String,
+    pub current_commit: String,
+    pub synced_commit: Option<String>,
+    pub added: Vec<String>,
+    pub modified: Vec<String>,
+    pub removed: Vec<String>,
+    pub commits: Vec<UpstreamRuleCommit>,
+    pub tracked_files: usize,
+}
+
+impl UpstreamRuleDriftReport {
+    pub fn has_drift(&self) -> bool {
+        self.status != "synced"
+    }
+
+    pub fn changed_files(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        out.extend(self.added.iter().cloned());
+        out.extend(self.modified.iter().cloned());
+        out.extend(self.removed.iter().cloned());
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+fn resolve_upstream_rule_ref(root: &Path, ref_override: Option<&str>) -> Result<(String, String), String> {
+    let candidates: Vec<String> = if let Some(r) = ref_override {
+        vec![r.to_string()]
+    } else {
+        vec![
+            "origin/develop".to_string(),
+            "develop".to_string(),
+            "HEAD".to_string(),
+        ]
+    };
+    for cand in candidates {
+        let Ok(out) = Command::new("git")
+            .args(["rev-parse", "--verify", &format!("{cand}^{{commit}}")])
+            .current_dir(root)
+            .output()
+        else {
+            continue;
+        };
+        if out.status.success() {
+            let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !sha.is_empty() {
+                return Ok((cand, sha));
+            }
+        }
+    }
+    Err("Không phân giải được ref Git nguồn (origin/develop, develop hoặc HEAD).".to_string())
+}
+
+fn git_ls_tree_blobs(
+    root: &Path,
+    git_ref: &str,
+    watched_paths: &[String],
+) -> Result<BTreeMap<String, String>, String> {
+    let mut args: Vec<String> = vec![
+        "-c".into(),
+        "core.quotepath=false".into(),
+        "ls-tree".into(),
+        "-r".into(),
+        git_ref.to_string(),
+        "--".into(),
+    ];
+    args.extend(watched_paths.iter().cloned());
+    let out = Command::new("git")
+        .args(&args)
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("Không chạy được git ls-tree: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git ls-tree thất bại cho `{git_ref}`: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let mut map = BTreeMap::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        // Format: "<mode> <type> <sha>\t<path>"
+        let Some((meta, path)) = line.split_once('\t') else {
+            continue;
+        };
+        let parts: Vec<&str> = meta.split_whitespace().collect();
+        if parts.len() >= 3 && parts[1] == "blob" {
+            let p = path.trim();
+            // Bỏ qua thư mục __tests__ nếu muốn giảm nhiễu? Không: giữ cả test vì test phản ánh rule mới, chỉ bỏ Dockerfile ảnh CI nếu vô tình lọt.
+            map.insert(p.to_string(), parts[2].to_string());
+        }
+    }
+    Ok(map)
+}
+
+fn git_log_rule_commits(
+    root: &Path,
+    from_sha: &str,
+    to_ref: &str,
+    changed_files: &[String],
+) -> Vec<UpstreamRuleCommit> {
+    if from_sha.is_empty() || changed_files.is_empty() {
+        return Vec::new();
+    }
+    let range = format!("{from_sha}..{to_ref}");
+    let mut args: Vec<String> = vec![
+        "-c".into(),
+        "core.quotepath=false".into(),
+        "log".into(),
+        "--no-merges".into(),
+        "-n".into(),
+        "12".into(),
+        "--format=%h\t%s".into(),
+        range,
+        "--".into(),
+    ];
+    args.extend(changed_files.iter().cloned());
+    let Ok(out) = Command::new("git").args(&args).current_dir(root).output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (sha, subject) = l.split_once('\t')?;
+            Some(UpstreamRuleCommit {
+                sha: sha.trim().to_string(),
+                subject: subject.trim().to_string(),
+            })
+        })
+        .collect()
+}
+
+pub fn diff_rule_snapshots(
+    baseline: &BTreeMap<String, String>,
+    current: &BTreeMap<String, String>,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut added = Vec::new();
+    let mut modified = Vec::new();
+    let mut removed = Vec::new();
+    for (k, cur_sha) in current {
+        match baseline.get(k) {
+            None => added.push(k.clone()),
+            Some(old_sha) if old_sha != cur_sha => modified.push(k.clone()),
+            _ => {}
+        }
+    }
+    for k in baseline.keys() {
+        if !current.contains_key(k) {
+            removed.push(k.clone());
+        }
+    }
+    (added, modified, removed)
+}
+
+pub fn load_upstream_rule_baseline(root: &Path) -> Option<UpstreamRuleBaseline> {
+    let p = root.join(UPSTREAM_RULE_BASELINE_REL);
+    let raw = fs::read_to_string(p).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn inspect_upstream_rule_drift(
+    root: &Path,
+    ref_override: Option<&str>,
+    do_fetch: bool,
+) -> Result<UpstreamRuleDriftReport, String> {
+    let t0 = Instant::now();
+    if do_fetch {
+        let _ = Command::new("git")
+            .args(["fetch", "origin", "develop", "--quiet"])
+            .current_dir(root)
+            .output();
+    }
+    let baseline = load_upstream_rule_baseline(root);
+    let watched_paths: Vec<String> = baseline
+        .as_ref()
+        .filter(|b| !b.watched_paths.is_empty())
+        .map(|b| b.watched_paths.clone())
+        .unwrap_or_else(|| {
+            DEFAULT_WATCHED_RULE_PATHS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect()
+        });
+    let eff_ref = ref_override.or_else(|| baseline.as_ref().map(|b| b.git_ref.as_str()));
+    let (resolved_ref, current_commit) = resolve_upstream_rule_ref(root, eff_ref)?;
+    let current_files = git_ls_tree_blobs(root, &resolved_ref, &watched_paths)?;
+
+    let Some(base) = baseline else {
+        let added: Vec<String> = current_files.keys().cloned().collect();
+        return Ok(UpstreamRuleDriftReport {
+            status: "uninitialized".to_string(),
+            elapsed_ms: t0.elapsed().as_millis(),
+            git_ref: resolved_ref,
+            current_commit,
+            synced_commit: None,
+            added,
+            modified: Vec::new(),
+            removed: Vec::new(),
+            commits: Vec::new(),
+            tracked_files: current_files.len(),
+        });
+    };
+
+    let (added, modified, removed) = diff_rule_snapshots(&base.files, &current_files);
+    let has_changes = !added.is_empty() || !modified.is_empty() || !removed.is_empty();
+    let commits = if has_changes {
+        let mut cf = Vec::new();
+        cf.extend(added.iter().cloned());
+        cf.extend(modified.iter().cloned());
+        cf.extend(removed.iter().cloned());
+        git_log_rule_commits(root, &base.synced_commit, &resolved_ref, &cf)
+    } else {
+        Vec::new()
+    };
+    Ok(UpstreamRuleDriftReport {
+        status: if has_changes { "drifted" } else { "synced" }.to_string(),
+        elapsed_ms: t0.elapsed().as_millis(),
+        git_ref: resolved_ref,
+        current_commit,
+        synced_commit: Some(base.synced_commit),
+        added,
+        modified,
+        removed,
+        commits,
+        tracked_files: current_files.len(),
+    })
+}
+
+pub fn ack_upstream_rule_baseline(
+    root: &Path,
+    ref_override: Option<&str>,
+) -> Result<UpstreamRuleBaseline, String> {
+    let existing = load_upstream_rule_baseline(root);
+    let watched_paths: Vec<String> = existing
+        .as_ref()
+        .filter(|b| !b.watched_paths.is_empty())
+        .map(|b| b.watched_paths.clone())
+        .unwrap_or_else(|| {
+            DEFAULT_WATCHED_RULE_PATHS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect()
+        });
+    let (resolved_ref, current_commit) = resolve_upstream_rule_ref(root, ref_override)?;
+    let files = git_ls_tree_blobs(root, &resolved_ref, &watched_paths)?;
+    let baseline = UpstreamRuleBaseline {
+        schema_version: 1,
+        git_ref: resolved_ref,
+        synced_commit: current_commit,
+        synced_at: crate::common::now_iso_utc(),
+        watched_paths,
+        files,
+    };
+    let out_path = root.join(UPSTREAM_RULE_BASELINE_REL);
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Không tạo được thư mục contracts: {e}"))?;
+    }
+    let body = serde_json::to_string_pretty(&baseline)
+        .map_err(|e| format!("Serialize upstream-rule-baseline thất bại: {e}"))?;
+    let tmp = out_path.with_extension("json.tmp");
+    fs::write(&tmp, format!("{body}\n"))
+        .map_err(|e| format!("Ghi tạm baseline thất bại: {e}"))?;
+    fs::rename(&tmp, &out_path).map_err(|e| format!("Lưu baseline thất bại: {e}"))?;
+    Ok(baseline)
+}
+
+/// Tạo thông báo gọn cho hook AGY/Claude/OMP khi phát hiện rule/gate gốc trên Git có thay đổi.
+/// Trả về `Some((fingerprint, notice_text))` chỉ khi có drift; `None` khi đã đồng bộ 100% (<10ms, 0 nhiễu).
+pub fn maybe_upstream_rule_drift_notice(root: &Path) -> Option<(String, String)> {
+    let rep = inspect_upstream_rule_drift(root, None, false).ok()?;
+    if !rep.has_drift() {
+        return None;
+    }
+    let cur_short = &rep.current_commit[..rep.current_commit.len().min(10)];
+    let base_short = rep
+        .synced_commit
+        .as_deref()
+        .map(|s| &s[..s.len().min(10)])
+        .unwrap_or("none");
+    let fingerprint = format!("{}:{}:{}", rep.status, base_short, cur_short);
+    let mut lines = Vec::new();
+    if rep.status == "uninitialized" {
+        lines.push(format!(
+            "[UPSTREAM-RULE-DRIFT] Chưa khởi tạo mốc đồng bộ `{UPSTREAM_RULE_BASELINE_REL}` (đang thấy {} tệp rule/gate tại `{}` @ `{cur_short}`).",
+            rep.tracked_files, rep.git_ref
+        ));
+    } else {
+        let total = rep.added.len() + rep.modified.len() + rep.removed.len();
+        lines.push(format!(
+            "[UPSTREAM-RULE-DRIFT] `{}` (`{cur_short}`) có {total} tệp rule/gate gốc thay đổi kể từ mốc `{base_short}` ({}ms):",
+            rep.git_ref, rep.elapsed_ms
+        ));
+        for f in rep.added.iter().take(6) {
+            lines.push(format!("  + {f}"));
+        }
+        for f in rep.modified.iter().take(6) {
+            lines.push(format!("  ~ {f}"));
+        }
+        for f in rep.removed.iter().take(6) {
+            lines.push(format!("  - {f}"));
+        }
+        if !rep.commits.is_empty() {
+            lines.push("  Commits mới:".to_string());
+            for c in rep.commits.iter().take(4) {
+                lines.push(format!("    * {} {}", c.sha, c.subject));
+            }
+        }
+    }
+    lines.push(
+        "  Hành động: chạy `cogain-fast check rules --diff` để đối chiếu rule mới vào bộ Rust/rules rồi chạy `cogain-fast check rules --ack`.".to_string(),
+    );
+    Some((fingerprint, lines.join("\n")))
+}
+
+pub fn run_rules_watch_cli(args: &[String]) -> i32 {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "cogain-fast check rules - Bám thay đổi file rule & gate gốc trên Git (docs/coding-rules.md, .oxlintrc.json, scripts/gate/**, .gitlab/ci/*, .husky/*)\n\nCách dùng:\n  cogain-fast check rules [--ref <git-ref>] [--fetch] [--diff] [--json]\n  cogain-fast check rules --ack [--ref <git-ref>] [--fetch]"
+        );
+        return EXIT_OK;
+    }
+    let as_json = args.iter().any(|a| a == "--json");
+    let do_fetch = args.iter().any(|a| a == "--fetch");
+    let show_diff = args.iter().any(|a| a == "--diff");
+    let do_ack = args.iter().any(|a| a == "--ack");
+    let mut ref_override: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        if args[i] == "--ref" && i + 1 < args.len() {
+            i += 1;
+            ref_override = Some(args[i].clone());
+        }
+        i += 1;
+    }
+    let root = match resolve_target_root(None) {
+        Ok(r) => r,
+        Err((msg, _)) => {
+            eprintln!("{msg}");
+            return EXIT_FAIL;
+        }
+    };
+    if do_ack {
+        if do_fetch {
+            let _ = Command::new("git")
+                .args(["fetch", "origin", "develop", "--quiet"])
+                .current_dir(&root)
+                .output();
+        }
+        match ack_upstream_rule_baseline(&root, ref_override.as_deref()) {
+            Ok(base) => {
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&base).unwrap_or_default());
+                } else {
+                    let short = &base.synced_commit[..base.synced_commit.len().min(10)];
+                    println!(
+                        "✓ Đã đóng mốc đồng bộ rule gốc tại `{}` (`{short}`, {} tệp) -> `{UPSTREAM_RULE_BASELINE_REL}`.",
+                        base.git_ref,
+                        base.files.len()
+                    );
+                }
+                return EXIT_OK;
+            }
+            Err(e) => {
+                eprintln!("✖ {e}");
+                return EXIT_FAIL;
+            }
+        }
+    }
+
+    let report = match inspect_upstream_rule_drift(&root, ref_override.as_deref(), do_fetch) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("✖ {e}");
+            return EXIT_FAIL;
+        }
+    };
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        return if report.has_drift() { EXIT_FAIL } else { EXIT_OK };
+    }
+
+    let cur_short = &report.current_commit[..report.current_commit.len().min(10)];
+    if !report.has_drift() {
+        println!(
+            "⚡ Upstream Rules SYNCED ({}ms): `{}` (`{cur_short}`) khớp 100% mốc `{UPSTREAM_RULE_BASELINE_REL}` ({} tệp).",
+            report.elapsed_ms, report.git_ref, report.tracked_files
+        );
+        return EXIT_OK;
+    }
+
+    let base_short = report
+        .synced_commit
+        .as_deref()
+        .map(|s| &s[..s.len().min(10)])
+        .unwrap_or("chưa có mốc");
+    println!(
+        "⚠ Upstream Rules DRIFT ({}ms): `{}` (`{cur_short}`) lệch mốc `{base_short}` ({} thêm, {} sửa, {} xóa):",
+        report.elapsed_ms,
+        report.git_ref,
+        report.added.len(),
+        report.modified.len(),
+        report.removed.len()
+    );
+    for f in &report.added {
+        println!("  + {f}");
+    }
+    for f in &report.modified {
+        println!("  ~ {f}");
+    }
+    for f in &report.removed {
+        println!("  - {f}");
+    }
+    if !report.commits.is_empty() {
+        println!("  Commits liên quan:");
+        for c in &report.commits {
+            println!("    * {} {}", c.sha, c.subject);
+        }
+    }
+    if show_diff {
+        if let Some(ref synced) = report.synced_commit {
+            let changed = report.changed_files();
+            if !changed.is_empty() {
+                let mut diff_args: Vec<String> = vec![
+                    "-c".into(),
+                    "core.quotepath=false".into(),
+                    "diff".into(),
+                    "--stat".into(),
+                    "-U1".into(),
+                    synced.clone(),
+                    report.git_ref.clone(),
+                    "--".into(),
+                ];
+                diff_args.extend(changed);
+                if let Ok(out) = Command::new("git").args(&diff_args).current_dir(&root).output() {
+                    if out.status.success() {
+                        let text = String::from_utf8_lossy(&out.stdout);
+                        let lines: Vec<&str> = text.lines().collect();
+                        println!("\n--- DIFF ({base_short}..{cur_short}) ---");
+                        for l in lines.iter().take(180) {
+                            println!("{l}");
+                        }
+                        if lines.len() > 180 {
+                            println!(
+                                "... (+{} dòng khác; chạy `git diff {base_short}..{} -- docs/coding-rules.md scripts/gate frontend/.oxlintrc.json .gitlab/ci` để xem đủ)",
+                                lines.len() - 180,
+                                report.git_ref
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "  Bước tiếp theo: đồng bộ rule mới vào `intel_engine.rs` + `.agent/rules/references/`, sau đó chạy `cogain-fast check rules --ack`."
+    );
+    EXIT_FAIL
 }
 
 #[cfg(test)]
@@ -1676,5 +2951,166 @@ public class LaborOrderService
             "Must catch unflushed tracker update P0: {:?}",
             f3
         );
+    }
+
+    #[test]
+    fn native_rust_lint_gate_matches_develop_fe_and_be_rules_with_allow_directives() {
+        // 1. FE AST rules (khớp frontend/.oxlintrc.json trên origin/develop)
+        let bad_fe = r#"
+import { Button } from '@shared/components';
+import QRCode from 'qrcode';
+import * as Icons from 'lucide-react';
+import * as XLSX from 'xlsx';
+import type { WorkBook } from 'xlsx';
+import { z } from 'zod';
+
+enum EBad { A = 1, B = 1 }
+export function demo(x: any, d: Date) {
+  console.log(x, XLSX, x as unknown as string);
+  console.warn('allowed');
+  debugger;
+  if (x == 2) {}
+  if (x == null) { console.info('null eq allowed'); }
+  const s = z.string().uuid();
+  const k = d.toISOString().slice(0, 10);
+  // cogain-allow: utc-date-slice (kiểm thử ngày UTC cố định)
+  const kOk = d.toISOString().slice(0, 10);
+  return { Button, QRCode, Icons, EBad, s, k, kOk } as unknown as WorkBook;
+}
+"#;
+        let fe_v = lint_fe_source_ast("frontend/hrm/src/demo.tsx", bad_fe, None);
+        let fe_rules: BTreeSet<&str> = fe_v.iter().map(|v| v.rule.as_str()).collect();
+        for expected in [
+            "no-restricted-imports",
+            "no-restricted-syntax",
+            "no-static-heavy-import",
+            "no-explicit-any",
+            "no-double-cast",
+            "typescript/no-duplicate-enum-values",
+            "no-console",
+            "no-debugger",
+            "no-empty",
+            "eqeqeq",
+            "fe-utc-date-slice-in-vn-tz",
+        ] {
+            assert!(
+                fe_rules.contains(expected),
+                "Missing expected FE lint rule '{expected}'; got: {:?}",
+                fe_v
+            );
+        }
+        // `// cogain-allow:` đã bị tắt toàn repo (ccd403f379): cả 2 dòng toISOString().slice đều phải bị báo lỗi
+        assert_eq!(
+            fe_v.iter().filter(|v| v.rule == "fe-utc-date-slice-in-vn-tz").count(),
+            2
+        );
+        // `no-lint-disable-comment`: chặn comment eslint-disable / oxlint-disable trên dòng mới thêm
+        let disable_fe = "// oxlint-disable-next-line no-console\nconsole.log('x');\n/* eslint-disable no-empty */\n";
+        let disable_v = lint_fe_source_ast("frontend/hrm/src/dis.ts", disable_fe, None);
+        assert_eq!(
+            disable_v.iter().filter(|v| v.rule == "no-lint-disable-comment").count(),
+            2,
+            "Expected 2 no-lint-disable-comment violations; got: {:?}",
+            disable_v
+        );
+        // Comment lint-disable cũ ngoài diff không bị báo khi added_lines chỉ chứa dòng 2
+        let only_line2: BTreeSet<usize> = [2usize].into_iter().collect();
+        let disable_diff = lint_fe_source_ast("frontend/hrm/src/dis.ts", disable_fe, Some(&only_line2));
+        assert_eq!(
+            disable_diff.iter().filter(|v| v.rule == "no-lint-disable-comment").count(),
+            0,
+            "Untouched legacy lint-disable comments must not fail diff-only check"
+        );
+        // `import type { WorkBook } from 'xlsx'` không bị tính lỗi static-heavy-import (chỉ 1 lỗi từ `import * as XLSX`)
+        assert_eq!(
+            fe_v.iter().filter(|v| v.rule == "no-static-heavy-import").count(),
+            1
+        );
+        // Diff-only: khi added_lines rỗng (chỉ xóa dòng), luật diff-only không báo lỗi cũ
+        let empty_diff = BTreeSet::new();
+        let fe_diff_empty = lint_fe_source_ast("frontend/hrm/src/demo.tsx", bad_fe, Some(&empty_diff));
+        assert!(
+            fe_diff_empty
+                .iter()
+                .all(|v| !matches!(
+                    v.rule.as_str(),
+                    "no-explicit-any" | "no-double-cast" | "no-static-heavy-import" | "fe-utc-date-slice-in-vn-tz" | "no-lint-disable-comment"
+                )),
+            "Diff-only FE rules must not fire when added_lines is empty: {:?}",
+            fe_diff_empty
+        );
+        // Exemption: shared/components/qr-code.tsx được phép import qrcode
+        let qr_ok = lint_fe_source_ast(
+            "frontend/shared/components/qr-code.tsx",
+            "import QRCode from 'qrcode';\nexport const q = QRCode;\n",
+            None,
+        );
+        assert!(qr_ok.is_empty(), "qr-code.tsx must be exempt from qrcode import restriction: {:?}", qr_ok);
+
+        // 2. BE 5 new hygiene rules (khớp scripts/gate/be-conventions.mjs trên origin/develop)
+        let bad_be = r#"
+public class DemoService
+{
+    public async void FireAndForget() { }
+    public void OnEvent(object s, EventArgs e) { }
+    public void BadSync(Task t)
+    {
+        t.Wait();
+        var client = new HttpClient();
+        Console.WriteLine(client);
+        try { } catch (Exception) { }
+        try { } catch (Exception) { /* giải thích hợp lệ */ }
+        // cogain-allow: no-sync-over-async (khởi động đồng bộ)
+        t.GetAwaiter().GetResult();
+    }
+}
+"#;
+        let be_v = lint_be_source_lines("backend/src/Services/HR/DemoService.cs", bad_be, None);
+        let be_rules: BTreeSet<&str> = be_v.iter().map(|v| v.rule.as_str()).collect();
+        for expected in [
+            "no-async-void",
+            "no-sync-over-async",
+            "no-new-httpclient",
+            "no-console-in-backend",
+            "no-empty-catch",
+        ] {
+            assert!(
+                be_rules.contains(expected),
+                "Missing expected BE lint rule '{expected}'; got: {:?}",
+                be_v
+            );
+        }
+        // `// cogain-allow:` đã tắt toàn repo (ccd403f379) -> cả t.Wait() và t.GetAwaiter().GetResult() đều bị báo (2 lỗi)
+        assert_eq!(
+            be_v.iter().filter(|v| v.rule == "no-sync-over-async").count(),
+            2
+        );
+        // Catch có comment giải thích không bị báo lỗi (chỉ đúng 1 lỗi no-empty-catch)
+        assert_eq!(
+            be_v.iter().filter(|v| v.rule == "no-empty-catch").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn upstream_rule_watchdog_detects_added_modified_and_removed_blobs() {
+        let mut base = BTreeMap::new();
+        base.insert("docs/coding-rules.md".to_string(), "aaa111".to_string());
+        base.insert("frontend/.oxlintrc.json".to_string(), "bbb222".to_string());
+        base.insert("scripts/gate/old.mjs".to_string(), "ccc333".to_string());
+
+        // 1. Khớp hoàn toàn
+        let (a0, m0, r0) = diff_rule_snapshots(&base, &base);
+        assert!(a0.is_empty() && m0.is_empty() && r0.is_empty());
+
+        // 2. Có thêm, sửa, xóa
+        let mut cur = BTreeMap::new();
+        cur.insert("docs/coding-rules.md".to_string(), "aaa999".to_string());
+        cur.insert("frontend/.oxlintrc.json".to_string(), "bbb222".to_string());
+        cur.insert("scripts/gate/new-rule.mjs".to_string(), "ddd444".to_string());
+        let (added, modified, removed) = diff_rule_snapshots(&base, &cur);
+        assert_eq!(added, vec!["scripts/gate/new-rule.mjs".to_string()]);
+        assert_eq!(modified, vec!["docs/coding-rules.md".to_string()]);
+        assert_eq!(removed, vec!["scripts/gate/old.mjs".to_string()]);
     }
 }

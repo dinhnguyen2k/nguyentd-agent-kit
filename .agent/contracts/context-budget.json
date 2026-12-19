@@ -55,11 +55,52 @@
     ".planning/codebase/STACK.md"
   ],
   "limits": {
-    "entrypoint_max_bytes": 12000,
+    "entrypoint_max_bytes": 13000,
     "profile_max_bytes": 3200,
-    "fast_max_estimated_tokens": 3800,
+    "fast_max_estimated_tokens": 4100,
     "standard_max_estimated_tokens": 4500,
     "effective_standard_max_estimated_tokens": 5500,
     "governed_core_max_estimated_tokens": 11500
+  },
+  "required_anchors": {
+    "AGENTS.md": [
+      "tra `.agent/workflows/README.md` nếu thiếu",
+      "[--impact|--early-cutoff]",
+      "Salsa Early Cutoff",
+      "check fe|be|i18n|system",
+      "HTTP probe",
+      "ocelot-keys|service-versions",
+      "xác thực chứng chỉ",
+      ".planning/codebase/",
+      "CONCERNS",
+      ".agent/skills/research/SKILL.md",
+      "cogain-fast test-be",
+      "KHÔNG trả mã"
+    ],
+    ".agent/rules/GEMINI.md": [
+      "Trước khi mở đọc nhiều tệp hoặc giao việc",
+      "Blast-Radius P0"
+    ],
+    ".agent/harness/omp/rules/omp-routing.md": [
+      "Blast-Radius P0",
+      "-nodeReuse:false",
+      "giao việc"
+    ],
+    ".agent/harness/omp/agents/backend-specialist.md": [
+      "LSP: error/timeout -> fast-build.sh",
+      "-nodeReuse:false"
+    ],
+    ".agent/harness/omp/agents/frontend-specialist.md": [
+      "LSP: error/timeout -> fast-check"
+    ],
+    ".agent/harness/omp/agents/researcher.md": [
+      "cogain-fast slice"
+    ],
+    ".agent/harness/agy/agents/frontend-specialist.md": [
+      ">= 3"
+    ],
+    ".agent/harness/agy/agents/backend-specialist.md": [
+      ">= 3"
+    ]
   }
 }

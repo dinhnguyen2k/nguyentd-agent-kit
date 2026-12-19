@@ -181,6 +181,58 @@ fn locale_json(file: &str) -> bool {
     file.ends_with(".json") && (file.contains("/locales/en/") || file.contains("/locales/vi/"))
 }
 
+/// Nguồn sự thật duy nhất cho mẫu loại trừ tệp test frontend cục bộ trong `.git/info/exclude`.
+pub(crate) const LOCAL_FRONTEND_TEST_EXCLUDES: &[&str] = &[
+    "frontend/**/*.test.*",
+    "frontend/**/*.spec.*",
+    "frontend/**/*.e2e.*",
+    "frontend/**/test.tsx",
+    "frontend/**/__tests__/",
+];
+
+pub(crate) fn is_local_frontend_test_path(file: &str) -> bool {
+    let normalized = file.trim_start_matches("./").replace('\\', "/");
+    let lower = normalized.to_ascii_lowercase();
+    if !lower.starts_with("frontend/") {
+        return false;
+    }
+    let file_name = lower.rsplit('/').next().unwrap_or("");
+    lower.contains("/__tests__/")
+        || lower.contains("/__mocks__/")
+        || file_name == "test.tsx"
+        || file_name.contains(".test.")
+        || file_name.contains(".spec.")
+        || file_name.contains(".e2e.")
+}
+
+fn find_blocked_staged_local_frontend_tests<'a>(entries: &'a [StagedPath]) -> Vec<&'a str> {
+    entries
+        .iter()
+        .filter(|entry| entry.status == "A" && is_local_frontend_test_path(&entry.path))
+        .map(|entry| entry.path.as_str())
+        .collect()
+}
+
+fn local_frontend_test_staged(entries: &[StagedPath]) -> bool {
+    if std::env::var("COGAIN_ALLOW_PUBLIC_FRONTEND_TESTS").as_deref() == Ok("1") {
+        return true;
+    }
+    let blocked = find_blocked_staged_local_frontend_tests(entries);
+    if blocked.is_empty() {
+        return true;
+    }
+    for path in &blocked {
+        eprintln!(
+            "[local-test-guard] Chặn commit tệp test frontend cục bộ mới '{path}' (chỉ dùng kiểm tra local, không đẩy lên nhánh)."
+        );
+    }
+    eprintln!(
+        "[local-test-guard] Gỡ khỏi staging: git reset HEAD -- {} (nếu thật sự muốn public test lên nhánh, chạy lại với COGAIN_ALLOW_PUBLIC_FRONTEND_TESTS=1).",
+        blocked.join(" ")
+    );
+    false
+}
+
 fn is_test_or_story_file(file: &str) -> bool {
     let lower = file.to_ascii_lowercase();
     lower.ends_with(".d.ts")
@@ -455,6 +507,7 @@ fn pre_commit(args: &[String]) -> Result<bool, String> {
     let index = Reader::new(&root, Snapshot::Git(""), &blobs);
     let mut pass = i18n_staged(&root, &index, &entries, &blobs)?;
     pass &= stealth_staged(&root, &index, &entries, &blobs)?;
+    pass &= local_frontend_test_staged(&entries);
     pass &= check_format(&index, &entries, format_config)?;
     for job in jobs {
         pass &= job.finish()?;
@@ -883,6 +936,51 @@ mod temp_tree_tests {
         assert!(!relevant("frontend/interactive/src/test/setup.ts"));
         assert!(!relevant("frontend/bizdoc/src/routes/_app/sale/sale-order.spec.tsx"));
         assert!(relevant("frontend/bizdoc/src/routes/_app/sale/sale-order.tsx"));
+    }
+
+    #[test]
+    fn local_frontend_test_guard_blocks_new_local_tests_and_allows_production_and_tracked_edits() {
+        for blocked in [
+            "frontend/bizdoc/src/routes/_app/rnd/design-profile/__tests__/tech-spec-sync-contract.spec.ts",
+            "frontend/interactive/src/routes/_app/admin/business-configuration/__tests__/business-configuration-page.test.tsx",
+            "frontend/bizdoc/src/lib/__tests__/version-watch.test.ts",
+            "frontend/hrm/e2e/employee-core.e2e.cjs",
+            "frontend/bizdoc/src/routes/test.tsx",
+            "frontend/bizdoc/src/foo/__tests__/mock-helper.ts",
+            "frontend/shared/lib/demo.spec.mjs",
+        ] {
+            assert!(is_local_frontend_test_path(blocked), "phải nhận diện là test cục bộ: {blocked}");
+        }
+
+        for allowed in [
+            "frontend/bizdoc/src/routes/_app/rnd/design-profile/-hooks/use-design-profile-tech-spec-sync.ts",
+            "frontend/bizdoc/src/services/servicedesk/qa-qc/qc-testing-method-service.ts",
+            "frontend/shared/e2e/auth-driver.cjs",
+            "frontend/bizdoc/vitest.config.ts",
+            "scripts/gate/__tests__/gate-properties.test.mjs",
+            "backend/tests/Architecture.Tests/EmployeeInvariantsTests.cs",
+        ] {
+            assert!(!is_local_frontend_test_path(allowed), "không được báo nhầm tệp hợp lệ: {allowed}");
+        }
+
+        let staged = vec![
+            StagedPath {
+                status: "A".into(),
+                path: "frontend/bizdoc/src/routes/_app/rnd/design-profile/__tests__/tech-spec-sync-contract.spec.ts".into(),
+            },
+            StagedPath {
+                status: "M".into(),
+                path: "frontend/bizdoc/__tests__/employee-date-and-guard-invariants.test.ts".into(),
+            },
+            StagedPath {
+                status: "A".into(),
+                path: "frontend/shared/lib/employee-qr.ts".into(),
+            },
+        ];
+        assert_eq!(
+            find_blocked_staged_local_frontend_tests(&staged),
+            vec!["frontend/bizdoc/src/routes/_app/rnd/design-profile/__tests__/tech-spec-sync-contract.spec.ts"]
+        );
     }
 }
 

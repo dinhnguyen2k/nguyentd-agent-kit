@@ -712,9 +712,9 @@ run_target() {
         local slnf_path="${RUNTIME_SLNF:-}"
         [[ -n "$slnf_path" ]] || slnf_path="$(compute_slnf_path "${projs[@]}")"
         build_partial_slnf "$slnf_path" "${projs[@]}"
-        run_with_timeout bash backend/fast-build.sh "$slnf_path" "$BE_THREADS" /nodeReuse:false "${extra_tail[@]}" 9>&-
+        run_with_timeout bash backend/fast-build.sh "$slnf_path" "$BE_THREADS" "${extra_tail[@]}" 9>&-
       else
-        run_with_timeout bash backend/fast-build.sh "$proj" "$BE_THREADS" /nodeReuse:false "$@" 9>&-
+        run_with_timeout bash backend/fast-build.sh "$proj" "$BE_THREADS" "$@" 9>&-
       fi
       ;;
     frontend)

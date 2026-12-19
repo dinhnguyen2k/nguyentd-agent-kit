@@ -1676,7 +1676,6 @@ pub(crate) fn cached_local_toolchain_digest(repo_root: &Path) -> String {
         "backend/.editorconfig",
         "frontend/fast-check.sh",
         ".agent/harness/fastcheck/vite.fastcheck.config.mjs",
-        ".agent/harness/fastcheck/ts-native-daemon.mjs",
     ];
     let (dotnet_ver, node_ver, pnpm_ver, tsgo_id) = cached_runtime_versions();
     let exe_fp = current_exe_fingerprint();
@@ -1789,13 +1788,9 @@ pub(crate) fn is_anomalous_ignored_compiler_input(rel: &str) -> bool {
         return true;
     }
     if rel.starts_with("frontend/") {
-        if rel.contains("/__tests__/")
+        if crate::local_commit::is_local_frontend_test_path(rel)
             || rel.contains("/src/test/")
             || rel.contains("/e2e/")
-            || rel.ends_with(".test.ts")
-            || rel.ends_with(".test.tsx")
-            || rel.ends_with(".spec.ts")
-            || rel.ends_with(".spec.tsx")
             || rel.ends_with("/vitest.config.ts")
             || rel.contains("/.env")
             || rel.starts_with("frontend/scripts/")
@@ -3425,7 +3420,7 @@ fn extract_body_after_frontmatter(content: &str) -> &str {
     ""
 }
 
-fn resolve_git_info_exclude_fast(root: &Path) -> PathBuf {
+pub(crate) fn resolve_git_info_exclude_fast(root: &Path) -> PathBuf {
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
         return dot_git.join("info/exclude");
@@ -3876,6 +3871,21 @@ fn run_install_wiring(args: &[String]) -> i32 {
                     exclude_text.push('\n');
                 }
                 exclude_text.push_str(&out_rel);
+                exclude_text.push('\n');
+                exclude_dirty = true;
+            }
+        }
+    }
+    for pat in crate::local_commit::LOCAL_FRONTEND_TEST_EXCLUDES {
+        if root.join(".git").exists() && !exclude_text.lines().any(|l| l.trim() == *pat) {
+            if check_only {
+                say!("  MISSING {pat} trong {}", git_exclude.display());
+                fail = true;
+            } else {
+                if !exclude_text.is_empty() && !exclude_text.ends_with('\n') {
+                    exclude_text.push('\n');
+                }
+                exclude_text.push_str(pat);
                 exclude_text.push('\n');
                 exclude_dirty = true;
             }

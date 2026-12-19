@@ -1306,7 +1306,7 @@ pub fn run_xform(args: &[String]) -> i32 {
 
 Cách dùng:
   cogain-fast xform list
-  cogain-fast xform <preview|apply> --recipe <zod4-guid|route-search-optional|radix-select-empty> [--path <dir_or_file>] [--root <dir>] [--json]
+  cogain-fast xform <preview|apply> --recipe <zod4-guid|route-search-optional|radix-select-empty|baseservice-create-write> [--path <dir_or_file>] [--root <dir>] [--json]
   cogain-fast xform <preview|apply> --pattern <ast_pat> --rewrite <ast_rep> --lang <ts|tsx|cs> [--path <dir>] [--root <dir>]"
         );
         return EXIT_OK;
@@ -2419,7 +2419,6 @@ Cách dùng:
                 typecheck_mode: crate::compile_engine::TypecheckMode::Tsgo,
                 cold: false,
                 prod_parity: false,
-                no_daemon: false,
                 skip_cone_receipt: false,
             };
             let code = crate::compile_engine::run_check_fe_options(&fe_opts);

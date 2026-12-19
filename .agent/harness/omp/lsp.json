@@ -16,12 +16,12 @@
       "warmupTimeoutMs": 30000,
       "initOptions": {
         "hostInfo": "omp-coding-agent",
-        "maxTsServerMemory": 8192,
+        "maxTsServerMemory": 4096,
         "disableAutomaticTypingAcquisition": true,
         "tsserver": { "useSyntaxServer": "auto" }
       }
     },
     "eslint": { "disabled": true }
   },
-  "idleTimeoutMs": 1800000
+  "idleTimeoutMs": 300000
 }

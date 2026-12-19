@@ -25,7 +25,9 @@ function findRepoRoot(start: string): string | null {
 	}
 }
 
-function callOmpGuard(root: string, payload: Record<string, unknown>): { block?: boolean; reason?: string } | null {
+type GuardDecision = { block?: boolean; reason?: string; systemMessage?: string };
+
+function callOmpGuard(root: string, payload: Record<string, unknown>): GuardDecision | null {
 	try {
 		const useBin = existsSync(COGAIN_FAST_BIN);
 		const cmd = useBin ? COGAIN_FAST_BIN : "bash";
@@ -35,7 +37,7 @@ function callOmpGuard(root: string, payload: Record<string, unknown>): { block?:
 		const out = (res.stdout ?? "").trim();
 		if (!out) return {};
 		const parsed = JSON.parse(out);
-		return parsed && typeof parsed === "object" ? (parsed as { block?: boolean; reason?: string }) : null;
+		return parsed && typeof parsed === "object" ? (parsed as GuardDecision) : null;
 	} catch {
 		return null;
 	}
@@ -83,7 +85,12 @@ function toChecks(toolName: string, input: Record<string, unknown>): GuardCheck[
 		return extractPatchChecks(text, paths);
 	}
 	if (toolName === "eval" && typeof input.code === "string") {
-		return [{ tool_name: "Eval", tool_input: { code: input.code } }, { tool_name: "Bash", tool_input: { command: input.code.replace(/["'`]/g, " ") } }];
+		// Chỉ kiểm lệnh shell thật sự được chạy qua sh(...)/sh`...`; chuỗi, regex, comment trong mã eval không phải lệnh.
+		const shellCalls = [...input.code.matchAll(/\bsh(?:\(\s*[fr]?(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`([^`]*)`)|`([^`]*)`)/g)]
+			.map(m => m[1] ?? m[2] ?? m[3] ?? m[4] ?? "")
+			.filter(cmd => cmd.trim().length > 0)
+			.map(cmd => ({ tool_name: "Bash" as const, tool_input: { command: cmd } }));
+		return [{ tool_name: "Eval", tool_input: { code: input.code } }, ...shellCalls];
 	}
 	return [];
 }
@@ -143,6 +150,11 @@ export default function boundaryGuard(pi: ExtensionAPI): void {
 			}
 			if (decision?.block === true && typeof decision.reason === "string" && decision.reason.length > 0) {
 				return { block: true, reason: decision.reason };
+			}
+			// warn_only: không chặn nhưng chuyển systemMessage sang workflow-context để gắn vào tool_result kế tiếp.
+			if (typeof decision?.systemMessage === "string" && decision.systemMessage.trim()) {
+				const g = globalThis as { __cogainGuardNotices?: string[] };
+				(g.__cogainGuardNotices ??= []).push(decision.systemMessage.trim());
 			}
 		} catch {
 			if (process.env.COGAIN_PANEL_MODE === "1") {

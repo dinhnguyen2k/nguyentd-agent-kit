@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "ref": "origin/develop",
+  "syncedCommit": "0b5f160ac113eef5d9cd306e44c41d9579cc1a6b",
+  "syncedAt": "2026-12-17T03:50:11Z",
+  "watchedPaths": [
+    "docs/coding-rules.md",
+    "frontend/.oxlintrc.json",
+    "scripts/gate",
+    ".gitlab/ci/lint-gate.yml",
+    ".gitlab/ci/build-backend.yml",
+    ".gitlab/ci/build-frontend.yml",
+    ".husky/pre-commit"
+  ],
+  "files": {
+    ".husky/pre-commit": "3c1699dcdf8907d96187bb3b7d24945a342a231a",
+    "docs/coding-rules.md": "8c3555fdb4bd3cf72389dda89b0580690860ee2f",
+    "frontend/.oxlintrc.json": "07c48077644139c6a474280b5cabced8c42664e7",
+    "scripts/gate/__tests__/gate-properties.test.mjs": "b73e5ab29b71ac7f618fc217bb274949794679af",
+    "scripts/gate/allow-directives.mjs": "648ce023fc3f37f9a2e563adcea36bf896eeaa7e",
+    "scripts/gate/be-conventions.mjs": "033806c8845faf4b42a421f615b12b3cf3a0872e",
+    "scripts/gate/fe-ast-engine.mjs": "9cf0542a8a66342004f1436ce9c56ccea7fb5d65",
+    "scripts/gate/fe-diff-rules.mjs": "935e94fe04f9c52e3781425e4e8a1aa81975f40e",
+    "scripts/gate/fe-i18n.mjs": "252ad2ab199acfbefd88de79d4227c0e6a5cf1b0",
+    "scripts/gate/git-snapshot.mjs": "575fc9cba0b7114a9a37e46534269e4b50a2d7b3",
+    "scripts/gate/run-pre-commit.mjs": "c89a75b53d7a0bb1da740ff684c9eb8834bdf4f1"
+  }
+}

@@ -1,9 +1,11 @@
 mod arch_graph;
 mod bench;
+mod build_bench;
 mod codemod;
 mod common;
 mod compile_engine;
 mod contracts;
+mod daily_report;
 mod dispatch_check;
 mod error_log;
 mod gitlab;
@@ -18,6 +20,7 @@ mod lifecycle;
 mod local_commit;
 mod lsp_daemon;
 mod ocelot_keys;
+mod office_reader;
 mod ops;
 mod panel;
 mod parity;
@@ -45,7 +48,7 @@ fn print_help(show_all: bool) {
 5 động từ chuẩn cho LLM (chỉ cần nhớ 5 lệnh này):
   context <target>    Chụp lát cắt đồ thị ảnh hưởng, điểm nóng độ phức tạp & lỗi P0 giao dịch (<120ms) [--impact | --early-cutoff]
   check [scope]       1 cổng kiểm chứng duy nhất (Early Cutoff InterfaceHash + AST + i18n + Warm LSP + UI-Audit + Build/Typecheck)
-  run <op>            Tay & mắt thực thi an toàn (db | probe | sql-dev | servers)
+  run <op>            Tay & mắt thực thi an toàn (db | probe | sql-dev | servers | office)
   edit-safe <op>      Biến đổi mã & cấu hình tất định an toàn (codemod | contract-gen | xform | ocelot-keys | service-versions)
   ship                Đường ống bàn giao nguyên tử có sổ chứng chỉ ProofLedger (verify -> commit -> push -> MR -> tag)
 
@@ -62,9 +65,10 @@ Subcommands nội bộ & tương thích ngược:
   audit-archetype, ui-audit, check-i18n, check-stealth, local-pre-commit, ui, append-error,
   feedback, friction, rule-propose, runtime-freshness, summarize-friction, report-context,
   pg-readonly, ocelot-keys, service-versions, pg-dev-exec, check-dispatch, api-probe,
-  prune-state, treehouse, gitlab-mr, gitlab-tag, guard, task-contract, dispatch-contract,
+  prune-state, treehouse, gitlab-mr, gitlab-tag, guard, task-contract, dispatch-contract, office,
   ci-evidence, validate-ui-evidence, ui-mcp, lifecycle, hook, lsp-daemon, lsp-cli, lsp-mcp,
-  validate-system, bench-static, session-bench, sync-kit, sh-accel, check-fe, build-be"
+  validate-system, bench-static, bench-build, session-bench, sync-kit, sh-accel, check-fe, build-be, test-be,
+  daily-report"
     );
 }
 
@@ -146,6 +150,7 @@ fn main() {
         "inventory" => inventory::run(&args[1..]),
         "why" => lean_ops::run_why(&args[1..]),
         "spec" => lean_ops::run_spec(&args[1..]),
+        "office" => office_reader::run(&args[1..]),
         "panel" => panel::run(&args[1..]),
         "detect-servers" => lean_ops::run_detect_servers(&args[1..]),
         "scan-linq" => lean_ops::run_scan_linq(&args[1..]),
@@ -185,11 +190,14 @@ fn main() {
         "lsp-mcp" => lsp_daemon::run_mcp(&args[1..]),
         "validate-system" => validate_system::run(&args[1..]),
         "bench-static" => bench::run_bench_static(&args[1..]),
+        "bench-build" => build_bench::run(&args[1..]),
         "session-bench" => bench::run_session_bench(&args[1..]),
         "sync-kit" => sync_kit::run(&args[1..]),
         "sh-accel" => shell_accel::run(&args[1..]),
         "check-fe" => compile_engine::run_check_fe(&args[1..]),
         "build-be" => compile_engine::run_build_be(&args[1..]),
+        "test-be" => compile_engine::run_test_be(&args[1..]),
+        "daily-report" => daily_report::run(&args[1..]),
         other => {
             eprintln!("✖ Subcommand không hợp lệ '{other}'. Dùng --help để xem danh sách.");
             EXIT_INVALID_ARGS

@@ -1686,17 +1686,125 @@ fn detect_adhoc_inline_script_hint(
     if !should_warn {
         return None;
     }
+    let lower = command.to_ascii_lowercase();
     if command.contains("shared-hook-debt") || command.contains("check-shared-hook-debt") {
         Some(
             "[RUST-FIRST ACCEL] Phát hiện `node -e` quét shared-hook-debt (~2.7s/lần). Hãy dùng thẳng lệnh Rust đa luồng `cogain-fast hook-debt new` / `cogain-fast hook-debt resolved` / `cogain-fast hook-debt check` (~25ms, nhanh gấp ~100x, khớp 100% AST)."
                 .to_string(),
         )
+    } else if lower.contains(".xlsx")
+        || lower.contains(".xlsm")
+        || lower.contains(".docx")
+        || lower.contains("sharedstrings")
+        || lower.contains("openpyxl")
+        || lower.contains("python-docx")
+        || (lower.contains("zipfile") && (lower.contains("xl/") || lower.contains("word/")))
+    {
+        Some(
+            "[RUST-FIRST ACCEL] Phát hiện lệnh inline đọc tệp Office (.xlsx/.docx). Hãy dùng lệnh Rust có sẵn `cogain-fast run office <file> [--sheets | --sheet <tên|số|all> | --headings | --limit 100]` (<20ms, không cần `python3 -c`)."
+                .to_string(),
+        )
     } else {
         Some(
-            "[RUST-FIRST ACCEL] Đã ghi nhận lệnh `node -e` / `python3 -c` ad-hoc vào agent-friction.jsonl để nâng cấp công cụ. Trong phiên làm việc, hãy ưu tiên binary Rust đa luồng `cogain-fast` (`slice`, `hook-debt`, `query-key-graph`, `arch-graph`, `xform`, `codemod`) + `rg`/`jq` để chạy nhanh gấp 50-100x."
+            "[RUST-FIRST ACCEL] Đã ghi nhận lệnh `node -e` / `python3 -c` ad-hoc vào agent-friction.jsonl để nâng cấp công cụ. Trong phiên làm việc, hãy ưu tiên binary Rust đa luồng `cogain-fast` (`context`, `check`, `run office`, `slice`, `hook-debt`, `query-key-graph`, `arch-graph`, `xform`, `codemod`) + `rg`/`jq` để chạy nhanh gấp 50-100x."
                 .to_string(),
         )
     }
+}
+
+fn is_raw_search_only_command(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    if lower.contains("cogain-fast") || lower.contains("cogain-lsp") {
+        return false;
+    }
+    let clauses = split_shell_clauses(command);
+    if clauses.is_empty() {
+        return false;
+    }
+    clauses.iter().any(|cl| {
+        let toks: Vec<&str> = cl.split_whitespace().collect();
+        let mut idx = 0;
+        while idx < toks.len()
+            && toks[idx].contains('=')
+            && !toks[idx].starts_with('-')
+            && !toks[idx].contains('/')
+        {
+            idx += 1;
+        }
+        if idx >= toks.len() {
+            return false;
+        }
+        let bin = path_basename(toks[idx]);
+        matches!(bin.as_str(), "rg" | "grep" | "egrep" | "fgrep" | "find" | "fd")
+    })
+}
+
+fn track_raw_search_streak(root: &Path, session_id: &str, command: &str) -> Option<String> {
+    let lower = command.to_ascii_lowercase();
+    if lower.contains("cogain-fast") || lower.contains("cogain-lsp") {
+        mutate_single_session(root, session_id, |sess| {
+            if sess.get("rawSearchStreak").and_then(|v| v.as_u64()).unwrap_or(0) > 0 {
+                sess.insert("rawSearchStreak".to_string(), json!(0));
+            }
+        });
+        return None;
+    }
+    if !is_raw_search_only_command(command) {
+        return None;
+    }
+    let should_warn = mutate_single_session(root, session_id, |sess| {
+        if sess.get("rawSearchWarned").and_then(|v| v.as_bool()) == Some(true) {
+            return false;
+        }
+        let streak = sess
+            .get("rawSearchStreak")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            + 1;
+        sess.insert("rawSearchStreak".to_string(), json!(streak));
+        if streak >= 4 {
+            sess.insert("rawSearchWarned".to_string(), json!(true));
+            true
+        } else {
+            false
+        }
+    });
+    if should_warn {
+        Some(
+            "[KIT-ACCEL] Đã chạy 4 lệnh tìm kiếm bash thô liên tiếp (rg/find) mà chưa dùng bộ kit. Ưu tiên 1 lệnh `cogain-fast context <target>` (<120ms) hoặc MCP `lsp:find_references` / `find_definition` để giảm số bước và quota."
+                .to_string(),
+        )
+    } else {
+        None
+    }
+}
+
+/// OMP không có `run_command`: tool `grep`/`glob` và `eval` (tool.grep / tool.bash rg|find) cũng là tìm kiếm thô.
+/// Quy về cùng bộ đếm `[KIT-ACCEL]` của AGY để cảnh báo hoạt động đồng nhất giữa 2 harness.
+pub fn track_omp_raw_search(
+    root: &Path,
+    session_id: &str,
+    tool_name: &str,
+    input: &Value,
+) -> Option<String> {
+    let is_search = match tool_name {
+        "grep" | "glob" | "ast_grep" => true,
+        "eval" => input
+            .get("code")
+            .and_then(|v| v.as_str())
+            .map(|code| {
+                let c = code.to_ascii_lowercase();
+                c.contains("tool.grep")
+                    || c.contains("tool.glob")
+                    || ["rg ", "grep ", "find ", "fd "].iter().any(|k| c.contains(k))
+            })
+            .unwrap_or(false),
+        _ => false,
+    };
+    if !is_search {
+        return None;
+    }
+    track_raw_search_streak(root, session_id, "rg <omp-search>")
 }
 
 pub fn record_session_check_outcome(
@@ -1707,6 +1815,9 @@ pub fn record_session_check_outcome(
 ) -> Option<String> {
     if let Some(adhoc_hint) = detect_adhoc_inline_script_hint(root, session_id, command) {
         return Some(adhoc_hint);
+    }
+    if let Some(search_hint) = track_raw_search_streak(root, session_id, command) {
+        return Some(search_hint);
     }
     // INV: Trạng thái Unknown tuyệt đối không được xóa lịch sử lỗi hoặc đánh dấu file đã kiểm.
     if outcome == CheckOutcome::Unknown {
@@ -4161,6 +4272,53 @@ mod tests {
             evaluate_main_stop_gate(&root, "s-proof", "Đã xong.", false).is_some(),
             "1-byte edit invalidating SHA-256 proof MUST re-block stop-gate immediately"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hints_office_reader_and_tracks_raw_search_streak() {
+        let root = std::env::temp_dir().join(format!(
+            "cogain-search-office-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(".agent/reports")).unwrap();
+
+        // 1. python3 -c reading .xlsx hints `cogain-fast run office`
+        let office_hint = record_session_check_outcome(
+            &root,
+            "s-office",
+            "python3 -c \"import zipfile; z = zipfile.ZipFile('test.xlsx')\"",
+            CheckOutcome::Passed,
+        )
+        .expect("office inline script must emit hint");
+        assert!(
+            office_hint.contains("cogain-fast run office"),
+            "unexpected hint: {office_hint}"
+        );
+
+        // 2. Raw search streak triggers once on 4th consecutive rg/find, resets on cogain-fast
+        for i in 0..3 {
+            assert!(
+                record_session_check_outcome(&root, "s-srch", &format!("rg Foo{i} backend/"), CheckOutcome::Passed)
+                    .is_none()
+            );
+        }
+        // Reset via cogain-fast context -> next 3 rg calls still do not trigger
+        assert!(record_session_check_outcome(&root, "s-srch", "cogain-fast context Employee", CheckOutcome::Passed).is_none());
+        for i in 0..3 {
+            assert!(
+                record_session_check_outcome(&root, "s-srch", &format!("find backend/ -name '*Bar{i}*'"), CheckOutcome::Passed)
+                    .is_none()
+            );
+        }
+        // 4th consecutive raw search triggers [KIT-ACCEL] once
+        let streak_hint = record_session_check_outcome(&root, "s-srch", "rg Baz frontend/", CheckOutcome::Passed)
+            .expect("4th consecutive raw search must emit [KIT-ACCEL]");
+        assert!(streak_hint.contains("[KIT-ACCEL]") && streak_hint.contains("cogain-fast context"));
+        // 5th does not spam
+        assert!(record_session_check_outcome(&root, "s-srch", "rg Qux frontend/", CheckOutcome::Passed).is_none());
 
         let _ = fs::remove_dir_all(&root);
     }

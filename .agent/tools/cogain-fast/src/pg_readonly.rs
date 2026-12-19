@@ -185,6 +185,8 @@ Options:
   --service <Name>   Service BE (vd: ServiceDesk, MasterData, HR, ERP, CRM, WorkFlow)
                      Đọc appsettings.Development.json (chỉ dev/local; không nhận password qua argv)
   --env-pg           Dùng PGHOST/PGPORT/PGDATABASE/PGUSER/PGSERVICE/.pgpass sẵn có
+  --env preuat       Đọc DB preuat của --service <Name> (vd: --service HR): tự đặt PGSERVICE/PGDATABASE=<name>_preuat,
+                     host/port lấy từ hồ sơ ~/.pg_service.conf (loại PGHOST/PGPORT/PGHOSTADDR kế thừa)
   --schema <name>    Schema PostgreSQL (mặc định: public)
   --table <name>     Tên bảng (bắt buộc cho columns/indexes/constraints/sample)
   --sql \"<SELECT>\"   Câu truy vấn đơn lẻ (cấm ';', lệnh '\\\\', DML/DDL)
@@ -259,6 +261,7 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, (String, i32)> {
         json: false,
     };
 
+    let mut preuat = false;
     let mut i = 1usize;
     while i < args.len() {
         let arg = &args[i];
@@ -266,6 +269,10 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, (String, i32)> {
             "--json" => opts.json = true,
             "--env-pg" => opts.env_pg = true,
             "--analyze" => opts.analyze = true,
+            "--env" if i + 1 < args.len() && args[i + 1] == "preuat" => {
+                i += 1;
+                preuat = true;
+            }
             "--service" if i + 1 < args.len() => {
                 i += 1;
                 opts.service = Some(args[i].clone());
@@ -335,9 +342,23 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, (String, i32)> {
             ));
         }
     }
+    if preuat {
+        let profile = opts.service.as_deref().map(str::to_ascii_lowercase).filter(|s| identifier_re().is_match(s));
+        let Some(profile) = profile else {
+            return Err(("--env preuat yêu cầu --service <Name> hợp lệ (vd: --service HR).".to_string(), EXIT_INVALID_ARGS));
+        };
+        let target = format!("{profile}_preuat");
+        // Hồ sơ PG quyết định host/port; xóa biến kế thừa để không lệch đích (dev-data-seed §5.1).
+        for k in ["PGHOSTADDR", "PGHOST", "PGPORT"] {
+            env::remove_var(k);
+        }
+        env::set_var("PGSERVICE", &target);
+        env::set_var("PGDATABASE", &target);
+        opts.env_pg = true;
+    }
     if !opts.env_pg && opts.service.is_none() {
         return Err((
-            "Cần truyền --service <Service> hoặc --env-pg.".to_string(),
+            "Cần truyền --service <Service>, --env-pg hoặc --env preuat --service <Name>.".to_string(),
             EXIT_INVALID_ARGS,
         ));
     }
@@ -965,6 +986,19 @@ pub fn run(args: &[String]) -> i32 {
             );
         }
     };
+
+    if opts.env_pg && ["PGSERVICE", "PGHOST", "PGDATABASE"].iter().all(|k| env::var(k).unwrap_or_default().is_empty()) {
+        return emit(
+            opts.json,
+            &err_payload(
+                "invalid_args",
+                "--env-pg không có đích (PGSERVICE/PGHOST/PGDATABASE đều trống) nên sẽ rơi về socket local. Đọc preuat: --env preuat --service <Name> (vd: HR).",
+                json!({ "command": opts.command, "service": svc_label }),
+                "not_run",
+            ),
+            EXIT_INVALID_ARGS,
+        );
+    }
 
     let (conn, source_label) = if opts.env_pg {
         (None, "env-pg".to_string())

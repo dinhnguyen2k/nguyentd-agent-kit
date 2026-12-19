@@ -1495,7 +1495,7 @@ fn verify_pre_mr_compile_gate_inner(
             run_gate_step_bounded(
                 &work_dir,
                 bin,
-                &["build-be", &build_target, "/nodeReuse:false"],
+                &["build-be", &build_target],
                 &be_envs,
                 300,
             )
@@ -1503,7 +1503,7 @@ fn verify_pre_mr_compile_gate_inner(
             run_gate_step_bounded(
                 &work_dir,
                 "bash",
-                &["backend/fast-build.sh", &build_target, "/nodeReuse:false"],
+                &["backend/fast-build.sh", &build_target],
                 &be_envs,
                 300,
             )
@@ -1515,13 +1515,8 @@ fn verify_pre_mr_compile_gate_inner(
                     "build",
                     &build_target,
                     "-m",
-                    "/nodeReuse:false",
                     "/p:RunAnalyzers=false",
                     "/p:EnforceCodeStyleInBuild=false",
-                    "/p:EnableSourceLink=false",
-                    "/p:EnableSourceControlManagerQueries=false",
-                    "/p:DeterministicSourcePaths=false",
-                    "/p:EmbedUntrackedSources=false",
                     "/nologo",
                     "/clp:ErrorsOnly",
                 ],
@@ -1573,6 +1568,8 @@ fn verify_pre_mr_compile_gate_inner(
     }
 
     if !fe_apps.is_empty() {
+        // Chỉ sinh lại route khi app có thay đổi trong src/routes; các app khác không cần bước này.
+        let routes_changed = fe_apps.iter().any(|a| route_apps.contains(a));
         let self_bin = env::current_exe().ok().and_then(|p| {
             let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
             if name == "cogain-fast" || name == "cogain-fast.exe" {
@@ -1582,7 +1579,10 @@ fn verify_pre_mr_compile_gate_inner(
             }
         });
         if let Some(ref bin) = self_bin {
-            let mut fc_args: Vec<&str> = vec!["check-fe", "--routes"];
+            let mut fc_args: Vec<&str> = vec!["check-fe"];
+            if routes_changed {
+                fc_args.push("--routes");
+            }
             for app in &fe_apps {
                 fc_args.push(app.as_str());
             }
@@ -1602,7 +1602,10 @@ fn verify_pre_mr_compile_gate_inner(
                 );
             }
         } else if work_dir.join("frontend/fast-check.sh").is_file() {
-            let mut fc_args: Vec<&str> = vec!["frontend/fast-check.sh", "--routes"];
+            let mut fc_args: Vec<&str> = vec!["frontend/fast-check.sh"];
+            if routes_changed {
+                fc_args.push("--routes");
+            }
             for app in &fe_apps {
                 fc_args.push(app.as_str());
             }
@@ -2203,16 +2206,57 @@ pub fn run_mr(args: &[String]) -> i32 {
             if mr["state"].as_str() != Some("opened") {
                 fail_json(&format!("MR !{iid} đang ở trạng thái '{}', không thể merge.", mr["state"].as_str().unwrap_or("")), None);
             }
-            for _ in 0..6 {
+            let mr_wait_deadline = Instant::now() + Duration::from_secs(timeout_mins.min(15) * 60);
+            loop {
                 let dms = mr["detailed_merge_status"].as_str().unwrap_or("");
-                if !matches!(dms, "unchecked" | "checking" | "preparing" | "approvals_syncing") {
-                    break;
+                if matches!(dms, "unchecked" | "checking" | "preparing" | "approvals_syncing") {
+                    if Instant::now() >= mr_wait_deadline {
+                        break;
+                    }
+                    thread::sleep(Duration::from_secs(2));
+                    mr = curl_json(&base_url, &token, &format!("/projects/{enc}/merge_requests/{iid}?with_merge_status_recheck=true"), "GET", None, REQUEST_TIMEOUT_SECS, false).unwrap();
+                    continue;
                 }
-                thread::sleep(Duration::from_secs(2));
-                mr = curl_json(&base_url, &token, &format!("/projects/{enc}/merge_requests/{iid}"), "GET", None, REQUEST_TIMEOUT_SECS, false).unwrap();
+                if dms == "ci_still_running" {
+                    let hp_id = mr.pointer("/head_pipeline/id").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let hp_status = mr.pointer("/head_pipeline/status").and_then(|v| v.as_str()).unwrap_or("running");
+                    eprintln!("[mr-pipeline] MR !{iid} đang chờ pipeline #{hp_id} ({hp_status})...");
+                    if Instant::now() >= mr_wait_deadline {
+                        fail_json(&format!("MR !{iid} quá thời gian chờ MR pipeline #{hp_id} ({hp_status})."), None);
+                    }
+                    thread::sleep(Duration::from_secs(poll_secs));
+                    mr = curl_json(&base_url, &token, &format!("/projects/{enc}/merge_requests/{iid}?with_merge_status_recheck=true"), "GET", None, REQUEST_TIMEOUT_SECS, false).unwrap();
+                    continue;
+                }
+                break;
             }
             if mr["detailed_merge_status"].as_str() != Some("mergeable") {
-                fail_json(&format!("MR !{iid} chưa thể merge (detailed_merge_status: {}).", mr["detailed_merge_status"].as_str().unwrap_or("unknown")), None);
+                let dms = mr["detailed_merge_status"].as_str().unwrap_or("unknown");
+                if dms == "ci_must_pass" {
+                    let hp_id = mr.pointer("/head_pipeline/id").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let mut failed_jobs: Vec<String> = Vec::new();
+                    if hp_id > 0 {
+                        if let Ok(jobs_val) = curl_json(&base_url, &token, &format!("/projects/{enc}/pipelines/{hp_id}/jobs?per_page=100"), "GET", None, REQUEST_TIMEOUT_SECS, false) {
+                            if let Some(arr) = jobs_val.as_array() {
+                                for j in arr {
+                                    if j["status"].as_str() == Some("failed") {
+                                        if let Some(name) = j["name"].as_str() {
+                                            failed_jobs.push(name.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    fail_json(
+                        &format!(
+                            "MR !{iid} bị chặn bởi MR CI pipeline #{hp_id} (detailed_merge_status: ci_must_pass). Job đỏ: [{}]. Sửa sạch lỗi lint/build rồi push lại trước khi merge.",
+                            failed_jobs.join(", ")
+                        ),
+                        None,
+                    );
+                }
+                fail_json(&format!("MR !{iid} chưa thể merge (detailed_merge_status: {dms})."), None);
             }
             let mr_sha = mr["sha"].as_str().unwrap_or("").to_string();
             let target_branch = mr["target_branch"].as_str().unwrap_or("develop").to_string();

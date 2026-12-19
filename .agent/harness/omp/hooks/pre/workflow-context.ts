@@ -16,7 +16,7 @@ const LIFECYCLE_MARKER = "<!-- cogain-workflow-lifecycle -->";
 const LIFECYCLE_BLOCK = `${LIFECYCLE_MARKER}
 [Quy tắc Vận hành & Chuyển hóa Tất định]
 - NGÔN NGỮ BẮT BUỘC (AI_RULES.md §8): Trả lời người dùng 100% Tiếng Việt có dấu đầy đủ, kết luận & số liệu trước.
-- Chuyển hóa thay vòng lặp: ưu tiên chạy \`cogain-fast slice\`, \`cogain-fast xform\`, \`cogain-fast contract-gen\`, \`cogain-fast verify\` thay cho các vòng đọc/audit thủ công; tối đa ${MAX_REWORK_CONTINUATIONS_PER_HANDLE} vòng gửi sửa tiếp trên 1 handle.`;
+- Chuyển hóa thay vòng lặp: ưu tiên chạy \`cogain-fast slice\`, \`cogain-fast xform\`, \`cogain-fast contract-gen\`, \`cogain-fast verify\` (hoặc 5 động từ \`context\`/\`check\`/\`run\`/\`edit-safe\`/\`ship\`) thay cho các vòng đọc/audit thủ công; tra cứu quy mô dùng \`context <target>\`, test C# dùng \`test-be <Project> --filter <expr> --no-build\`; \`context\` không trả nội dung mã nên đọc mã bằng tool \`read\`, không gom rg/grep/find/đọc tệp vào \`eval\`; tối đa ${MAX_REWORK_CONTINUATIONS_PER_HANDLE} vòng gửi sửa tiếp trên 1 handle.`;
 
 function findRepoRoot(start: string): string | null {
 	for (let dir = resolve(start); ; dir = dirname(dir)) {
@@ -41,9 +41,11 @@ function callRustHook<T>(root: string, subhook: "omp-lifecycle" | "omp-dispatch"
 
 function shouldRunToolResultHook(toolName: string, input: unknown): boolean {
 	if (toolName === "edit" || toolName === "apply_patch" || toolName === "ast_edit" || /^mcp_+filesystem_+/i.test(toolName)) return true;
+	// Tìm kiếm thô qua tool grep/glob/eval cũng phải tới Rust để bộ đếm [KIT-ACCEL] hoạt động như AGY.
+	if (toolName === "grep" || toolName === "glob" || toolName === "eval") return true;
 	if (toolName === "bash") {
 		const cmd = typeof (input as { command?: unknown } | null)?.command === "string" ? String((input as { command: string }).command) : "";
-		return /cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|fast-build\.sh|dotnet\s+(?:build|test)\b|vitest\b|ci-parity\.sh|cogain-fast(?:\.sh)?\s+(?:check-i18n|verify|validate-system|gitlab-mr\s+(?:verify-gate|submit))\b|(?:bash|sh)\s+-n\b|(?:node|bun)\s+(?:--[A-Za-z0-9_=-]+\s+)*(?:-e|--eval)\b|python3?\s+-c\b|cargo\s+(?:test|build|check)\b/.test(cmd);
+		return /^\s*(?:rg|grep|egrep|fgrep|find|fd)\b|cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|fast-build\.sh|dotnet\s+(?:build|test)\b|vitest\b|ci-parity\.sh|cogain-fast(?:\.sh)?\s+(?:check|test-be|build-be|check-fe|context|check-i18n|verify|validate-system|gitlab-mr\s+(?:verify-gate|submit))\b|(?:bash|sh)\s+-n\b|(?:node|bun)\s+(?:--[A-Za-z0-9_=-]+\s+)*(?:-e|--eval)\b|python3?\s+-c\b|cargo\s+(?:test|build|check)\b/.test(cmd);
 	}
 	if (toolName === "write") {
 		const p = typeof (input as { path?: unknown } | null)?.path === "string" ? String((input as { path: string }).path) : "";
@@ -187,13 +189,16 @@ export default function workflowContext(pi: any): void {
 			...(typeof event.details?.exitCode === "number" ? { exitCode: event.details.exitCode } : {}),
 		});
 		const notices = Array.isArray(res?.notices) ? res.notices.filter(Boolean) : [];
+		// Cảnh báo mềm (warn_only) từ boundary-guard được chuyển qua đây vì hook tool_call không có kênh additionalContext.
+		const pending = (globalThis as { __cogainGuardNotices?: string[] }).__cogainGuardNotices;
+		if (Array.isArray(pending) && pending.length > 0) notices.push(...pending.splice(0));
 		return notices.length > 0 ? { additionalContext: notices.join("\n\n") } : undefined;
 	});
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	pi.on("session.compacting", (_event: any, ctx: any) => {
 		if (ctx.agent?.kind === "main") {
-			return { context: ["[Sau Nén Ngữ Cảnh] BẮT BUỘC trả lời Tiếng Việt có dấu đầy đủ (AI_RULES.md §8); dùng cogain-fast slice/xform/verify thay vòng lặp thủ công."] };
+			return { context: ["[Sau Nén Ngữ Cảnh] BẮT BUỘC trả lời Tiếng Việt có dấu đầy đủ (AI_RULES.md §8); dùng cogain-fast slice/xform/verify (hoặc context/check/test-be) thay vòng lặp thủ công, đọc mã bằng tool read và không gom rg/find vào eval."] };
 		}
 		return undefined;
 	});
