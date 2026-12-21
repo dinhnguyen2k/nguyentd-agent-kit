@@ -28,6 +28,7 @@ pub const LSP_PROBE_TIMEOUT_MS: u64 = 2_500;
 pub const ARCHITECT_SEARCH_NUDGE_AT: u64 = 8;
 pub const ARCHITECT_SEARCH_BLOCK_AT: u64 = 16;
 const ARCHITECT_SEARCH_COUNT_KEY: &str = "architectSearchCount";
+const ARCHITECT_NUDGE_PENDING_KEY: &str = "architectNudgePending";
 
 fn now_ms() -> u128 {
     SystemTime::now()
@@ -1838,49 +1839,24 @@ pub fn track_omp_raw_search(
     track_raw_search_streak(root, session_id, "rg <omp-search>")
 }
 
-fn is_git_grep_command(command: &str) -> bool {
-    let lower = command.to_ascii_lowercase();
-    if lower.contains("cogain-fast") || lower.contains("cogain-lsp") {
-        return false;
-    }
-    split_shell_clauses(command).iter().any(|cl| {
-        cl.split_whitespace()
-            .collect::<Vec<_>>()
-            .windows(2)
-            .any(|w| path_basename(w[0]) == "git" && w[1] == "grep")
-    })
+/// Tool được đếm vào cổng dò thô của architect: mọi `grep`/`glob`/`bash`, không phân loại theo nội dung lệnh. `read`/`write` không tính.
+fn is_architect_counted_tool(tool_name: &str) -> bool {
+    matches!(tool_name, "grep" | "glob" | "bash")
 }
 
-/// Lệnh dò tìm thô của architect: `grep`/`glob` và bash rg|grep|egrep|fgrep|find|fd|git grep. `read` không tính.
-fn is_architect_raw_search(tool_name: &str, input: &Value) -> bool {
-    match tool_name {
-        "grep" | "glob" => true,
-        "bash" => {
-            let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            is_raw_search_only_command(cmd) || is_git_grep_command(cmd)
-        }
-        _ => false,
-    }
-}
-
-/// Gọi ở `tool_call` của architect: đếm lệnh dò thô; `task` đặt lại về 0. Trả lý do chặn khi đã đủ ngưỡng.
-pub fn architect_search_gate(
-    root: &Path,
-    session_id: &str,
-    agent_name: &str,
-    tool_name: &str,
-    input: &Value,
-) -> Option<String> {
+/// Gọi ở `tool_call` của architect: đếm mỗi `grep`/`glob`/`bash`; `task` đặt lại về 0 và hủy nhắc đang chờ. Trả lý do chặn khi đã đủ ngưỡng.
+pub fn architect_search_gate(root: &Path, session_id: &str, agent_name: &str, tool_name: &str) -> Option<String> {
     if agent_name != "architect" {
         return None;
     }
     if tool_name == "task" {
         mutate_single_session(root, session_id, |sess| {
             sess.insert(ARCHITECT_SEARCH_COUNT_KEY.to_string(), json!(0));
+            sess.remove(ARCHITECT_NUDGE_PENDING_KEY);
         });
         return None;
     }
-    if !is_architect_raw_search(tool_name, input) {
+    if !is_architect_counted_tool(tool_name) {
         return None;
     }
     let n = mutate_single_session(root, session_id, |sess| {
@@ -1890,6 +1866,9 @@ pub fn architect_search_gate(
             .unwrap_or(0)
             + 1;
         sess.insert(ARCHITECT_SEARCH_COUNT_KEY.to_string(), json!(n));
+        if n == ARCHITECT_SEARCH_NUDGE_AT {
+            sess.insert(ARCHITECT_NUDGE_PENDING_KEY.to_string(), json!(true));
+        }
         n
     });
     (n >= ARCHITECT_SEARCH_BLOCK_AT).then(|| {
@@ -1899,25 +1878,21 @@ pub fn architect_search_gate(
     })
 }
 
-/// Gọi ở `tool_result` của architect: đúng lệnh dò thô thứ NUDGE_AT thì nhắc giao researcher (không đếm thêm).
-pub fn architect_search_nudge(
-    root: &Path,
-    session_id: &str,
-    agent_name: &str,
-    tool_name: &str,
-    input: &Value,
-) -> Option<String> {
-    if agent_name != "architect" || !is_architect_raw_search(tool_name, input) {
+/// Gọi ở `tool_result` của architect: trả nhắc giao researcher đúng một lần, khi gate vừa đặt cờ ở lệnh thứ NUDGE_AT.
+/// Cờ được tiêu thụ trong khóa phiên nên hai hook song song không làm mất nhắc.
+pub fn architect_search_nudge(root: &Path, session_id: &str, agent_name: &str, tool_name: &str) -> Option<String> {
+    if agent_name != "architect" || !is_architect_counted_tool(tool_name) {
         return None;
     }
-    let n = read_single_session(root, session_id)
-        .get(ARCHITECT_SEARCH_COUNT_KEY)
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    (n == ARCHITECT_SEARCH_NUDGE_AT).then(|| {
-        format!(
-            "[architect-search-nudge] Đã dò tìm thô {n} lần mà chưa giao việc. Từ đây giao `researcher` qua 1 lô `task` song song; lệnh dò thô thứ {ARCHITECT_SEARCH_BLOCK_AT} sẽ bị chặn."
-        )
+    if read_single_session(root, session_id).get(ARCHITECT_NUDGE_PENDING_KEY).is_none() {
+        return None;
+    }
+    mutate_single_session(root, session_id, |sess| {
+        sess.remove(ARCHITECT_NUDGE_PENDING_KEY).map(|_| {
+            format!(
+                "[architect-search-nudge] Đã dò tìm thô {ARCHITECT_SEARCH_NUDGE_AT} lần mà chưa giao việc. Từ đây giao `researcher` qua 1 lô `task` song song; lệnh dò thô thứ {ARCHITECT_SEARCH_BLOCK_AT} sẽ bị chặn."
+            )
+        })
     })
 }
 
@@ -4512,59 +4487,94 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Thuộc tính ngưỡng architect: nhắc ở 8, chặn từ 16, `task` đặt lại, `read` không đếm, agent khác không bị ảnh hưởng.
+    /// Thuộc tính ngưỡng architect: nhắc ở 8, chặn từ 16, `task` đặt lại; mọi `bash`/`grep`/`glob` đều đếm, `read` không đếm; agent khác không bị ảnh hưởng.
     #[test]
     fn architect_search_nudges_at_8_blocks_at_16_resets_on_task_ignores_read() {
         let root = temp_lifecycle_root("architect-search");
         let sid = "s-architect";
-        let grep = json!({ "pattern": "Foo", "path": "backend/" });
-        let rg_bash = json!({ "command": "rg Foo backend/" });
-        let read = json!({ "path": "backend/src/A.cs" });
-        let gate = |agent: &str, tool: &str, input: &Value| architect_search_gate(&root, sid, agent, tool, input);
-        let nudge = |agent: &str, tool: &str, input: &Value| architect_search_nudge(&root, sid, agent, tool, input);
+        // Thứ tự: `git show`, `sed`, `cat`, `grep`, `glob`, `rg`, `git show`. Cổng phân loại theo tên tool, không theo nội dung lệnh bash.
+        let tools = ["bash", "bash", "bash", "grep", "glob", "bash", "bash"];
+        let tool_at = |i: usize| tools[i % tools.len()];
+        let gate = |agent: &str, tool: &str| architect_search_gate(&root, sid, agent, tool);
+        let nudge = |agent: &str, tool: &str| architect_search_nudge(&root, sid, agent, tool);
 
-        // (a) 7 lệnh dò thô: không nhắc, không chặn (bash rg và grep xen kẽ)
-        for i in 1..=7 {
-            let input = if i % 2 == 0 { &rg_bash } else { &grep };
-            let tool = if i % 2 == 0 { "bash" } else { "grep" };
-            assert!(gate("architect", tool, input).is_none(), "lệnh {i} không được chặn");
-            assert!(nudge("architect", tool, input).is_none(), "lệnh {i} chưa được nhắc");
+        // (a) 7 lệnh đủ loại: không nhắc, không chặn
+        for i in 0..7 {
+            assert!(gate("architect", tool_at(i)).is_none(), "lệnh {} không được chặn", i + 1);
+            assert!(nudge("architect", tool_at(i)).is_none(), "lệnh {} chưa được nhắc", i + 1);
         }
         // (b) lệnh thứ 8: nhắc đúng một lần
-        assert!(gate("architect", "grep", &grep).is_none());
-        let hint = nudge("architect", "grep", &grep).expect("lệnh thứ 8 phải nhắc");
+        assert!(gate("architect", tool_at(7)).is_none());
+        let hint = nudge("architect", tool_at(7)).expect("lệnh thứ 8 phải nhắc");
         assert!(hint.contains("[architect-search-nudge]") && hint.contains("researcher"));
+        assert!(nudge("architect", tool_at(7)).is_none(), "nhắc đúng một lần");
         // (c) lệnh thứ 9..15 chưa chặn; lệnh thứ 16 bị chặn và vẫn chặn tiếp
-        for _ in 9..=15 {
-            assert!(gate("architect", "grep", &grep).is_none());
-            assert!(nudge("architect", "grep", &grep).is_none());
+        for i in 8..15 {
+            assert!(gate("architect", tool_at(i)).is_none(), "lệnh {} chưa bị chặn", i + 1);
+            assert!(nudge("architect", tool_at(i)).is_none());
         }
-        let block = gate("architect", "grep", &grep).expect("lệnh thứ 16 phải bị chặn");
+        let block = gate("architect", tool_at(15)).expect("lệnh thứ 16 phải bị chặn");
         assert!(block.contains("[architect-search-cap]") && block.contains("task"));
-        assert!(gate("architect", "bash", &rg_bash).is_some(), "sau ngưỡng vẫn chặn");
+        assert!(gate("architect", tool_at(16)).is_some(), "sau ngưỡng vẫn chặn");
         // `task` giao việc: không bị chặn và đặt lại bộ đếm về 0
-        assert!(gate("architect", "task", &json!({ "tasks": [] })).is_none());
-        assert!(gate("architect", "grep", &grep).is_none(), "sau task bộ đếm về 0");
-        assert!(nudge("architect", "grep", &grep).is_none(), "sau task đếm lại từ 1, chưa nhắc");
+        assert!(gate("architect", "task").is_none());
+        assert!(gate("architect", "grep").is_none(), "sau task bộ đếm về 0");
+        assert!(nudge("architect", "grep").is_none(), "sau task đếm lại từ 1, chưa nhắc");
 
-        // (e) 20 lệnh read không làm tăng bộ đếm: 7 lệnh grep tiếp theo vẫn không bị chặn
+        // (e) 20 lệnh read không làm tăng bộ đếm: 6 lệnh grep tiếp theo vẫn không bị chặn
         for _ in 0..20 {
-            assert!(gate("architect", "read", &read).is_none());
-            assert!(nudge("architect", "read", &read).is_none());
+            assert!(gate("architect", "read").is_none());
+            assert!(nudge("architect", "read").is_none());
         }
         for _ in 2..=7 {
-            assert!(gate("architect", "grep", &grep).is_none(), "read không được đếm");
+            assert!(gate("architect", "grep").is_none(), "read không được đếm");
         }
-        assert!(gate("architect", "grep", &grep).is_none());
-        assert!(nudge("architect", "grep", &grep).is_some(), "lệnh dò thô thứ 8 sau khi reset phải nhắc");
+        assert!(gate("architect", "grep").is_none());
+        assert!(nudge("architect", "grep").is_some(), "lệnh dò thô thứ 8 sau khi reset phải nhắc");
 
         // (f) agent khác cùng phiên không bị đếm và không bị chặn
         for _ in 0..20 {
-            assert!(gate("researcher", "grep", &grep).is_none());
-            assert!(nudge("researcher", "grep", &grep).is_none());
-            assert!(gate("backend-specialist", "bash", &rg_bash).is_none());
+            assert!(gate("researcher", "grep").is_none());
+            assert!(nudge("researcher", "grep").is_none());
+            assert!(gate("backend-specialist", "bash").is_none());
         }
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `task` hủy nhắc ngưỡng 8 chưa kịp gửi: sau task không nhắc lại cho bộ đếm đã reset.
+    #[test]
+    fn architect_search_task_discards_pending_nudge() {
+        let root = temp_lifecycle_root("architect-search-pending");
+        let sid = "s-architect-pending";
+        for _ in 0..8 {
+            assert!(architect_search_gate(&root, sid, "architect", "bash").is_none());
+        }
+        assert!(architect_search_gate(&root, sid, "architect", "task").is_none());
+        assert!(architect_search_nudge(&root, sid, "architect", "bash").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Đếm nguyên tử: 8 luồng gọi gate song song (mỗi luồng 10 lần) không làm mất lần đếm nào.
+    #[test]
+    fn architect_search_count_is_atomic_under_parallel_hooks() {
+        let root = temp_lifecycle_root("architect-search-parallel");
+        let sid = "s-architect-parallel";
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..10 {
+                        architect_search_gate(&root, sid, "architect", "bash");
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().expect("luồng đếm không được panic");
+        }
+        let count = read_single_session(&root, sid).get(ARCHITECT_SEARCH_COUNT_KEY).and_then(|v| v.as_u64());
+        assert_eq!(count, Some(80), "80 lệnh song song phải được đếm đủ");
         let _ = fs::remove_dir_all(&root);
     }
 }

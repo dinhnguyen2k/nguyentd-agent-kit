@@ -2122,8 +2122,7 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
         "architect_search_gate" => {
             let agent = payload.get("agentName").and_then(|v| v.as_str()).unwrap_or("");
             let tool = payload.get("toolName").and_then(|v| v.as_str()).unwrap_or("");
-            let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
-            match crate::lifecycle::architect_search_gate(&root, sid, agent, tool, &input) {
+            match crate::lifecycle::architect_search_gate(&root, sid, agent, tool) {
                 Some(reason) => json!({ "block": true, "reason": reason }),
                 None => json!({}),
             }
@@ -2200,7 +2199,7 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
                 notices.push(hint);
             }
             let agent = payload.get("agentName").and_then(|v| v.as_str()).unwrap_or("");
-            if let Some(nudge) = crate::lifecycle::architect_search_nudge(&root, sid, agent, tool_name, &input) {
+            if let Some(nudge) = crate::lifecycle::architect_search_nudge(&root, sid, agent, tool_name) {
                 notices.push(nudge);
             }
             if tool_name == "bash" {

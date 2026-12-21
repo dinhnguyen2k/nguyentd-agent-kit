@@ -44,7 +44,7 @@ function shouldRunToolResultHook(toolName: string, input: unknown): boolean {
 	if (toolName === "grep" || toolName === "glob" || toolName === "eval") return true;
 	if (toolName === "bash") {
 		const cmd = typeof (input as { command?: unknown } | null)?.command === "string" ? String((input as { command: string }).command) : "";
-		return /^\s*(?:(?:rg|grep|egrep|fgrep|find|fd)\b|git\s+grep\b)|cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|fast-build\.sh|dotnet\s+(?:build|test)\b|vitest\b|ci-parity\.sh|cogain-fast(?:\.sh)?\s+(?:check|test-be|build-be|check-fe|context|check-i18n|verify|validate-system|gitlab-mr\s+(?:verify-gate|submit))\b|(?:bash|sh)\s+-n\b|(?:node|bun)\s+(?:--[A-Za-z0-9_=-]+\s+)*(?:-e|--eval)\b|python3?\s+-c\b|cargo\s+(?:test|build|check)\b/.test(cmd);
+		return /^\s*(?:rg|grep|egrep|fgrep|find|fd)\b|cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|fast-build\.sh|dotnet\s+(?:build|test)\b|vitest\b|ci-parity\.sh|cogain-fast(?:\.sh)?\s+(?:check|test-be|build-be|check-fe|context|check-i18n|verify|validate-system|gitlab-mr\s+(?:verify-gate|submit))\b|(?:bash|sh)\s+-n\b|(?:node|bun)\s+(?:--[A-Za-z0-9_=-]+\s+)*(?:-e|--eval)\b|python3?\s+-c\b|cargo\s+(?:test|build|check)\b/.test(cmd);
 	}
 	if (toolName === "write") {
 		const p = typeof (input as { path?: unknown } | null)?.path === "string" ? String((input as { path: string }).path) : "";
@@ -178,7 +178,9 @@ export default function workflowContext(pi: any): void {
 			}
 		}
 		const isMain = ctx.agent?.kind === "main";
-		if (!shouldRunToolResultHook(event.toolName, event.input)) return;
+		// Architect đếm mọi grep/glob/bash (kể cả git show, sed, cat): phải tới Rust để nhắc ở ngưỡng 8.
+		const architectCounted = ctx.agent?.name === "architect" && ARCHITECT_GATED_TOOLS[event.toolName] === true && event.toolName !== "task";
+		if (!architectCounted && !shouldRunToolResultHook(event.toolName, event.input)) return;
 		const root = findRepoRoot(ctx.cwd);
 		if (!root) return;
 		const res = callRustHook<{ notices?: string[] }>(root, "omp-lifecycle", {

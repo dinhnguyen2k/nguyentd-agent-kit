@@ -1,173 +1,150 @@
 # Cogain Agent Architecture
 
-**Updated:** 2026-12-11  
+**Updated:** 2026-12-21  
 **Scope:** coding agents for the Cogain .NET 8 microservices and React/Vite monorepo
 
 ## Goal
 
-Give an agent the smallest high-signal context that changes its decisions. Repository facts stay in rules/codebase docs, repeatable procedures stay in skills, and specialist profiles only route work.
+Give agents the smallest high-signal context that changes decisions: repo facts stay in rules/codebase docs, procedures in skills, and profiles only route work.
 
 ## Canonical Layers
 
 ```text
 Entry (AGENTS/CLAUDE/GEMINI)
-  -> AI_RULES.md                         global invariants and precedence
-  -> .agent/rules/{backend,frontend}.md path/domain invariants
-  -> .agent/contracts/*                  agent registry and task handoff contracts
+  -> AI_RULES.md                         global invariants & precedence
+  -> .agent/rules/{backend,frontend}.md  path/domain invariants
+  -> .agent/contracts/*                  agent registry & contracts
   -> .agent/agents/*.md                  role, routing, evidence policy
-  -> .agent/skills/*/SKILL.md            task procedure loaded on demand
-  -> .agent/knowledge/*                  skill lifecycle, freshness, MCP policy
-  -> references/scripts/source code      conditional detail and executable checks
-  -> .agent/evals/cases/*.json           observable behavior expectations
+  -> .agent/skills/*/SKILL.md            on-demand task procedures
+  -> .agent/knowledge/*                  governance & MCP policy
+  -> references/scripts/source           conditional detail & checks
+  -> .agent/evals/cases/*.json           observable behavior evals
 ```
-
-One concept has one owner. Other files link to that owner instead of copying it.
 
 ## Runtime Agent Registry
 
-The machine-readable source for available runtime agents is
-`.agent/contracts/agent-registry.json`. There are 6 standard worker/gate roles
-(`backend-specialist`, `frontend-specialist`, `test-author`, `verifier`, `researcher`,
-`reviewer`) coordinated by the control-plane `orchestrator`. A role mentioned in a
-workflow is not an agent unless it is registered there and has a profile.
+Source of truth: `.agent/contracts/agent-registry.json`.
+Nine worker/gate roles (5 workers: `backend-specialist`, `frontend-specialist`, `test-author`, `harness-maintainer`, `architect`; 4 read-only gates: `verifier`, `researcher`, `scout`, `reviewer`) operate under `orchestrator`.
 
 | Agent | Kind | Write boundary |
-| ----- | ---- | -------------- |
+| --- | --- | --- |
 | `orchestrator` | control | none |
-| `backend-specialist` | worker | `backend/**` (excludes tests and Migrations) |
-| `frontend-specialist` | worker | `frontend/**` (excludes tests) |
-| `test-author` | worker | `backend/tests/**`, `frontend/**/__tests__/**`, `frontend/**/*.{test,spec}.{ts,tsx}` (tạm khóa tự động viết test theo `AI_RULES.md` §6) |
-| `verifier` | gate | none (read-only tools) |
-| `researcher` | gate | none (read-only + web tools + `cogain-fast inventory` + ephemeral `/tmp/` or `.agent/scratch/` read redirect) |
-| `reviewer` | gate | none (read-only tools; opt-in on explicit user request) |
+| `backend-specialist` | worker | `backend/**` (excl. `backend/tests/**`, `backend/src/**/Migrations/**`) |
+| `frontend-specialist` | worker | `frontend/**` (excl. `__tests__`, `*.{test,spec}.{ts,tsx}`, `*/e2e/**`) |
+| `test-author` | worker | `backend/tests/**`, `frontend/**/__tests__/**`, `frontend/**/*.{test,spec}.{ts,tsx}`, `frontend/*/e2e/**` (excl. `backend/src/**`) |
+| `harness-maintainer` | worker | `.agent/**`, `.agents/**`, `.claude/**`, `AGENTS.md`, `AI_RULES.md`, `OPINION.md` (excl. `backend/**`, `frontend/**`; protected paths need `agent-role.sh maintainer`) |
+| `architect` | worker | `.planning/design/**` (excl. `backend/**`, `frontend/**`) |
+| `verifier` | gate | none (read-only; runs validation suites only on explicit request) |
+| `researcher` | gate | none (read-only + web/MCP + `inventory` + `/tmp/` or `.agent/scratch/`) |
+| `scout` | gate | none (narrow read-only + web/MCP + `inventory` + `/tmp/` or `.agent/scratch/`) |
+| `reviewer` | gate | none (read-only + `MCP:ui-ux`; opt-in on explicit user request) |
 
-Production code workers focus on application code, narrow edits to existing in-domain tests broken by contract changes, and narrow regression tests inside existing `*UnitTests` / `Architecture.Tests` / `frontend/<app>/*.test.ts(x)` trees (rule R2); creating new test projects, IntegrationTests, or E2E specs remains owned by `test-author`. Pure unit/architecture tests (`*UnitTests* --filter`, `*Architecture.Tests*`, single Vitest file) are permitted for narrow verification, while integration/DB/E2E suites are restricted to `test-author` and `verifier` on explicit user request (rule R1). Main không tự thực thi sửa mã (`AGENTS.md`).
-
-Security, database, performance, documentation, and release are conditional
-capabilities. They become separate agents only when a distinct permission boundary
-and an independent evaluation justify the additional coordination cost.
+Per `AI_RULES.md` §2 and `agent-registry.json`:
+- `test-author` authors tests from `.planning/test-plans/<id>.json` and locks Red/Green baselines via `cogain-fast test-plan lock|check` (never edits production code or `.agent/reports/test-runs/**`).
+- Under `R2`, coding specialists focus on app code; they may `Edit` broken in-domain tests and `Write` narrow regression tests inside existing `*UnitTests` / `Architecture.Tests` / `frontend/<app>/*.test.ts(x)` trees without weakening assertions. New test projects, `IntegrationTests`, and E2E `*.spec.*` belong exclusively to `test-author`.
+- Under `R1`, filtered non-DB unit/architecture checks (`*UnitTests* --filter`, `*Architecture.Tests*`, single Vitest file) are allowed; full/DB/E2E suites stay restricted to `test-author` and `verifier` on explicit request. `orchestrator` delegates edits rather than modifying source directly (`AGENTS.md`).
 
 ## Task Lifecycle
 
-Classify work before loading broad context or adding coordination:
-
 | Tier | Default context and gate |
 | --- | --- |
-| `fast` | Source + nearest test/pattern; static LSP + narrow build/typecheck; test suites `ON-DEMAND ONLY` |
-| `standard` | Selective rule/skill/context; static LSP + narrow build/typecheck; test suites `ON-DEMAND ONLY` |
-| `governed` | Task Manifest, explicit ownership; independent `verifier` only on explicit user request |
+| `fast` | Source + nearest test; static LSP + narrow build/typecheck; suites `ON-DEMAND ONLY` |
+| `standard` | Selective rule/skill; static LSP + narrow build/typecheck; suites `ON-DEMAND ONLY` |
+| `governed` | Task Manifest, explicit ownership; `verifier` only on explicit request |
 
-Fast and standard lanes are preserved for routine, low-risk work without manifest
-overhead. **Integration/DB/E2E test suites and destructive/release checks** (`*IntegrationTests*`,
-`MasterDataImport`, `playwright test`, `eslint`, `ci-parity.sh`) are **ON-DEMAND ONLY**:
-they run only when the user explicitly requests the action by name. Narrow build/typecheck,
-narrow pure unit tests (`*UnitTests* --filter`, `*Architecture.Tests*`, single Vitest file),
-and `cogain-fast check-i18n` may run before handoff.
-
-Only governed work follows the manifest contract in
-`.agent/contracts/task-manifest.schema.json`:
+- **Integration/DB/E2E & release checks** (`*IntegrationTests*`, `MasterDataImport`, `playwright test`, `eslint`, `ci-parity.sh`): **ON-DEMAND ONLY**.
+- Narrow build/typecheck, pure unit tests, and `cogain-fast check-i18n` may run before handoff.
+- Governed tasks follow `.agent/contracts/task-manifest.schema.json`:
 
 ```text
 TRIAGED -> PLANNED -> IMPLEMENTING -> VALIDATING -> REVIEWING -> READY
                                       \-> FAILED -> IMPLEMENTING (bounded retry)
 ```
 
-Single-slice work keeps a compact contract or checkpoint. Multi-slice work tracks
-structured lifecycle in `.agent/planning/{task-slug}/00-OVERVIEW.md` and slice contracts
-in `TASK-*.md` with `task-contract` blocks (validated by `cogain-fast task-contract`).
-Governed task manifests are derived from canonical TASK metadata rather than edited by hand.
-
-Task checkpoints and verification:
-- Full CI verification runs on explicit user request or MR submission via `.agent/scripts/ci-parity.sh`.
-- Explicit task-contract freeze/completion checkpoints (`gate-completion`) are owned by `orchestrator`/`maintainer`.
-- Parallel work requires disjoint write paths. The verifier is read-only and returns `pass`,
-  `fail`, or `blocked` with command evidence; it never repairs the source under review.
+Multi-slice work uses `.agent/planning/{task-slug}/00-OVERVIEW.md` and `TASK-*.md` (`cogain-fast task-contract`).
+`orchestrator`/`maintainer` own `gate-completion`; parallel work needs disjoint paths; `verifier` is read-only.
 
 ## Context Budget
 
-Context cost is a quality and latency constraint. The tracked budget is
-`.agent/contracts/context-budget.json`; run
-`cogain-fast report-context` before and after policy changes.
-The report measures static bytes and estimates tokens conservatively. Runtime token
-usage, tool calls, validation outcome, and rework must be recorded when the harness
-exposes them; byte estimates are a fallback, not a billing metric.
+Tracked in `.agent/contracts/context-budget.json`; run `cogain-fast report-context` before/after policy changes. Static byte/token counts are fallback estimates alongside runtime telemetry.
 
 ## Runtime Routing & Mode-Specific Loading
 
-Routing maps evidence to specialists without unconditional skill preloading:
+| Evidence / Scope | Agent | Procedure loading |
+| --- | --- | --- |
+| `backend/**`, C#, EF Core, API, DB, gRPC, broker | `backend-specialist` | `backend-development`; decision skills on demand |
+| `frontend/**`, React, route, query, form, UI | `frontend-specialist` | `frontend-development`; decision skills on demand |
+| Test-plan authoring & Red/Green locking | `test-author` | `testing-patterns` |
+| Harness/tool/rule changes (`.agent/**`) | `harness-maintainer` | No preload; Rust tests + `install-harness-wiring.sh` |
+| Architecture/technical design (`.planning/design/**`) | `architect` | `research` (delegates crawling to `researcher`) |
+| Validation & invariant checks (explicit request) | `verifier` | `testing-patterns`, `code-reviewer` (verify only) |
+| Broad investigation & evidence synthesis | `researcher` | `research` (`X-Ray Single-Wave`) |
+| Narrow read-only reconnaissance | `scout` | `research` (`X-Ray Single-Wave` investigator) |
+| Opt-in diff review & checklist audit | `reviewer` | `code-reviewer` |
+| Cross-service / cross-app contract | Domain specialist; `orchestrator` coordinates |
 
-| Evidence / Scope                                       | Agent                  | Mode-specific procedure loading                            |
-| ------------------------------------------------------ | ---------------------- | ---------------------------------------------------------- |
-| `backend/**`, C#, EF Core, API, DB, gRPC, broker       | `backend-specialist`   | `backend-development`; decision skills on demand           |
-| `frontend/**`, React, route, query, form, Tailwind, UI | `frontend-specialist`  | `frontend-development`; decision skills on demand          |
-| Test authoring, test repair (paused per `AI_RULES.md` §6) | `test-author`        | `testing-patterns` (only when explicitly enabled)              |
-| Validation & invariant checks (only on explicit request) | `verifier`           | `testing-patterns` (verification only)                       |
-| Scoped investigation & evidence synthesis (read-only)  | `researcher`           | `research`                                                 |
-| Opt-in diff review, risk and checklist audit (user request) | `reviewer`         | `code-reviewer`                                            |
-| Cross-service or cross-app decision                    | Primary domain specialist; Main coordinates cross-domain contracts |
-Specialists load minimal context: one baseline router plus one or two decision-changing skills.
+Specialists load one baseline router plus 1-2 decision skills.
+Under `X-Ray Single-Wave` (`research`), Main runs `cogain-fast slice <target>` (or `inventory`) first:
+- `<= 8` files / `<= 2,500` lines: Main reads directly (`0` subagents).
+- `> 2,500` lines: Main dispatches `2-3` `researcher` workers along `Disjoint Shards` with zero duplicate reads and `<= 4` tool turns per investigator.
 
 ## Project-Native Owners
 
-| Concern                                   | Owner                        |
-| ----------------------------------------- | ---------------------------- |
-| BaseService lifecycle and extension seams | `cogain-baseservice-hooks`   |
-| Excel import/export                       | `cogain-excel-import-export` |
-| Aggregate child synchronization           | `cogain-child-sync`          |
-| TanStack Query cache consistency          | `cogain-query-cache`         |
-| React Hook Form/Zod boundaries            | `cogain-form-rhf-zod`        |
-| Recurring repository failures             | `cogain-agent-gotchas`       |
+| Concern | Owner |
+| --- | --- |
+| BaseService lifecycle & extension seams | `cogain-baseservice-hooks` |
+| Excel import/export | `cogain-excel-import-export` |
+| Aggregate child synchronization | `cogain-child-sync` |
+| TanStack Query cache consistency | `cogain-query-cache` |
+| React Hook Form / Zod boundaries | `cogain-form-rhf-zod` |
+| React 19.1 + Vite SWC state/effect ownership | `cogain-react-state-effects` |
+| Screen/feature archetypes & UI budget | `cogain-screen-archetypes` |
+| Recurring repository failures | `cogain-agent-gotchas` |
 
-Generic skills remain available for transferable knowledge, but they do not override current source code or project-native owners.
+Generic skills provide transferable guidance only and never override source code or project-native owners.
 
 ## Knowledge Lifecycle
 
-`.agent/knowledge/skill-governance.json` records cleanup decisions, source trust tiers, crawler policy, MCP pilot policy, and eval cadence. Skills should keep stable procedures; current external facts should come from source references or read-only MCP tools at run time.
-
-External knowledge follows this gate:
-
-```text
-evidence -> proposal -> eval -> human approval -> publish
-```
-
-LinkedIn, Facebook, forum, and feed content are discovery leads only. They must be corroborated against Cogain source/rules or official documentation before any skill change.
-
-Quarantined skills are tracked in `.agent/knowledge/skill-governance.json` (with `reason` and `ownerAfterCleanup`); dead skill files under `.agent/quarantine/skills/` are cleaned up from disk and excluded from active auto-discovery.
+`.agent/knowledge/skill-governance.json` tracks cleanup decisions, trust tiers, crawler/MCP policy, and eval cadence (`evidence -> proposal -> eval -> human approval -> publish`). Quarantined skills are tracked there and removed from `.agent/quarantine/skills/`.
 
 ## Multi-Harness Layout
 
-`.agent/` is canonical. Harness directories use links and generated wiring rather than copied trees:
+`.agent/scripts/install-harness-wiring.sh` symlinks/generates profiles from `.agent/` across 4 runtimes (Antigravity, OMP, Claude Code, Codex) backed by `.agent/tools/cogain-fast`:
+- **AGY**: `.agents/hooks.json -> ../.agent/harness/agy/hooks.json` (`agy-pre|agy-lifecycle`), `.agents/{skills,workflows} -> ../.agent/*`, `.agents/agents/*.md` from `.agent/harness/agy/agents/` + `.agent/agents/` (`PostToolUse` binds `child_cid`).
+- **OMP**: `.omp/{WATCHDOG.*,config.yml,lsp.json,rules,hooks} -> ../.agent/harness/omp/*`, `.omp/agents/*.md` from `.agent/harness/omp/agents/` + `.agent/agents/`, `omp/hooks/pre/*.ts` -> `cogain-fast hook omp-guard|omp-lifecycle|omp-dispatch`.
+- **Claude**: `.claude/settings.json -> ../.agent/harness/claude/settings.json`, `.claude/{skills,commands} -> ../.agent/{skills,workflows}`, `.claude/rules/*.md -> ../../.agent/rules/*.md`, `.claude/agents/*.md -> ../../.agent/agents/*.md`.
+- **Codex**: `.codex/{config.toml,hooks.json}` from `.agent/harness/codex/` (`cogain-fast hook codex`; `cogain-fast ui-audit` for UI post-checks).
+- **LSP & UI-UX MCP**: `.agent/harness/lsp/` (Warm LSP `127.0.0.1:48991`, `cogain-lsp` / `cogain-mcp-bridge`, `CLOSED -> HALF_OPEN -> OPEN`); `.agent/harness/ui-ux/` (`cogain-ui-mcp` / `cogain-fast ui-mcp`).
 
-- `.agents/skills -> ../.agent/skills`
-- `.codex/skills -> ../.agent/skills`
-- `.claude/skills -> ../.agent/skills` and `.claude/rules/*.md -> ../../.agent/rules/*.md` (only `paths:`-scoped rules, managed by `.agent/scripts/install-harness-wiring.sh`)
-- `.claude/agents/{backend-specialist,frontend-specialist,test-author,verifier,researcher,reviewer}.md -> ../../.agent/agents/*.md` (`verifier`, `reviewer`, and `researcher` omit write tools)
-- `.omp/agents/*.md` (generated from `.agent/harness/omp/agents/` headers and `.agent/agents/` bodies via `.agent/scripts/install-harness-wiring.sh`)
-- `.agent/harness/ui-ux/` (`run-ui-ux-mcp.sh` / `install-ui-ux-mcp.sh` wrappers delegating UI-UX MCP, `cogain-fast ui` CLI, and post-edit TSX static diagnostics to `cogain-fast`)
+New harness profiles take effect only in a new session.
 
-New harness profiles take effect only in a new session; live profiles in an active session are not dynamically modified.
+## Core Runtime Tooling
+
+- **`cogain-fast`** (`.agent/tools/cogain-fast/`), unified Rust runtime with 5 canonical verbs:
+  - `context`: Blast-Radius P0, X-Ray `slice`, `why`, `inventory`, `--early-cutoff`.
+  - `check`: Salsa Early Cutoff interface hashing, AST ratchets, i18n, Warm LSP, UI-Audit, narrow build/typecheck, `flock`-locked `ProofLedger`.
+  - `run`: Read-only DB queries, HTTP probes, dev SQL, dev-server checks.
+  - `edit-safe`: Deterministic `codemod`, `contract-gen`, `xform`, `ocelot-keys`, `service-versions`.
+  - `ship`: Atomic commit/MR/tag pipeline with certificate verification.
+- **Learning Loop (`L0 -> L4`) & 3-Tier Benchmarks**:
+  - `cogain-fast feedback add` (`.planning/errors/FEEDBACK.jsonl`) & `friction add` / `summarize-friction` (`.agent/reports/agent-friction.jsonl`) enforce `L0 -> L4` fixes.
+  - `bench-static` (Tier 1 guard/latency/context budget) & `session-bench` (Tier 2 transcript metrics) pair with E2E benchmarks (Tier 3).
+- **`fastmut` (`cogain-mutate` v2)** (`.agent/tools/fastmut/`): single-file C# mutation testing (unit & Testcontainers) via multi-gen EnC (`MetadataUpdater.ApplyUpdate`), direct xUnit v2 runner, dirty-table Postgres reset, incremental coverage.
+- **TLA+ Specs** (`.agent/specs/`):
+  - `SessionLifecycleAndDominance.tla` (lock safety, scope dominance, todo serializability).
+  - `TestConeAndFeedbackSerializability.tla` (test-cone validity, TOCTOU manifest safety, feedback serializability; checked via `cogain-fast check spec`).
 
 ## Quality Gates
 
-Run:
+Run `cogain-fast validate-system` (checks frontmatter, links, skill refs, dependencies, eval coverage, size warnings, harness wiring) and `--write-catalog` after skill changes to regenerate `.agent/SKILLS.md`. Behavior cases live in `.agent/evals/cases/`.
 
-```bash
-cogain-fast validate-system
-```
-
-The validator checks skill frontmatter/names, local reference links, cross-skill references, specialist skill dependencies, eval coverage, prompt-size warnings, and harness links. Use `cogain-fast validate-system --write-catalog` after adding/removing a skill to regenerate `.agent/SKILLS.md` and validate. No catalog count claim is made before authorized generation proves actual metadata.
-
-Behavior cases live in `.agent/evals/cases/`. Static validation proves the package is connected; behavior evals prove instructions improve decisions. Model and routing evaluations run in isolated agent sessions using canonical cases before publishing changes to skills, models, or MCP configuration.
 ## Design Decisions
 
-- Concision is not minimal knowledge: keep non-obvious project procedures, but disclose detailed references only when needed.
-- File size is a diagnostic, not a target. Do not inflate a skill to match another repository's average KB.
-- More agents are not inherently better. Use the two domain specialists by default; introduce an additional role only when independent evaluation or a distinct permission boundary proves useful.
-- External library skills should be version-aligned and explicitly trusted. TanStack Intent may be adopted after reviewing its allowlist and generated changes; it is not run automatically by an agent.
-- MCP starts with Microsoft Learn and GitHub read-only. Add other MCP servers only after scoped review; do not give MCP tools production write authority or direct canonical skill-write authority.
+- Keep non-obvious procedures concise with progressive disclosure; file size is diagnostic.
+- Default to the two domain specialists; add roles only when distinct permission boundaries and evals justify cost.
+- External skills require version alignment and review; MCP starts read-only (Microsoft Learn, GitHub) with no production or canonical skill write access.
 
-These decisions align with Anthropic's context-engineering guidance, Microsoft Agent Framework progressive disclosure, Addy Osmani's skill anatomy/eval conventions, Aaron Stannard's retrieval-led .NET skills, and TanStack Intent's versioned package knowledge:
-
+References:
 - https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
 - https://www.anthropic.com/engineering/building-effective-agents
 - https://learn.microsoft.com/en-us/agent-framework/agents/skills

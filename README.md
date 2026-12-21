@@ -1,7 +1,13 @@
 # NguyenTD Agent Kit
 
-Bộ quy tắc, kỹ năng, luồng làm việc và công cụ kiểm soát an toàn dùng chung cho trợ lý lập trình AI (**Claude Code**, **Antigravity**, **OMP**, **Codex**).
-Toàn bộ cấu hình nằm tại một nguồn duy nhất `.agent/`, các công cụ khác chỉ trỏ liên kết (symlink) về đây để tránh lệch chuẩn.
+Bộ quy tắc, kỹ năng, luồng làm việc và bộ công cụ kiểm soát an toàn dùng chung cho **Claude Code**, **Antigravity**, **OMP** và **Codex**.
+Nguồn sự thật duy nhất nằm tại `.agent/`, còn các harness khác chỉ nối symlink/profile qua `.agent/scripts/install-harness-wiring.sh` để tránh lệch chuẩn.
+
+## Yêu cầu môi trường
+
+- **Node.js**: cần để chạy bộ cài `bin/install.js` và các tiện ích Node/Playwright.
+- **Rust / Cargo**: cần để `.agent/scripts/ensure-rust-tools.sh` kiểm tra và biên dịch binary `cogain-fast`.
+- **.NET 8 SDK** (tùy chọn): chỉ cần khi dùng công cụ mutation testing C# `fastmut`.
 
 ## Cài đặt nhanh (1 lệnh)
 
@@ -21,15 +27,17 @@ Các tùy chọn thường dùng:
 
 | Cờ | Tác dụng |
 | --- | --- |
-| `--update` | Cập nhật tệp đã có và tự sao lưu bản cũ vào `.agent/scratch/kit-backups/<timestamp>/` |
+| `--update` (hoặc `--force`) | Cập nhật tệp đã có và tự sao lưu bản cũ vào `.agent/scratch/kit-backups/<timestamp>/` |
 | `--dry-run` | Xem trước các tệp sẽ thêm/cập nhật mà không ghi ra đĩa |
 | `--core` | Chỉ cài bản thu gọn `.agent-core` (phối hợp và nghiên cứu) |
-| `--no-updater` | Bỏ qua bước kích hoạt dịch vụ tự cập nhật nền `agent-updater` |
+| `--with-updater` | Tải và kích hoạt `agent-updater` từ GitHub qua `npx` nếu máy chưa cài sẵn |
+| `--no-updater` | Bỏ qua bước kích hoạt tiến trình tự cập nhật nền `agent-updater` |
 
-Lệnh cài đầy đủ sẽ tự thực hiện 3 việc:
+Lệnh cài đầy đủ sẽ tự thực hiện 4 bước:
 1. Chép `AI_RULES.md`, `OPINION.md`, `AGENTS.md`, `.agent/` và tạo liên kết `CLAUDE.md`, `GEMINI.md`, `ANTIGRAVITY.md` trỏ về `AGENTS.md`.
-2. Chạy `.agent/scripts/install-harness-wiring.sh` để nối cấu hình cho `.claude`, `.codex`, `.agents` và `.omp`.
-3. Kích hoạt tiến trình `agent-updater` (trừ khi truyền `--no-updater` hoặc `--core`).
+2. Chạy `.agent/scripts/ensure-rust-tools.sh` để kiểm tra/biên dịch công cụ Rust `cogain-fast`.
+3. Chạy `.agent/scripts/install-harness-wiring.sh` để nối cấu hình cho `.claude`, `.codex`, `.agents` và `.omp`.
+4. Kích hoạt tiến trình `agent-updater` nếu đã cài trên máy (hoặc kéo từ xa khi truyền `--with-updater`; bỏ qua nếu truyền `--no-updater` hoặc `--core`).
 
 ## Cài đặt qua Git Clone
 
@@ -43,11 +51,22 @@ node ~/nguyentd-agent-kit/bin/install.js --update
 
 | Thành phần | Vai trò |
 | --- | --- |
-| [AGENTS.md](AGENTS.md) & [AI_RULES.md](AI_RULES.md) | Điểm vào duy nhất, thứ tự ưu tiên, cổng an toàn và phân tầng tự quyết (Xanh - Vàng - Đỏ) |
-| [solution-complexity.md](.agent/rules/solution-complexity.md) | Bộ chuẩn suy luận độ phức tạp tương xứng: chống cả vẽ thừa lẫn cắt thiếu ranh giới thiết yếu |
-| `.agent/rules/` & `.agent/agents/` | Quy tắc theo miền và 6 vai trò chuẩn (`backend-specialist`, `frontend-specialist`, `test-author`, `verifier`, `researcher`, `reviewer`) |
-| `.agent/skills/` & `.agent/workflows/` | Kỹ năng chuyên môn nạp theo nhu cầu (gồm [nghiên cứu sâu 2 pha](.agent/skills/research/SKILL.md)) và các quy trình `/plan`, `/brainstorm`, `/orchestrate`, `/upgrade-agent` |
-| `.agent/tools/cogain-fast/` | Bộ CLI Rust cưỡng chế ranh giới an toàn (`guard`), kiểm định cấu trúc (`validate-system`) và đồng bộ kit (`sync-kit`) |
+| [AGENTS.md](AGENTS.md) & [AI_RULES.md](AI_RULES.md) | Điểm vào duy nhất, thứ tự ưu tiên tri thức, phân tầng tự quyết (Xanh - Vàng - Đỏ), vòng học lỗi lặp `L0 -> L4` và cổng an toàn `R1-R11` |
+| [.agent/ARCHITECTURE.md](.agent/ARCHITECTURE.md) & [solution-complexity.md](.agent/rules/solution-complexity.md) | Kiến trúc tổng thể hệ thống agent và chuẩn suy luận độ phức tạp (`Eliminate -> Reuse -> Replace`) |
+| `.agent/rules/` & `.agent/agents/` | Quy tắc theo miền và **9 vai trò chuyên biệt** (ngoài tầng điều phối `orchestrator`): thực thi (`backend-specialist`, `frontend-specialist`, `test-author`, `harness-maintainer`, `architect`) và cổng chỉ đọc (`verifier`, `researcher`, `scout`, `reviewer`) |
+| `.agent/skills/` & `.agent/workflows/` | **18 kỹ năng** nạp theo nhu cầu (gồm giao thức nghiên cứu [X-Ray Single-Wave](.agent/skills/research/SKILL.md)) và **8 quy trình** (`/plan`, `/brainstorm`, `/orchestrate`, `/debug`, `/e2e`, `/health`, `/merge-gate`, `/upgrade-agent`) |
+| `.agent/tools/cogain-fast/` | Bộ CLI Rust thống nhất quanh **5 động từ chuẩn** (`context`, `check`, `run`, `edit-safe`, `ship`), tích hợp Salsa Early Cutoff, Blast-Radius, ProofLedger, Warm LSP Daemon, UI-UX MCP, `guard`, `validate-system`, `sync-kit`, `treehouse`, `daily-report` và bộ benchmark (`bench-static`, `session-bench`) |
+| [.agent/tools/fastmut/](.agent/tools/fastmut/README.md) & `.agent/specs/` | Công cụ mutation testing C# nhanh (`fastmut` v2 / `cogain-mutate`, dùng Multi-generation EnC và reset Postgres theo bảng bẩn) cùng 2 đặc tả hình thức TLA+ kiểm chứng vòng đời phiên và test-cone |
+
+## 5 động từ chuẩn của `cogain-fast`
+
+| Lệnh | Tác dụng |
+| --- | --- |
+| `context <target>` | Chụp lát cắt đồ thị ảnh hưởng, điểm nóng độ phức tạp & lỗi P0 giao dịch (<120ms) (`--impact` \| `--early-cutoff`) |
+| `check [scope]` | 1 cổng kiểm chứng duy nhất (Early Cutoff InterfaceHash + AST + i18n + Warm LSP + UI-Audit + Build/Typecheck) |
+| `run <op>` | Tay & mắt thực thi an toàn (`db` \| `probe` \| `sql-dev` \| `servers` \| `office`) |
+| `edit-safe <op>` | Biến đổi mã & cấu hình tất định an toàn (`codemod` \| `contract-gen` \| `xform` \| `ocelot-keys` \| `service-versions`) |
+| `ship` | Đường ống bàn giao nguyên tử có sổ chứng chỉ ProofLedger (`verify -> commit -> push -> MR -> tag`) |
 
 ## Cập nhật và đồng bộ hai chiều
 
@@ -67,6 +86,7 @@ node ~/nguyentd-agent-kit/bin/install.js --update
 
 ## Lưu ý nhanh
 
-- **Tài khoản & công cụ cục bộ:** Kho kit công khai không chứa API key hay thông tin tài khoản. Trên máy mới dùng OMP/C#, khai báo tài khoản cá nhân tại `~/.omp/agent/config.yml` và chỉnh đường dẫn `csharp-ls` / `.NET` trong `.agent/harness/omp/lsp.json` nếu khác mặc định, sau đó mở phiên mới.
+- **Tài khoản & công cụ cục bộ:** Kho kit công khai không chứa API key hay thông tin tài khoản.
+- Trên máy mới dùng OMP/C#, khai báo tài khoản cá nhân tại `~/.omp/agent/config.yml` và chỉnh đường dẫn `csharp-ls` / `.NET` trong `.agent/harness/omp/lsp.json` nếu khác mặc định, sau đó mở phiên mới.
 - **Quyền thực thi:** Bộ kit không tự cấp quyền đọc/ghi máy hay truy cập mạng; quyền chạy lệnh vẫn do công cụ AI đang dùng kiểm soát.
-- **Tài liệu bắt đầu nhanh:** Xem thêm [quy tắc gốc](AI_RULES.md), [chuẩn độ phức tạp](.agent/rules/solution-complexity.md), [cách phối hợp bản gọn](core/.agent-core/team.md) và [cách nghiên cứu](.agent/skills/research/SKILL.md).
+- **Tài liệu bắt đầu nhanh:** Xem thêm [quy tắc gốc](AI_RULES.md), [kiến trúc hệ thống](.agent/ARCHITECTURE.md), [chuẩn độ phức tạp](.agent/rules/solution-complexity.md), [cách phối hợp bản gọn](core/.agent-core/team.md), [giao thức nghiên cứu](.agent/skills/research/SKILL.md) và [công cụ mutation testing](.agent/tools/fastmut/README.md).
