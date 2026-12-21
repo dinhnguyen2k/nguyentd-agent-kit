@@ -47,6 +47,44 @@ cd /duong/dan/du-an
 node ~/nguyentd-agent-kit/bin/install.js --update
 ```
 
+## Mô hình vận hành
+
+```mermaid
+flowchart TB
+    subgraph Runtimes["1. Công cụ AI (nối qua install-harness-wiring.sh)"]
+        H["Claude Code / Antigravity / OMP / Codex"]
+    end
+
+    subgraph Core["2. Một nguồn sự thật (.agent/ + AGENTS.md + AI_RULES.md)"]
+        MAIN["Main / Orchestrator - Phân tầng Xanh, Vàng, Đỏ"]
+        CTX["cogain-fast context - X-Ray & Blast-Radius (< 120ms)"]
+    end
+
+    subgraph Roles["3. 9 vai trò chuyên biệt (chặn chéo miền bằng guard R1-R11)"]
+        RES["Chỉ đọc: researcher, scout | Thiết kế: architect"]
+        WORK["Thực thi: backend, frontend, test-author, harness-maintainer"]
+        GATE["Cổng độc lập (khi yêu cầu): verifier, reviewer"]
+    end
+
+    subgraph Verify["4. Kiểm chứng, bàn giao & tự học"]
+        CHK["cogain-fast check & fastmut - AST, LSP, i18n, UI-Audit, Mutation"]
+        SHIP["cogain-fast ship - ProofLedger -> commit, MR, tag"]
+        LEARN["Vòng học L0 -> L4 - feedback, friction -> /upgrade-agent"]
+    end
+
+    H -->|symlink & hooks| MAIN
+    MAIN --> CTX
+    CTX --> RES
+    CTX --> WORK
+    RES -->|bằng chứng & thiết kế| MAIN
+    WORK -->|mã nguồn & test| CHK
+    CHK -->|đạt| GATE
+    CHK -->|đạt| SHIP
+    GATE -->|duyệt| SHIP
+    CHK -.->|lỗi lặp lần 2| LEARN
+    LEARN -.->|khóa bằng test / guard| Core
+```
+
 ## Cấu trúc cốt lõi
 
 | Thành phần | Vai trò |
