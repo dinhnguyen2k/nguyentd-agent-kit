@@ -5,8 +5,6 @@ description: "When seeding, backfilling or editing data on dev/test databases, w
 
 # DEV-DATA-SEED.MD - Seed Dữ Liệu Dev Và Dữ Liệu Do E2E Tạo
 
-> Quyền ghi DB vẫn theo `AI_RULES.md` §2, §4; rule này chỉ quy định cách ghi khi đã được phép.
-
 ## 1. Nguyên Tắc Gốc
 
 Dữ liệu seed hoặc do E2E tạo phải trông như dữ liệu nghiệp vụ thật do người dùng thật nhập.

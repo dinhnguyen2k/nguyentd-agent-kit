@@ -7,7 +7,7 @@ metadata:
 
 # Playwright Browser & UI Gate
 
-Prefer the reusable Cogain CLIs over writing ad-hoc temporary scripts. Execute only when the user explicitly authorizes browser checks (`AI_RULES.md` §2).
+Prefer the reusable Cogain CLIs over writing ad-hoc temporary scripts.
 
 ## 1. Mandatory Video Evidence Protocol (No Video = Unverified)
 
@@ -16,6 +16,15 @@ Every Playwright verification run MUST record a real `.webm` session video for i
 1. **`cogain-browser.cjs probe`**: automatically records a `.webm` video (custom `--video <file.webm>` or `.agent/scratch/playwright-videos/<app>-<ts>.webm`) and returns `video: { path, sha256, bytes }`. Attach that exact path + SHA-256 in your report.
 2. **`run-ui-gate.cjs capture` / `review`**: automatically records `<out>/session.webm`, embeds `video: { path: "session.webm", sha256, bytes }` into `evidence.json`, and requires `--video <sha256>` when running `review`. Missing/corrupt video fails `validate-ui-evidence`.
 3. **Custom script fallback (`run.js`)**: must pass `recordVideo: { dir: '.agent/scratch/playwright-videos', size: { width: 1440, height: 900 } }` to `browser.newContext(...)`, keep `const video = page.video()`, call `await context.close()` before `await video.path()`, and cite the saved `.webm` path + SHA-256 in the report.
+
+## 1A. Seed dữ liệu dev để test chức năng thật
+
+- Khi DB dev chưa có dữ liệu đáp ứng chức năng cần test (ví dụ chưa có bản đồng bộ Vân tay): agent ĐƯỢC seed đủ dữ liệu trên dev để test chức năng thật; không dừng, không hỏi lại, không chỉ test trên dữ liệu hiện có rồi báo `blocked`.
+- Ưu tiên seed qua UI/API của app; chỉ dùng SQL khi app không có đường tương ứng, chạy bằng `cogain-fast run sql-dev`.
+- Tuân thủ `.agent/rules/dev-data-seed.md`: người tạo là tài khoản E2E, không dùng tên/mã mang dấu hiệu test, ghi manifest vào `.agent/reports/dev-seed/`, không ghi ra ngoài DB dev.
+- Trước khi ghi: sao lưu và chụp checksum các bảng sẽ đổi.
+- Sau test: GIỮ LẠI hay ROLLBACK do người dùng nói rõ từng trường hợp; chưa nói thì giữ nguyên, ghi manifest và báo lại để người dùng chọn.
+- Khi được yêu cầu rollback mà boundary-guard chặn lệnh xóa/restore: soạn script rollback và nêu lệnh cho người dùng tự chạy; không lách guard.
 
 ## 2. Reusable CLIs (Prefer These First)
 

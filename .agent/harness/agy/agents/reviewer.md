@@ -1,7 +1,6 @@
 ---
 name: reviewer
 description: "Cogain code reviewer. Reviews a diff or file set against AI_RULES.md, domain rules, and review skills; reports findings with evidence and never edits."
-model: inherit
 subagent: true
 mainAgent: false
 tools: [read_file, run_command, manage_task, search_web]

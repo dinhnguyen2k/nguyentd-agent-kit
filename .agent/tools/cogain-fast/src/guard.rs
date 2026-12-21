@@ -280,7 +280,7 @@ fn glob_to_regex(glob: &str) -> Result<Regex, regex::Error> {
     Regex::new(&out)
 }
 
-fn glob_matches(glob: &str, rel_path: &str) -> bool {
+pub(crate) fn glob_matches(glob: &str, rel_path: &str) -> bool {
     glob_matches_bounded(glob, rel_path, 0)
 }
 
@@ -816,9 +816,12 @@ fn valid_known_role_or_agent(role: &str) -> bool {
             | "test-author"
             | "verifier"
             | "researcher"
+            | "scout"
             | "reviewer"
             | "code-reviewer"
             | "maintainer"
+            | "architect"
+            | "harness-maintainer"
             | "backend-specialist"
             | "frontend-specialist"
             | "orchestrator"
@@ -870,7 +873,7 @@ fn find_agent_in_registry(registry: &Value, agent_name: &str) -> Option<AgentEnt
 fn map_agent_name_to_role(name: &str) -> &'static str {
     match name {
         "verifier" => "verifier",
-        "researcher" => "researcher",
+        "researcher" | "scout" => "researcher",
         "reviewer" | "code-reviewer" => "reviewer",
         "test-author" => "test-author",
         "maintainer" => "maintainer",
@@ -882,6 +885,8 @@ fn map_agent_name_to_role(name: &str) -> &'static str {
 struct ResolvedRole {
     role: String,
     agent_entry: Option<AgentEntry>,
+    /// Subagent bất kỳ (kể cả `task`/`sonic` không có trong registry) - không bao giờ bị coi là Main.
+    is_subagent: bool,
     base_role: String,
     inline_role: Option<String>,
     inline_clamped: bool,
@@ -915,6 +920,20 @@ fn resolve_role(
             is_subagent = true;
             agent_entry = find_agent_in_registry(registry, trimmed);
             base_role = map_agent_name_to_role(trimmed).to_string();
+            // `harness-maintainer` chỉ nhận quyền `maintainer` khi người dùng đã mở cổng (`agent-role.sh maintainer`);
+            // cổng đóng thì là `implementer` bị giới hạn bởi `write_paths` của registry.
+            if trimmed == "harness-maintainer" {
+                let state_r = options.state_role.clone().or_else(|| {
+                    if options.sandbox {
+                        None
+                    } else {
+                        read_state_file_role(target_root, options.conversation_id.as_deref(), true)
+                    }
+                });
+                if state_r.as_deref() == Some("maintainer") {
+                    base_role = "maintainer".to_string();
+                }
+            }
         }
     }
 
@@ -985,6 +1004,7 @@ fn resolve_role(
     ResolvedRole {
         role: effective_role,
         agent_entry,
+        is_subagent,
         base_role,
         inline_role,
         inline_clamped,
@@ -2229,24 +2249,6 @@ fn is_narrow_pure_unit_test_command(eph_stripped_quote: &str, shell_c_inner: &[S
     checked_any
 }
 
-fn is_app_source_path(rel: &str) -> bool {
-    let r = rel.trim_start_matches("./");
-    if !(r.starts_with("backend/src/") || r.starts_with("frontend/")) {
-        return false;
-    }
-    if r.contains("/__tests__/") || r.contains(".test.") || r.contains(".spec.") {
-        return false;
-    }
-    true
-}
-
-fn is_main_red_zone_path(rel: &str) -> bool {
-    let r = rel.trim_start_matches("./");
-    r.starts_with("backend/src/BuildingBlocks/")
-        || r.ends_with(".proto")
-        || r.contains("/Migrations/")
-}
-
 // Chỉ nhận diện đầu vào tĩnh, không mở tệp bí mật để quyết định quyền.
 fn credential_read_decision(
     cache: &RegistryCache,
@@ -2366,10 +2368,11 @@ fn credential_shell_decision(cache: &RegistryCache, command: &str) -> Option<Gua
                 true,
             );
             if !help_only {
-                return Some(GuardDecision::deny(
-                    "R5-db-wrapper",
-                    &cache.groups["db_direct_client"].deny_message,
-                ));
+                let msg = format!(
+                    "{} Mẫu: `cogain-fast run db tables --service <Svc>` hoặc `cogain-fast pg-readonly query --service <Svc> --sql \"SELECT ...\" --limit 20` (--limit 1..100).",
+                    cache.groups["db_direct_client"].deny_message
+                );
+                return Some(GuardDecision::deny("R5-db-wrapper", &msg));
             }
         }
     }
@@ -2457,28 +2460,6 @@ pub(crate) fn extract_added_lines_for_r10(old_text: &str, new_text: &str) -> Str
         added.push(line);
     }
     added.join("\n")
-}
-
-pub(crate) fn count_changed_lines(old_text: Option<&str>, new_text: &str) -> u64 {
-    let Some(old) = old_text else {
-        return (new_text.lines().count() as u64).max(1);
-    };
-    let mut old_counts: HashMap<&str, usize> = HashMap::new();
-    for line in old.lines() {
-        *old_counts.entry(line).or_insert(0) += 1;
-    }
-    let mut added = 0u64;
-    for line in new_text.lines() {
-        if let Some(c) = old_counts.get_mut(line) {
-            if *c > 0 {
-                *c -= 1;
-                continue;
-            }
-        }
-        added += 1;
-    }
-    let removed: u64 = old_counts.values().map(|&v| v as u64).sum();
-    added.max(removed).max(1)
 }
 
 pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> GuardDecision {
@@ -2582,10 +2563,6 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         tool_name,
         "Write" | "write_file" | "write_to_file" | "create_file"
     ) && old_content_owned.is_none();
-    let edit_delta_lines = new_content_owned
-        .as_deref()
-        .map(|nc| count_changed_lines(old_content_owned.as_deref(), nc))
-        .unwrap_or(1);
     let r10_content: Option<String> = new_content_owned.map(|nc| {
         if let Some(ref oc) = old_content_owned {
             extract_added_lines_for_r10(oc, &nc)
@@ -2625,62 +2602,14 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             );
         }
 
-        // R2 test-write ownership:
-        // - `test-author` & `maintainer`: toàn quyền trên cây test.
-        // - `backend-specialist` (hoặc Main `implementer`): Edit tệp test `.cs` sẵn có cùng miền,
-        //   VÀ Write thêm regression test `.cs` hẹp bên trong project `Architecture.Tests` hoặc `*.UnitTests` ĐÃ TỒN TẠI
-        //   (vẫn cấm IntegrationTests, tạo project/`.csproj` mới, hay sửa test FE).
-        // - `frontend-specialist` (hoặc Main `implementer`): Edit tệp test FE sẵn có,
-        //   VÀ Write thêm regression test `*.test.ts`/`*.test.tsx` hẹp trong app `frontend/<app>/` ĐÃ TỒN TẠI
-        //   (vẫn cấm tạo mới E2E `*.spec.*` hay sửa test BE).
-        let specialist_name = resolved
-            .agent_entry
-            .as_ref()
-            .map(|e| e.name.as_str())
-            .unwrap_or("");
+        // R2: chỉ `test-author` (và `maintainer`) ghi cây test và khóa test-plan; người viết code không tự chấm bài
+        // (đo 19/12: backend sửa `Assert.Equal(110→96)`, làm yếu assert để qua).
         let is_test_file = test_paths.iter().any(|g| glob_matches(g, &rel));
-        let is_be_impl = matches!(specialist_name, "backend-specialist")
-            || (specialist_name.is_empty() && resolved.role == "implementer");
-        let is_fe_impl = matches!(specialist_name, "frontend-specialist")
-            || (specialist_name.is_empty() && resolved.role == "implementer");
-        let existing_test_file =
-            is_test_file && !is_write_create_tool && (!options.check_fs || effective_root.join(&rel).is_file());
-        let be_existing_unit_or_arch = rel.starts_with("backend/tests/")
-            && rel.ends_with(".cs")
-            && rel
-                .split('/')
-                .nth(2)
-                .map(|proj| {
-                    let allowed_proj = proj == "Architecture.Tests" || proj.ends_with(".UnitTests");
-                    let proj_exists = !options.check_fs
-                        || effective_root.join("backend/tests").join(proj).is_dir();
-                    allowed_proj && proj_exists
-                })
-                .unwrap_or(false);
-        let fe_existing_app_unit_test = rel.starts_with("frontend/")
-            && (rel.ends_with(".test.ts") || rel.ends_with(".test.tsx"))
-            && rel
-                .split('/')
-                .nth(1)
-                .map(|app| !options.check_fs || effective_root.join("frontend").join(app).is_dir())
-                .unwrap_or(false);
-        let specialist_test_edit = is_test_file
-            && ((is_be_impl
-                && ((existing_test_file && rel.starts_with("backend/tests/") && rel.ends_with(".cs"))
-                    || (is_write_create_tool && be_existing_unit_or_arch)))
-                || (is_fe_impl
-                    && ((existing_test_file
-                        && rel.starts_with("frontend/")
-                        && (rel.ends_with(".test.ts")
-                            || rel.ends_with(".test.tsx")
-                            || rel.ends_with(".spec.ts")
-                            || rel.ends_with(".spec.tsx")))
-                        || (is_write_create_tool && fe_existing_app_unit_test))));
-        if is_test_file && !matches!(resolved.role.as_str(), "test-author" | "maintainer") && !specialist_test_edit {
+        if is_test_file && !matches!(resolved.role.as_str(), "test-author" | "maintainer") {
             return GuardDecision::deny(
                 "R2-test-write",
                 format!(
-                    "R2-test-write: tệp test `{rel}` thuộc quyền `test-author` (role hiện tại: `{}`; specialist chỉ được Edit test cũ hoặc Write regression test hẹp trong *UnitTests* / Architecture.Tests / *.test.ts(x) sẵn có cùng miền).",
+                    "R2-test-write: tệp test `{rel}` thuộc quyền `test-author` (role hiện tại: `{}`). Test sai đặc tả thì dừng và báo `test-spec-conflict` kèm case ID.",
                     resolved.role
                 ),
             );
@@ -2690,7 +2619,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         let shared = string_list_at(&registry, "/shared_write_paths");
         let in_shared = shared.iter().any(|g| glob_matches(g, &rel));
         if let Some(ref entry) = resolved.agent_entry {
-            if !specialist_test_edit && entry.deny_write_paths.iter().any(|g| glob_matches(g, &rel)) {
+            if entry.deny_write_paths.iter().any(|g| glob_matches(g, &rel)) {
                 return GuardDecision::deny(
                     "R4-outside-write-path",
                     format!(
@@ -2712,7 +2641,6 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             }
             if !in_shared
                 && !is_verifier_e2e
-                && !specialist_test_edit
                 && !entry.write_paths.is_empty()
                 && !entry.write_paths.iter().any(|g| glob_matches(g, &rel))
             {
@@ -2726,7 +2654,6 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             }
             if !in_shared
                 && !is_verifier_e2e
-                && !specialist_test_edit
                 && !options.slice_allowed_paths.is_empty()
                 && !options.slice_allowed_paths.iter().any(|pat| {
                     let norm_pat = pat.trim().replace('\\', "/");
@@ -2752,58 +2679,17 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             }
         }
 
-        // Main small-edit limit (Main implementer without specialist agent_entry: Red Zone always blocked; <= 4 app files in 1 domain, <= 40 delta lines in live session)
-        if resolved.role == "implementer"
-            && resolved.agent_entry.is_none()
-            && is_app_source_path(&rel)
-        {
-            if is_main_red_zone_path(&rel) {
-                return GuardDecision::deny(
-                    "R4-main-small-edit-limit",
-                    format!(
-                        "R4-main-small-edit-limit: Main không được sửa trực tiếp Vùng Đỏ `{rel}`; hãy giao specialist qua `invoke_subagent`."
-                    ),
-                );
-            }
-            if let Some(ref conv_id) = options.conversation_id {
-                if !conv_id.trim().is_empty() {
-                    let (files, prev_lines) = crate::lifecycle::get_main_direct_stats(&root, conv_id);
-                    let cur_domain = if rel.starts_with("backend/") {
-                        "backend"
-                    } else {
-                        "frontend"
-                    };
-                    let cross_domain = files.iter().any(|f| {
-                        let d = if f.starts_with("backend/") {
-                            "backend"
-                        } else {
-                            "frontend"
-                        };
-                        d != cur_domain
-                    });
-                    if cross_domain {
-                        return GuardDecision::deny(
-                            "R4-main-small-edit-limit",
-                            "R4-main-small-edit-limit: Main chỉ được sửa trực tiếp tối đa <= 4 tệp trong 1 miền và <= 40 dòng (đang chạm chéo backend + frontend); hãy giao specialist qua `invoke_subagent`."
-                                .to_string(),
-                        );
-                    }
-                    let next_files = if files.iter().any(|f| f == &rel) {
-                        files.len()
-                    } else {
-                        files.len() + 1
-                    };
-                    let next_lines = prev_lines.saturating_add(edit_delta_lines);
-                    if next_files > 4 || next_lines > 40 {
-                        return GuardDecision::deny(
-                            "R4-main-small-edit-limit",
-                            format!(
-                                "R4-main-small-edit-limit: Main chỉ được sửa trực tiếp <= 4 tệp trong 1 miền và <= 40 dòng (hiện thành {next_files} tệp / {next_lines} dòng); hãy giao specialist qua `invoke_subagent`."
-                            ),
-                        );
-                    }
-                }
-            }
+        // Main không ghi repo (AGENTS.md): chỉ `.planning/**` và đường ngoài repo (local://, tuyệt đối ngoài checkout) được phép.
+        let is_write_tool = matches!(
+            tool_name.to_ascii_lowercase().as_str(),
+            "edit" | "write" | "write_file" | "edit_file" | "write_to_file" | "create_file" | "multiedit" | "multi_edit" | "notebookedit" | "apply_patch"
+        );
+        let main_allowed = rel.starts_with(".planning/") || rel.starts_with('/') || raw_p.contains("://");
+        if is_write_tool && !resolved.is_subagent && resolved.role == "implementer" && resolved.agent_entry.is_none() && !main_allowed {
+            return GuardDecision::deny(
+                "R4-main-small-edit-limit",
+                "R4-main-small-edit-limit: Main không tự sửa (AGENTS.md): giao `task`/specialist bằng 1 lô `task`.".to_string(),
+            );
         }
 
         // R10 code conventions (maintainer allowed!)
@@ -2902,7 +2788,12 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 .get("test_runner")
                 .map(|g| g.deny_message.as_str())
                 .unwrap_or("Chỉ verifier/test-author được chạy test runner");
-            return GuardDecision::deny("R1-test-runner", deny_msg);
+            let hint = if matches!(resolved.role.as_str(), "researcher" | "reviewer") {
+                " Role này không được chạy test; báo Main giao verifier hoặc test-author."
+            } else {
+                " Chỉ chạy lệnh hẹp: `cogain-fast test-be <csproj> --filter <expr> --no-build` hoặc `vitest run <1 tệp .test.ts>`; không chạy full suite."
+            };
+            return GuardDecision::deny("R1-test-runner", &format!("{deny_msg}{hint}"));
         }
     }
 
@@ -3092,10 +2983,17 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             &raw_shell_c,
             &shell_c_inner,
         ) {
+            // Gọi lại kiểm tra theo từng mệnh đề để nêu đúng lệnh bị chặn (chỉ lấy tên lệnh đầu, không in tham số).
+            let blocked_head = split_shell_clauses(&eph_stripped_body)
+                .unwrap_or_default()
+                .iter()
+                .find(|c| is_readonly_shell_violation(resolved.role.as_str(), c, c, c, &[], &[]))
+                .and_then(|c| c.split_whitespace().next().map(|h| format!(" `{h}` bị chặn.")))
+                .unwrap_or_default();
             return GuardDecision::deny(
                 "R4-gate-readonly-shell",
                 format!(
-                    "R4-gate-readonly-shell: role `{}` chỉ được chạy lệnh read-only.",
+                    "R4-gate-readonly-shell: role `{}` chỉ được chạy lệnh read-only.{blocked_head} Đọc DB: `cogain-fast run db query --service <Svc> --sql \"SELECT ...\" --limit 20`; đọc mã: `cogain-fast context <target>`, `rg`, `jq`; lệnh ghi/sửa thì báo Main giao specialist qua `invoke_subagent`.",
                     resolved.role
                 ),
             );
@@ -3668,7 +3566,7 @@ mod tests {
         let opts = GuardOptions {
             root: Some(root),
             sandbox: true,
-            env_role: Some("implementer".to_string()),
+            agent_name: Some("backend-specialist".to_string()),
             state_role: Some(String::new()),
             check_fs: false,
             ..Default::default()
@@ -3826,18 +3724,24 @@ mod tests {
             "tool_name": "Bash",
             "tool_input": { "command": "dotnet test backend/tests/ServiceDesk.IntegrationTests/ServiceDesk.IntegrationTests.csproj --filter Foo" }
         }), &be_opts).rule_id.as_deref(), Some("R1-test-runner"));
+        // Người viết code không bao giờ ghi test hay tệp khóa test-plan, kể cả test cũ cùng miền.
+        for (tool, path) in [
+            ("Edit", "backend/tests/Excel.UnitTests/FooTests.cs"),
+            ("Write", "backend/tests/Excel.UnitTests/NewRegressionTests.cs"),
+            ("Write", "backend/tests/Architecture.Tests/NewInvariantTests.cs"),
+            ("Write", ".agent/reports/test-runs/TP-20261220-01.lock.json"),
+        ] {
+            let d = evaluate_boundary_payload(&json!({
+                "tool_name": tool,
+                "tool_input": { "file_path": path, "old_content": "a", "new_content": "b" }
+            }), &be_opts);
+            assert_eq!(d.rule_id.as_deref(), Some("R2-test-write"), "{tool} {path}");
+        }
+        let ta_opts = GuardOptions { agent_name: Some("test-author".to_string()), ..be_opts.clone() };
         assert!(!evaluate_boundary_payload(&json!({
             "tool_name": "Edit",
             "tool_input": { "file_path": "backend/tests/Excel.UnitTests/FooTests.cs", "old_content": "a", "new_content": "b" }
-        }), &be_opts).blocked);
-        assert!(!evaluate_boundary_payload(&json!({
-            "tool_name": "Write",
-            "tool_input": { "file_path": "backend/tests/Excel.UnitTests/NewRegressionTests.cs", "new_content": "class NewRegressionTests {}" }
-        }), &be_opts).blocked);
-        assert!(!evaluate_boundary_payload(&json!({
-            "tool_name": "Write",
-            "tool_input": { "file_path": "backend/tests/Architecture.Tests/NewInvariantTests.cs", "new_content": "class NewInvariantTests {}" }
-        }), &be_opts).blocked);
+        }), &ta_opts).blocked);
         assert_eq!(evaluate_boundary_payload(&json!({
             "tool_name": "Write",
             "tool_input": { "file_path": "backend/tests/ServiceDesk.IntegrationTests/NewIntTests.cs", "new_content": "class NewIntTests {}" }
@@ -3869,7 +3773,7 @@ mod tests {
     }
 
     #[test]
-    fn main_small_edit_limit_enforces_two_files_forty_lines_and_red_zone() {
+    fn main_never_writes_repo_outside_planning_but_specialists_and_external_pass() {
         let root = resolve_target_root(None).unwrap();
         let sess = format!("main-limit-{}", std::process::id());
         let opts = GuardOptions {
@@ -3881,25 +3785,36 @@ mod tests {
             conversation_id: Some(sess.clone()),
             ..Default::default()
         };
-        assert_eq!(evaluate_boundary_payload(&json!({
+        // Main sửa tệp app source bị chặn.
+        let main_edit = evaluate_boundary_payload(&json!({
             "tool_name": "Edit",
-            "tool_input": { "file_path": "backend/src/BuildingBlocks/Infrastructure/Foo.cs", "old_content": "a", "new_content": "b" }
-        }), &opts).rule_id.as_deref(), Some("R4-main-small-edit-limit"));
-
-        let small = evaluate_boundary_payload(&json!({
-            "tool_name": "Edit",
-            "tool_input": { "file_path": "frontend/hrm/src/a.tsx", "old_content": "a", "new_content": "b\nc" }
+            "tool_input": { "file_path": "frontend/hrm/src/a.tsx", "old_content": "a", "new_content": "b" }
         }), &opts);
-        assert!(!small.blocked);
+        assert_eq!(main_edit.rule_id.as_deref(), Some("R4-main-small-edit-limit"));
+        assert!(main_edit.blocked);
 
+        // Main không ghi test/spec, .agent/**, cấu hình hay AI_RULES; chỉ .planning/** và đường ngoài repo được phép.
+        for blocked_path in ["frontend/hrm/src/x.test.ts", ".agent/rules/a.md"] {
+            assert!(evaluate_boundary_payload(&json!({
+                "tool_name": "Edit",
+                "tool_input": { "file_path": blocked_path, "old_content": "a", "new_content": "b" }
+            }), &opts).blocked, "{blocked_path}");
+        }
+        for ok_path in ["local://plan.md", "/tmp/x.md"] {
+            let d = evaluate_boundary_payload(&json!({
+                "tool_name": "Edit",
+                "tool_input": { "file_path": ok_path, "old_content": "a", "new_content": "b" }
+            }), &opts);
+            assert!(!d.blocked, "{ok_path}: {:?}", d.rule_id);
+        }
+        // Artifact trong .planning/** vẫn cho Main ghi.
+        assert!(!evaluate_boundary_payload(&json!({
+            "tool_name": "Edit",
+            "tool_input": { "file_path": ".planning/notes.md", "old_content": "a", "new_content": "b" }
+        }), &opts).blocked);
+
+        // Specialist (backend-specialist) không bị ngưỡng Main chặn.
         let too_long = (0..45).map(|i| format!("const x{i} = {i};")).collect::<Vec<_>>().join("\n");
-        let over = evaluate_boundary_payload(&json!({
-            "tool_name": "Edit",
-            "tool_input": { "file_path": "frontend/hrm/src/a.tsx", "old_content": "a", "new_content": too_long }
-        }), &opts);
-        assert_eq!(over.rule_id.as_deref(), Some("R4-main-small-edit-limit"));
-
-        // Specialist (backend-specialist) must NOT be hit by Main small-edit limit
         let be_opts = GuardOptions {
             root: Some(root),
             sandbox: true,
@@ -3913,6 +3828,39 @@ mod tests {
             "tool_name": "Edit",
             "tool_input": { "file_path": "backend/src/BuildingBlocks/Infrastructure/Foo.cs", "old_content": "a", "new_content": too_long }
         }), &be_opts).blocked);
+    }
+
+    #[test]
+    fn harness_maintainer_writes_protected_paths_only_when_user_gate_open() {
+        let root = resolve_target_root(None).unwrap();
+        let opts = |state: &str| GuardOptions {
+            root: Some(root.clone()),
+            sandbox: true,
+            agent_name: Some("harness-maintainer".to_string()),
+            state_role: Some(state.to_string()),
+            check_fs: false,
+            ..Default::default()
+        };
+        let edit = |path: &str, o: &GuardOptions| {
+            evaluate_boundary_payload(&json!({
+                "tool_name": "Edit",
+                "tool_input": { "file_path": path, "old_content": "a", "new_content": "b" }
+            }), o)
+        };
+        let open = opts("maintainer");
+        let closed = opts("");
+        for p in [".agent/tools/cogain-fast/src/guard.rs", ".agent/contracts/agent-registry.json", "AI_RULES.md"] {
+            let d = edit(p, &open);
+            assert!(!d.blocked, "cổng mở phải cho ghi {p}: {:?}", d.rule_id);
+            assert_eq!(edit(p, &closed).rule_id.as_deref(), Some("R3-self-protect"), "cổng đóng phải chặn {p}");
+        }
+        // Cổng mở vẫn không lan sang mã sản phẩm, test hay migration.
+        for p in ["backend/src/HR/Foo.cs", "backend/tests/HR.UnitTests/FooTests.cs", "frontend/hrm/src/a.tsx"] {
+            assert!(edit(p, &open).blocked, "harness-maintainer không được ghi {p}");
+        }
+        // Agent con khác không mượn được cổng của người dùng.
+        let other = GuardOptions { agent_name: Some("backend-specialist".to_string()), ..opts("maintainer") };
+        assert_eq!(edit(".agent/tools/cogain-fast/src/guard.rs", &other).rule_id.as_deref(), Some("R3-self-protect"));
     }
 
     #[test]

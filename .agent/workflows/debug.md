@@ -16,11 +16,11 @@ Mặc định phân tích lỗi ở chế độ **Read-Only** (`AI_RULES.md` §2
 
 ## 2. Sửa Nguyên Nhân Gốc & Khóa Tái Phát (Khi User Yêu Cầu Sửa)
 - Áp `.agent/rules/solution-complexity.md`: phân biệt dữ liệu biên hợp lệ từ DB/input ngoài (xử lý tường minh) với bất biến nội bộ (cấm nuốt lỗi bằng `catch {}` hay fallback che giấu bug).
-- Sửa đúng nguyên nhân gốc nhỏ nhất theo phân quyền (`Main` sửa nhỏ dưới ngưỡng hoặc giao `backend-specialist` / `frontend-specialist`).
-- Kiểm chứng trước bàn giao bằng `cogain-fast verify` (hoặc `cogain-lsp check` + `fast-build.sh` / `fast-check.sh <app> --quick`) và khóa bất biến bằng regression test hẹp không DB (`dotnet test --filter` trên `*UnitTests*`/`*Architecture.Tests*` hoặc `vitest run <1 tệp>` theo `R1`/`R2`).
+- Sửa đúng nguyên nhân gốc nhỏ nhất theo phân quyền (giao `backend-specialist` / `frontend-specialist`).
+- Kiểm chứng trước bàn giao bằng `cogain-fast verify` (hoặc `cogain-lsp check` + `fast-build.sh` / `fast-check.sh <app> --quick`); bất biến vừa sửa thành case `kind: regression` trong test-plan để `test-author` viết test đỏ trước khi sửa (`.agent/workflows/orchestrate.md`).
 - Nếu là lỗi hệ thống hoặc lặp lần 2: ghi `cogain-fast feedback add` và `cogain-fast append-error append`, hạ xuống kiểm tra tự động `L0-L3`.
 
 ## 3. Mẫu Báo Cáo Gọn
 - **Nguyên nhân gốc**: 1-2 câu chỉ thẳng `file:line` và bất biến bị vỡ.
 - **Giải pháp / Thay đổi**: diff hoặc phương án sửa + phạm vi anh em chịu ảnh hưởng.
-- **Kiểm chứng**: lệnh thực tế đã chạy + kết quả (hoặc `Validation: not run - not requested`) và rủi ro còn lại.
+- **Kiểm chứng**: lệnh thực tế đã chạy + kết quả và rủi ro còn lại.

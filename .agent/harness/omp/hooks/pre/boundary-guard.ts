@@ -9,13 +9,15 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 type GuardCheck = {
-	tool_name: "Bash" | "Write" | "Edit" | "Read" | "Eval";
+	tool_name: "Bash" | "Read" | "Eval";
 	tool_input: Record<string, unknown>;
 };
 
+/** Tool ghi tệp: Rust (`normalize_tool_checks`) tự tách tệp từ input thô, gồm cả định dạng `@@:open` của OMP `edit`. */
+const WRITE_TOOLS: Record<string, true> = { edit: true, apply_patch: true, write: true, ast_edit: true };
+
 const REGISTRY_REL = join(".agent", "contracts", "agent-registry.json");
 const COGAIN_FAST_BIN = process.env.COGAIN_FAST_BIN || join(homedir(), ".local", "share", "cogain-agent", "bin", "cogain-fast");
-const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const SUB_EVAL_ESCAPE = /\bsh\(|\bBun\.\$|\$`|\bsubprocess\b|\bchild_process\b|\bos\.(?:system|popen|exec\w*|spawn\w*)\b|(?<![\w.$])(?:spawn|exec|execFile|fork)(?:Sync)?\(|\bBun\.write\(|\b(?:writeFileSync|appendFileSync)\(|\bopen\([^)]*,\s*["'][wax]|\bPath\([^)]*\)\.write_(?:text|bytes)\(/;
 
 function findRepoRoot(start: string): string | null {
@@ -43,46 +45,12 @@ function callOmpGuard(root: string, payload: Record<string, unknown>): GuardDeci
 	}
 }
 
-function extractPatchChecks(text: string, fallbackPaths: string[]): GuardCheck[] {
-	const checks: GuardCheck[] = [];
-	let curPath: string | null = null;
-	let added: string[] = [];
-	const flush = () => {
-		if (curPath && !URL_SCHEME.test(curPath)) {
-			checks.push({ tool_name: "Write", tool_input: { file_path: curPath, new_content: added.join("\n") } });
-		}
-		curPath = null;
-		added = [];
-	};
-	for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
-		const m = line.match(/^(?:\*\*\* (?:Add|Update|Delete) File:|\*\*\* Move to:|\+\+\+ b\/)\s*(.+)$/);
-		if (m) {
-			flush();
-			curPath = m[1].trim().replace(/^["']|["']$/g, "");
-			continue;
-		}
-		if (curPath && line.startsWith("+") && !line.startsWith("+++ ")) added.push(line.slice(1));
-	}
-	flush();
-	for (const p of fallbackPaths) {
-		if (p && !URL_SCHEME.test(p) && !checks.some(c => c.tool_input.file_path === p)) {
-			checks.push({ tool_name: "Write", tool_input: { file_path: p, new_content: added.join("\n") } });
-		}
-	}
-	return checks;
-}
-
 function toChecks(toolName: string, input: Record<string, unknown>): GuardCheck[] {
 	if (toolName === "read" || toolName === "grep" || toolName === "glob" || toolName === "ast_grep" || /^mcp_+filesystem_+read/.test(toolName)) {
 		return [{ tool_name: "Read", tool_input: input }];
 	}
 	if (toolName === "bash") {
 		return typeof input.command === "string" ? [{ tool_name: "Bash", tool_input: { command: input.command } }] : [];
-	}
-	if (toolName === "edit" || toolName === "apply_patch" || toolName === "write" || toolName === "ast_edit") {
-		const paths = [input.path, input.file_path].filter((v): v is string => typeof v === "string" && !v.startsWith("xd://"));
-		const text = Object.values(input).filter((v): v is string => typeof v === "string").join("\n");
-		return extractPatchChecks(text, paths);
 	}
 	if (toolName === "eval" && typeof input.code === "string") {
 		// Chỉ kiểm lệnh shell thật sự được chạy qua sh(...)/sh`...`; chuỗi, regex, comment trong mã eval không phải lệnh.
@@ -127,14 +95,11 @@ export default function boundaryGuard(pi: ExtensionAPI): void {
 			if (isSub && event.toolName === "eval" && SUB_EVAL_ESCAPE.test(String(input.code ?? ""))) {
 				return { block: true, reason: "[boundary-guard] Subagent eval phải gọi qua tool.bash / tool.edit / tool.write." };
 			}
-			const checks = toChecks(event.toolName, input).map(c =>
-				typeof c.tool_input.file_path === "string" && !isAbsolute(c.tool_input.file_path)
-					? { ...c, tool_input: { ...c.tool_input, file_path: resolve(ctx.cwd, c.tool_input.file_path) } }
-					: c,
-			);
-			if (checks.length === 0) return;
+			const isWrite = WRITE_TOOLS[event.toolName] === true;
+			const checks = isWrite ? [] : toChecks(event.toolName, input);
+			if (!isWrite && checks.length === 0) return;
 			const agentName = isPanel ? "reviewer" : isSub ? ctx.agent?.name : undefined;
-			const sliceAllowedPaths = isSub && checks.some(c => c.tool_name === "Write" || c.tool_name === "Edit") ? extractSliceAllowedPaths(root, ctx) : [];
+			const sliceAllowedPaths = isSub && isWrite ? extractSliceAllowedPaths(root, ctx) : [];
 			const decision = callOmpGuard(root, {
 				cwd: ctx.cwd,
 				toolName: event.toolName,
@@ -143,7 +108,7 @@ export default function boundaryGuard(pi: ExtensionAPI): void {
 				...(isPanel ? { panelMode: true } : {}),
 				...(agentName ? { agentName } : {}),
 				...(sliceAllowedPaths.length > 0 ? { sliceAllowedPaths } : {}),
-				checks,
+				...(isWrite ? {} : { checks }),
 			});
 			if (isPanel && decision === null) {
 				return { block: true, reason: "[boundary-guard] Panel mode fail-closed: không gọi được cogain-fast hook omp-guard." };

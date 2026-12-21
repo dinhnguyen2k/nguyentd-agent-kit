@@ -9,14 +9,13 @@ import { dirname, join, resolve } from "node:path";
 
 const REGISTRY_REL = join(".agent", "contracts", "agent-registry.json");
 const COGAIN_FAST_BIN = process.env.COGAIN_FAST_BIN || join(homedir(), ".local", "share", "cogain-agent", "bin", "cogain-fast");
-const MAX_REWORK_CONTINUATIONS_PER_HANDLE = 2;
-const MAX_AUDIT_WAVES_PER_USER_TURN = 2;
-const AUDIT_AGENTS = new Set(["reviewer", "security-reviewer"]);
+/** Tool của subagent `architect` đi qua cổng đếm dò thô (`architect_search_gate`); `task` đặt lại bộ đếm. */
+const ARCHITECT_GATED_TOOLS: Record<string, true> = { grep: true, glob: true, bash: true, task: true };
 const LIFECYCLE_MARKER = "<!-- cogain-workflow-lifecycle -->";
 const LIFECYCLE_BLOCK = `${LIFECYCLE_MARKER}
 [Quy tắc Vận hành & Chuyển hóa Tất định]
-- NGÔN NGỮ BẮT BUỘC (AI_RULES.md §8): Trả lời người dùng 100% Tiếng Việt có dấu đầy đủ, kết luận & số liệu trước.
-- Chuyển hóa thay vòng lặp: ưu tiên chạy \`cogain-fast slice\`, \`cogain-fast xform\`, \`cogain-fast contract-gen\`, \`cogain-fast verify\` (hoặc 5 động từ \`context\`/\`check\`/\`run\`/\`edit-safe\`/\`ship\`) thay cho các vòng đọc/audit thủ công; tra cứu quy mô dùng \`context <target>\`, test C# dùng \`test-be <Project> --filter <expr> --no-build\`; \`context\` không trả nội dung mã nên đọc mã bằng tool \`read\`, không gom rg/grep/find/đọc tệp vào \`eval\`; tối đa ${MAX_REWORK_CONTINUATIONS_PER_HANDLE} vòng gửi sửa tiếp trên 1 handle.`;
+- NGÔN NGỮ BẮT BUỘC (AI_RULES.md §7): Trả lời người dùng 100% Tiếng Việt có dấu đầy đủ, kết luận & số liệu trước.
+- Chuyển hóa thay vòng lặp: ưu tiên chạy \`cogain-fast slice\`, \`cogain-fast xform\`, \`cogain-fast contract-gen\`, \`cogain-fast verify\` (hoặc 5 động từ \`context\`/\`check\`/\`run\`/\`edit-safe\`/\`ship\`) thay cho các vòng đọc/audit thủ công; tra cứu quy mô dùng \`context <target>\`, test C# dùng \`test-be <Project> --filter <expr> --no-build\`; \`context\` không trả nội dung mã nên đọc mã bằng tool \`read\`, không gom rg/grep/find/đọc tệp vào \`eval\`; tối đa 2 vòng gửi sửa tiếp trên 1 handle.`;
 
 function findRepoRoot(start: string): string | null {
 	for (let dir = resolve(start); ; dir = dirname(dir)) {
@@ -45,7 +44,7 @@ function shouldRunToolResultHook(toolName: string, input: unknown): boolean {
 	if (toolName === "grep" || toolName === "glob" || toolName === "eval") return true;
 	if (toolName === "bash") {
 		const cmd = typeof (input as { command?: unknown } | null)?.command === "string" ? String((input as { command: string }).command) : "";
-		return /^\s*(?:rg|grep|egrep|fgrep|find|fd)\b|cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|fast-build\.sh|dotnet\s+(?:build|test)\b|vitest\b|ci-parity\.sh|cogain-fast(?:\.sh)?\s+(?:check|test-be|build-be|check-fe|context|check-i18n|verify|validate-system|gitlab-mr\s+(?:verify-gate|submit))\b|(?:bash|sh)\s+-n\b|(?:node|bun)\s+(?:--[A-Za-z0-9_=-]+\s+)*(?:-e|--eval)\b|python3?\s+-c\b|cargo\s+(?:test|build|check)\b/.test(cmd);
+		return /^\s*(?:(?:rg|grep|egrep|fgrep|find|fd)\b|git\s+grep\b)|cogain-lsp\s+check|lsp-cli\s+check|fast-check\.sh|fast-build\.sh|dotnet\s+(?:build|test)\b|vitest\b|ci-parity\.sh|cogain-fast(?:\.sh)?\s+(?:check|test-be|build-be|check-fe|context|check-i18n|verify|validate-system|gitlab-mr\s+(?:verify-gate|submit))\b|(?:bash|sh)\s+-n\b|(?:node|bun)\s+(?:--[A-Za-z0-9_=-]+\s+)*(?:-e|--eval)\b|python3?\s+-c\b|cargo\s+(?:test|build|check)\b/.test(cmd);
 	}
 	if (toolName === "write") {
 		const p = typeof (input as { path?: unknown } | null)?.path === "string" ? String((input as { path: string }).path) : "";
@@ -68,10 +67,8 @@ function extractText(msg: unknown): string {
 export default function workflowContext(pi: any): void {
 	if (process.env.COGAIN_PANEL_MODE === "1") return;
 	let openTodoCount = 0;
-	let auditWaves = 0;
 	let askWarned = false;
 	let subBriefed = false;
-	const continuations = new Map<string, number>();
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	pi.on("before_agent_start", (event: any, ctx: any) => {
@@ -80,7 +77,6 @@ export default function workflowContext(pi: any): void {
 		let turnNotices: string[] = [];
 		let autoBrief = "";
 		if (ctx.agent?.kind === "main" && event.reason !== "revive" && typeof event.prompt === "string" && event.prompt.trim()) {
-			auditWaves = 0;
 			askWarned = false;
 			const root = findRepoRoot(ctx.cwd);
 			if (root) {
@@ -126,6 +122,20 @@ export default function workflowContext(pi: any): void {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	pi.on("tool_call", (event: any, ctx: any) => {
 		try {
+			if (ctx.agent?.kind === "sub" && ctx.agent?.name === "architect") {
+				if (ARCHITECT_GATED_TOOLS[event.toolName] !== true) return undefined;
+				const root = findRepoRoot(ctx.cwd);
+				if (!root) return undefined;
+				const gate = callRustHook<{ block?: boolean; reason?: string }>(root, "omp-lifecycle", {
+					op: "architect_search_gate",
+					cwd: ctx.cwd,
+					sessionId: sessionIdOf(ctx),
+					agentName: ctx.agent.name,
+					toolName: event.toolName,
+					input: event.input ?? {},
+				});
+				return gate?.block && gate.reason ? { block: true, reason: gate.reason } : undefined;
+			}
 			if (ctx.agent?.kind !== "main" || ctx.agent?.name === "advisor") return;
 			const input = (event.input ?? {}) as Record<string, unknown>;
 			if (event.toolName === "ask" && !askWarned) {
@@ -138,28 +148,20 @@ export default function workflowContext(pi: any): void {
 					return { block: true, reason: "[non-blocking-queue] CẤM gọi ask chặn luồng khi còn nhánh độc lập chưa chạy xong (AI_RULES.md §3)." };
 				}
 			}
-			if (event.toolName === "task") {
-				const items = Array.isArray(input.tasks) ? (input.tasks as Array<Record<string, unknown>>) : [input];
-				if (items.some(it => typeof it?.agent === "string" && AUDIT_AGENTS.has(it.agent))) {
-					if (auditWaves >= MAX_AUDIT_WAVES_PER_USER_TURN) {
-						return { block: true, reason: `[audit-loop-cap] Đã chạm trần ${MAX_AUDIT_WAVES_PER_USER_TURN} đợt kiểm toán trong lượt này; hãy chạy cogain-fast verify và bàn giao.` };
-					}
-					auditWaves += 1;
-				}
+			const handleWrite = event.toolName === "write" && typeof input.path === "string" && input.path.startsWith("agent://");
+			if (event.toolName === "task" || handleWrite) {
 				const root = findRepoRoot(ctx.cwd);
 				if (root) {
-					const dc = callRustHook<{ block?: boolean; reason?: string }>(root, "omp-dispatch", { cwd: ctx.cwd, toolName: "task", input });
+					const sessFile = ctx.sessionManager?.getSessionFile?.();
+					const dc = callRustHook<{ block?: boolean; reason?: string }>(root, "omp-dispatch", {
+						cwd: ctx.cwd,
+						toolName: event.toolName,
+						input,
+						sessionId: ctx.sessionManager?.getSessionId?.() || "omp-main",
+						// `local://` của main nằm ở `<session>/local` cạnh tệp `<session>.jsonl`.
+						...(typeof sessFile === "string" && sessFile ? { localRoot: join(sessFile.replace(/\.jsonl$/, ""), "local") } : {}),
+					});
 					if (dc?.block && dc.reason) return { block: true, reason: dc.reason };
-				}
-			}
-			if (event.toolName === "write" && typeof input.path === "string" && input.path.startsWith("agent://")) {
-				const target = input.path.slice("agent://".length);
-				if (target && target !== "all") {
-					const used = continuations.get(target) ?? 0;
-					if (used >= MAX_REWORK_CONTINUATIONS_PER_HANDLE) {
-						return { block: true, reason: `[handle-retirement-cap] Handle '${target}' đã chạm trần ${MAX_REWORK_CONTINUATIONS_PER_HANDLE} vòng gửi sửa tiếp; hãy mở specialist mới ngữ cảnh sạch.` };
-					}
-					continuations.set(target, used + 1);
 				}
 			}
 		} catch { /* fail-open */ }
@@ -175,6 +177,7 @@ export default function workflowContext(pi: any): void {
 				for (const t of ph?.tasks ?? []) if (t?.status !== "completed" && t?.status !== "cancelled") openTodoCount += 1;
 			}
 		}
+		const isMain = ctx.agent?.kind === "main";
 		if (!shouldRunToolResultHook(event.toolName, event.input)) return;
 		const root = findRepoRoot(ctx.cwd);
 		if (!root) return;
@@ -184,7 +187,8 @@ export default function workflowContext(pi: any): void {
 			sessionId: ctx.sessionManager?.getSessionId?.() || "omp-main",
 			toolName: event.toolName,
 			input: event.input ?? {},
-			isSub: ctx.agent?.kind === "sub",
+			agentName: ctx.agent?.name ?? "",
+			isSub: !isMain,
 			isError: typeof event.isError === "boolean" ? event.isError : null,
 			...(typeof event.details?.exitCode === "number" ? { exitCode: event.details.exitCode } : {}),
 		});
@@ -195,10 +199,56 @@ export default function workflowContext(pi: any): void {
 		return notices.length > 0 ? { additionalContext: notices.join("\n\n") } : undefined;
 	});
 
+	// Thuật ngữ nội bộ trong câu trả lời Main: Rust đo, ghi báo cáo và xếp nhắc vào notice lượt sau.
+	pi.on("agent_end", (event: unknown, ctx: unknown) => {
+		if (readField(readField(ctx, "agent"), "kind") === "sub") return;
+		const cwd = readField(ctx, "cwd");
+		if (typeof cwd !== "string") return;
+		const root = findRepoRoot(cwd);
+		if (!root) return;
+		const text = lastAssistantText(readField(event, "messages"));
+		if (!text) return;
+		callRustHook(root, "omp-lifecycle", { op: "assistant_text", cwd, sessionId: sessionIdOf(ctx), text, isSub: false });
+	});
+
+	function readField(obj: unknown, key: string): unknown {
+		return obj && typeof obj === "object" && key in obj ? obj[key] : undefined;
+	}
+
+	function textOf(content: unknown): string {
+		if (typeof content === "string") return content;
+		if (!Array.isArray(content)) return "";
+		const parts: unknown[] = content;
+		return parts
+			.flatMap((p) => {
+				const t = readField(p, "text");
+				return readField(p, "type") === "text" && typeof t === "string" ? [t] : [];
+			})
+			.join("\n");
+	}
+
+	function lastAssistantText(messages: unknown): string {
+		if (!Array.isArray(messages)) return "";
+		const list: unknown[] = messages;
+		for (let i = list.length - 1; i >= 0; i--) {
+			if (readField(list[i], "role") !== "assistant") continue;
+			const text = textOf(readField(list[i], "content"));
+			if (text.trim()) return text;
+		}
+		return "";
+	}
+
+	function sessionIdOf(ctx: unknown): string {
+		const getId = readField(readField(ctx, "sessionManager"), "getSessionId");
+		if (typeof getId !== "function") return "omp-main";
+		const id: unknown = getId.call(readField(ctx, "sessionManager"));
+		return typeof id === "string" && id ? id : "omp-main";
+	}
+
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	pi.on("session.compacting", (_event: any, ctx: any) => {
 		if (ctx.agent?.kind === "main") {
-			return { context: ["[Sau Nén Ngữ Cảnh] BẮT BUỘC trả lời Tiếng Việt có dấu đầy đủ (AI_RULES.md §8); dùng cogain-fast slice/xform/verify (hoặc context/check/test-be) thay vòng lặp thủ công, đọc mã bằng tool read và không gom rg/find vào eval."] };
+			return { context: ["[Sau Nén Ngữ Cảnh] BẮT BUỘC trả lời Tiếng Việt có dấu đầy đủ (AI_RULES.md §7); dùng cogain-fast slice/xform/verify (hoặc context/check/test-be) thay vòng lặp thủ công, đọc mã bằng tool read và không gom rg/find vào eval."] };
 		}
 		return undefined;
 	});

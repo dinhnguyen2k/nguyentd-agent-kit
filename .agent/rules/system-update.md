@@ -15,6 +15,5 @@ description: "When bumping service versions, changing gRPC .proto/API contracts,
 - **Frontend dùng API/field mới của Backend**: cập nhật `REQUIRED_BACKEND_VERSIONS` trong `frontend/<app>/src/lib/required-backend-versions.ts` của đúng ứng dụng FE đang sửa (`useBackendVersionWatch` tại `MainLayout` kiểm mỗi 5 phút + khi focus tab).
 - **Checklist Merge Request**: chỉ đánh dấu các service/app thực sự có thay đổi mã nguồn cần gắn tag mới (nếu sửa `frontend/shared/` thì đánh dấu tất cả app FE bị ảnh hưởng).
 
-## 3. Cổng an toàn Git & Phát hành (`AI_RULES.md` §2, §4)
-- TUYỆT ĐỐI KHÔNG tự ý chạy `git commit`, `git tag` hay `git push` khi chưa có yêu cầu rõ ràng từ người dùng.
+## 3. Cổng an toàn Git & Phát hành
 - Sau khi cập nhật mã nguồn và cấu hình phiên bản, báo cáo rõ mức thay đổi contract cùng danh sách service bị ảnh hưởng để người dùng quyết định bước phát hành.

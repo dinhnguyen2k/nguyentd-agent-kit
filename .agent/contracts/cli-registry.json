@@ -290,6 +290,16 @@
       "help_check": true
     },
     {
+      "id": "test-plan",
+      "owner_skill": "testing-patterns",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": ["test-plan"],
+      "runtime": "bash",
+      "mode": "write-report",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
       "id": "task-contract",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",

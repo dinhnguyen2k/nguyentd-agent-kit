@@ -12,16 +12,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-# Fast-path thuần Rust (~3ms, 1 tiến trình duy nhất thay vì ~510ms fork subshell Bash):
-FAST_BIN="${COGAIN_FAST_BIN:-${XDG_DATA_HOME:-$HOME/.local/share}/cogain-agent/bin/cogain-fast}"
-if [[ "${COGAIN_WIRING_NO_RUST:-0}" != "1" && -x "$FAST_BIN" ]]; then
-  _rc=0
-  "$FAST_BIN" sh-accel install-wiring --root "$ROOT" "$@" || _rc=$?
-  if [[ $_rc -ne 2 ]]; then
-    exit $_rc
-  fi
-fi
-
 CHECK_ONLY=0
 [[ "${1:-}" == "--check" ]] && CHECK_ONLY=1
 fail=0
@@ -83,31 +73,21 @@ render() {
   echo "  wrote   $out"
 }
 
-# render_agents_dir <thư mục header> <thư mục đích>
-# Ghép header harness + thân profile chung (.agent/agents/, bỏ frontmatter Claude).
+# render_agents_dir <harness> <thư mục header> <thư mục đích>
+# Header harness (frontmatter + phần riêng của harness) + thân chung .agent/agents/<name>.md;
+# trường model lấy từ model_tier của registry. Agent nào trong registry thiếu header hoặc profile báo lỗi.
 render_agents_dir() {
-  local header_dir="$1" out_dir="$2"
-  local header name body out
-  for header in "$header_dir"/*.md; do
-    [[ -f "$header" ]] || continue
-    name="$(basename "$header")"
-    body=""
-    [[ -f ".agent/agents/$name" ]] && body="$(printf '\n'; awk 'seen >= 2 { print; next } /^---$/ { seen++ }' ".agent/agents/$name")"
-    render "$out_dir/$name" "$(cat "$header")$body"
-  done
-  for out in "$out_dir"/*.md; do
-    [[ -e "$out" || -L "$out" ]] || continue
-    name="$(basename "$out")"
-    if [[ ! -f "$header_dir/$name" ]]; then
-      if (( CHECK_ONLY )); then
-        echo "  STALE   $out"
-        fail=1
-      else
-        rm -f "$out"
-        echo "  removed $out"
-      fi
+  local host="$1" header_dir="$2" out_dir="$3" name tier body
+  while IFS=$'\t' read -r name tier; do
+    if [[ ! -f "$header_dir/$name.md" || ! -f ".agent/agents/$name.md" ]]; then
+      echo "  ERROR   thiếu $header_dir/$name.md hoặc .agent/agents/$name.md"
+      fail=1
+      continue
     fi
-  done
+    body="$(printf '\n'; awk 'seen >= 2 { print; next } /^---$/ { seen++ }' ".agent/agents/$name.md")"
+    render "$out_dir/$name.md" "$(with_model "$header_dir/$name.md" "$(model_for "$host" "$tier")")$body"
+  done < <(agent_rows)
+  prune_stale "$out_dir"
 }
 
 # has_paths_frontmatter <file.md>
@@ -120,6 +100,54 @@ has_paths_frontmatter() {
     in_fm && !closed && $0 ~ /^paths:/ { found=1 }
     END { exit (closed && found) ? 0 : 1 }
   ' "$1"
+}
+
+# Registry là nguồn duy nhất cho danh sách agent và tier model (`model_tier`: deep|research|execute|gate).
+REGISTRY=".agent/contracts/agent-registry.json"
+command -v jq >/dev/null 2>&1 || { echo "ERROR   cần jq để đọc $REGISTRY"; exit 1; }
+jq -e 'all(.agents[]; .model_tier | IN("deep", "research", "execute", "gate"))' "$REGISTRY" >/dev/null \
+  || { echo "ERROR   $REGISTRY: mọi agent phải có model_tier deep|research|execute|gate"; exit 1; }
+# agent_rows: "<tên>\t<model_tier>" cho agent có profile (orchestrator không có profile, không sinh file).
+agent_rows() { jq -r '.agents[] | select(.profile != null) | "\(.name)\t\(.model_tier)"' "$REGISTRY"; }
+ACTIVE_AGENTS="$(agent_rows | cut -f1)"
+
+# model_for <harness> <model_tier>: giá trị trường model sinh ra cho từng harness.
+model_for() {
+  case "$1:$2" in
+    omp:deep)                         printf '"@architect"' ;;
+    omp:research|omp:execute)         printf '"@task"' ;;
+    omp:gate)                         printf '"@gate"' ;;
+    claude:deep)                      printf 'opus' ;;
+    claude:research|claude:execute|claude:gate) printf 'haiku' ;;
+    agy:deep)                         printf 'inherit' ;;
+    agy:research|agy:execute|agy:gate) printf 'flash' ;;
+  esac
+}
+
+# with_model <file> <model>: in tệp với trường model trong frontmatter (thay dòng cũ, hoặc chèn trước `---` đóng).
+with_model() {
+  awk -v m="$2" '
+    /^---[[:space:]]*$/ { seen++; if (seen == 2) print "model: " m; print; next }
+    seen == 1 && /^model:/ { next }
+    { print }
+  ' "$1"
+}
+
+# prune_stale <thư mục>: tệp .md không còn trong registry bị xóa (hoặc báo STALE khi --check).
+prune_stale() {
+  local out name
+  for out in "$1"/*.md; do
+    [[ -e "$out" || -L "$out" ]] || continue
+    name="$(basename "$out" .md)"
+    grep -qxF "$name" <<<"$ACTIVE_AGENTS" && continue
+    if (( CHECK_ONLY )); then
+      echo "  STALE   $out"
+      fail=1
+    else
+      rm -f "$out"
+      echo "  removed $out"
+    fi
+  done
 }
 
 echo "== claude =="
@@ -172,21 +200,15 @@ if [[ -d ".claude/commands" && ! -L ".claude/commands" ]] && (( ! CHECK_ONLY ));
   echo "  removed directory .claude/commands -> thay bằng symlink"
 fi
 link ".claude/commands"             "../.agent/workflows"
-for agent in verifier test-author researcher reviewer backend-specialist frontend-specialist; do
-  link ".claude/agents/$agent.md" "../../.agent/agents/$agent.md"
-done
-
-for stale in tech-lead orchestrator command-agent-creator; do
-  if [[ -e ".claude/agents/$stale.md" || -L ".claude/agents/$stale.md" ]]; then
-    if (( CHECK_ONLY )); then
-      echo "  STALE   .claude/agents/$stale.md"
-      fail=1
-    else
-      rm -f ".claude/agents/$stale.md"
-      echo "  removed .claude/agents/$stale.md"
-    fi
+# Claude: file sinh (không symlink) vì trường model theo model_tier khác shared frontmatter.
+while IFS=$'\t' read -r name tier; do
+  out=".claude/agents/$name.md"
+  if [[ -L "$out" ]] && (( ! CHECK_ONLY )); then
+    rm -f "$out"
   fi
-done
+  render "$out" "$(with_model ".agent/agents/$name.md" "$(model_for claude "$tier")")"
+done < <(agent_rows)
+prune_stale ".claude/agents"
 echo "== codex =="
 link ".codex/config.toml" "../.agent/harness/codex/config.toml"
 link ".codex/hooks.json"  "../.agent/harness/codex/hooks.json"
@@ -208,8 +230,8 @@ if [[ -L ".agents/agents" ]]; then
     echo "  replaced symlink .agents/agents -> thư mục chứa file sinh"
   fi
 fi
-if [[ ! -L ".agents/agents" ]]; then
-  render_agents_dir ".agent/harness/agy/agents" ".agents/agents"
+  if [[ ! -L ".agents/agents" ]]; then
+  render_agents_dir agy ".agent/harness/agy/agents" ".agents/agents"
 fi
 AGY_MCP_CONFIG_FILE="${AGY_MCP_CONFIG:-$HOME/.gemini/config/mcp_config.json}"
 if [[ -f "$AGY_MCP_CONFIG_FILE" ]] && command -v jq >/dev/null 2>&1; then
@@ -235,14 +257,7 @@ for stale_omp_rules in ".agent/harness/omp/RULES.md" ".omp/RULES.md"; do
     fi
   fi
 done
-OMP_SUBAGENTS_CSV="$(
-  for f in .agent/harness/omp/agents/*.md; do
-    [[ -f "$f" ]] || continue
-    aname="$(basename "$f" .md)"
-    [[ "$aname" == "main" ]] && continue
-    printf '%s\n' "$aname"
-  done | LC_ALL=C sort | paste -sd ',' - | sed 's/,/, /g'
-)"
+OMP_SUBAGENTS_CSV="$(printf '%s\n' "$ACTIVE_AGENTS" | LC_ALL=C sort | paste -sd ',' - | sed 's/,/, /g')"
 if [[ -z "$OMP_SUBAGENTS_CSV" ]]; then
   echo "  ERROR   Không tìm thấy subagent nào trong .agent/harness/omp/agents/*.md"
   fail=1
@@ -264,7 +279,7 @@ link ".omp/config.yml"             "../.agent/harness/omp/config.yml"
 link ".omp/lsp.json"               "../.agent/harness/omp/lsp.json"
 link ".omp/rules"                  "../.agent/harness/omp/rules"
 link ".omp/hooks"                  "../.agent/harness/omp/hooks"
-render_agents_dir ".agent/harness/omp/agents" ".omp/agents"
+render_agents_dir omp ".agent/harness/omp/agents" ".omp/agents"
 
 echo "== git hooks cục bộ (làm nóng cache biên dịch) =="
 GIT_EXCLUDE="$(git rev-parse --git-path info/exclude)"

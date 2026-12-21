@@ -9,7 +9,7 @@ metadata:
 
 ## Intent Boundaries
 - Owns Cogain review rubric (D1-D11), fixed-point two-axis diff review (Standards vs Spec, see [Two-Axis Prompts](references/two-axis-prompts.md)), security/architecture risk review, UI-UX blocking audit (`D11` for `frontend/**`), and on-demand verification briefing.
-- Read-only; never auto-run validation commands (`AI_RULES.md` §2).
+- Read-only; không sửa tệp.
 - UI findings must apply [Checklist UI-UX](references/checklist/ui-ux.md) + [UI Review Taxonomy](references/ui-review-taxonomy.md) + `cogain-fast ui-audit --strict`.
 
 ## Cogain Review Rubric (D1-D11)

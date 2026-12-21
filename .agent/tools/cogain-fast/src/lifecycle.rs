@@ -14,6 +14,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const WORKFLOW_STATE_REL: &str = ".agent/scratch/.runtime/workflow-state.json";
@@ -23,6 +24,10 @@ pub const WARM_LSP_CIRCUIT_REL: &str = ".agent/scratch/.runtime/warm-lsp-circuit
 pub const STATE_TTL_MS: u128 = 24 * 60 * 60 * 1000;
 pub const LSP_CIRCUIT_TTL_MS: u128 = 4 * 60 * 1000;
 pub const LSP_PROBE_TIMEOUT_MS: u64 = 2_500;
+/// Subagent `architect`: nhắc giao researcher ở lệnh dò thô thứ NUDGE, chặn từ lệnh thứ BLOCK cho tới khi có `task`.
+pub const ARCHITECT_SEARCH_NUDGE_AT: u64 = 8;
+pub const ARCHITECT_SEARCH_BLOCK_AT: u64 = 16;
+const ARCHITECT_SEARCH_COUNT_KEY: &str = "architectSearchCount";
 
 fn now_ms() -> u128 {
     SystemTime::now()
@@ -33,6 +38,51 @@ fn now_ms() -> u128 {
 
 fn normalize_slash(s: &str) -> String {
     s.replace('\\', "/").trim().to_string()
+}
+
+/// Định dạng `edit` của OMP (dòng mở tệp `@@` + `:open path`, rồi find/rep/repn/before/after): mỗi tệp thành 1 check Edit.
+/// Thiếu bước này thì mọi lệnh `edit` của OMP lọt qua boundary-guard (probe 19/12: reviewer/researcher/task đều không bị chặn).
+pub fn split_omp_edit_into_file_checks(text: &str) -> Vec<Value> {
+    let mut files: Vec<(String, Vec<&str>, Vec<&str>)> = Vec::new();
+    // Tệp đang mở (None: chưa mở hoặc là URL như local://, không thuộc repo).
+    let mut cur: Option<usize> = None;
+    let mut new_side = false;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("@@:") {
+            let (head, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+            match head.trim() {
+                "open" => {
+                    let p = arg.trim();
+                    cur = (!p.is_empty() && !p.contains("://")).then(|| {
+                        files.iter().position(|(f, _, _)| f == p).unwrap_or_else(|| {
+                            files.push((p.to_string(), Vec::new(), Vec::new()));
+                            files.len() - 1
+                        })
+                    });
+                    new_side = false;
+                }
+                "find" => new_side = false,
+                _ => new_side = true,
+            }
+            continue;
+        }
+        let row = match line.strip_prefix('\\') {
+            Some(r) if r.trim_start_matches('\\').starts_with("@@:") => r,
+            _ => line,
+        };
+        if let Some((_, old, new)) = cur.and_then(|i| files.get_mut(i)) {
+            if new_side { new.push(row) } else { old.push(row) }
+        }
+    }
+    files
+        .into_iter()
+        .map(|(path, old, new)| {
+            json!({
+                "tool_name": "Edit",
+                "tool_input": { "file_path": path, "old_content": old.join("\n"), "new_content": new.join("\n") }
+            })
+        })
+        .collect()
 }
 
 pub fn split_apply_patch_into_file_checks(text: &str) -> Vec<Value> {
@@ -294,6 +344,9 @@ pub fn normalize_tool_checks(tool_name: &str, tool_input: &Value, cwd: &Path) ->
             .and_then(|v| v.as_str())
         {
             let mut parsed = split_apply_patch_into_file_checks(patch_str);
+            if parsed.is_empty() && tool_name == "edit" {
+                parsed = split_omp_edit_into_file_checks(patch_str);
+            }
             for chk in &mut parsed {
                 if let Some(fp) = chk["tool_input"]["file_path"].as_str().map(|s| s.to_string()) {
                     let abs = if Path::new(&fp).is_absolute() {
@@ -318,7 +371,7 @@ pub fn normalize_tool_checks(tool_name: &str, tool_input: &Value, cwd: &Path) ->
         .or_else(|| obj.get("AbsolutePath"))
         .and_then(|v| v.as_str());
 
-    if let Some(raw_p) = path_val {
+    if let Some(raw_p) = path_val.filter(|p| !p.contains("://")) {
         let abs = if Path::new(raw_p).is_absolute() {
             PathBuf::from(raw_p)
         } else {
@@ -619,8 +672,6 @@ fn default_session_value(sid: &str) -> Value {
         "uiEvidencePaths": [],
         "checkFailures": {},
         "pendingNotices": [],
-        "mainDirectFiles": [],
-        "mainDirectLines": 0,
         "premiseFiredCount": 0,
         "userPrompt": ""
     })
@@ -1020,6 +1071,17 @@ pub fn enqueue_session_notices(root: &Path, session_id: &str, notices: &[String]
     });
 }
 
+/// Ghi khóa đo thuật ngữ của câu trả lời vừa xét; trả `false` nếu đúng khóa đó đã được đo trước đó.
+pub fn claim_plain_language_key(root: &Path, session_id: &str, key: &str) -> bool {
+    mutate_single_session(root, session_id, |sess| {
+        if sess.get("plainLanguageKey").and_then(|v| v.as_str()) == Some(key) {
+            return false;
+        }
+        sess.insert("plainLanguageKey".to_string(), json!(key));
+        true
+    })
+}
+
 pub fn drain_session_notices(root: &Path, session_id: &str) -> Vec<String> {
     let p = session_file_path(root, &normalized_sid(session_id));
     if !p.exists() {
@@ -1045,53 +1107,6 @@ pub fn drain_session_notices(root: &Path, session_id: &str) -> Vec<String> {
     sess.insert("pendingNotices".to_string(), json!([]));
     write_single_session(root, session_id, &val);
     drained
-}
-
-pub fn record_main_direct_edit(root: &Path, session_id: &str, file_path: &str, delta_lines: u64) {
-    let Some(rel) = resolve_repo_rel_edit_path(root, file_path) else {
-        return;
-    };
-    mutate_single_session(root, session_id, |sess| {
-        let files = sess
-            .entry("mainDirectFiles")
-            .or_insert_with(|| json!([]))
-            .as_array_mut();
-        if let Some(arr) = files {
-            if !arr.iter().any(|v| v.as_str() == Some(&rel)) {
-                arr.push(json!(rel));
-            }
-        }
-        let prev_lines = sess
-            .get("mainDirectLines")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        sess.insert(
-            "mainDirectLines".to_string(),
-            json!(prev_lines.saturating_add(delta_lines)),
-        );
-    });
-}
-
-pub fn get_main_direct_stats(root: &Path, session_id: &str) -> (Vec<String>, u64) {
-    let p = session_file_path(root, &normalized_sid(session_id));
-    if !p.exists() {
-        return (Vec::new(), 0);
-    }
-    let val = read_single_session(root, session_id);
-    let files: Vec<String> = val
-        .get("mainDirectFiles")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let lines = val
-        .get("mainDirectLines")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    (files, lines)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1185,7 +1200,7 @@ fn path_basename(raw: &str) -> String {
         .to_string()
 }
 
-fn classify_single_clause_scope(clause: &str) -> Option<String> {
+fn classify_single_clause_scope(clause: &str, cwd_target: Option<&str>) -> Option<String> {
     let raw_tokens: Vec<String> = clause
         .split_whitespace()
         .map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == '`').to_string())
@@ -1320,7 +1335,8 @@ fn classify_single_clause_scope(clause: &str) -> Option<String> {
                 }
                 j += 1;
             }
-            let scope_target = target.unwrap_or_else(|| "default".to_string());
+            // `cd <crate> && cargo test` và `cargo test --manifest-path <crate>/Cargo.toml` cùng khóa theo tên crate.
+            let scope_target = target.or_else(|| cwd_target.map(String::from)).unwrap_or_else(|| "default".to_string());
             return Some(format!("{kind}:{scope_target}"));
         }
         return None;
@@ -1573,8 +1589,17 @@ pub fn check_scope_dominates(green: &str, red: &str) -> bool {
 
 pub fn classify_check_scopes(command: &str) -> Vec<String> {
     let mut scopes = Vec::new();
+    let mut cwd_target: Option<String> = None;
     for clause in split_shell_clauses(command) {
-        if let Some(scope) = classify_single_clause_scope(&clause) {
+        let mut words = clause.split_whitespace();
+        if words.next() == Some("cd") {
+            cwd_target = words
+                .next()
+                .map(|d| path_basename(d.trim_matches(|c| c == '"' || c == '\'')))
+                .filter(|b| !b.is_empty() && b != "." && b != "..");
+            continue;
+        }
+        if let Some(scope) = classify_single_clause_scope(&clause, cwd_target.as_deref()) {
             if !scopes.contains(&scope) {
                 scopes.push(scope);
             }
@@ -1713,6 +1738,13 @@ fn detect_adhoc_inline_script_hint(
 }
 
 fn is_raw_search_only_command(command: &str) -> bool {
+    command_runs_bin(command, |bin| {
+        matches!(bin, "rg" | "grep" | "egrep" | "fgrep" | "find" | "fd")
+    })
+}
+
+/// Có mệnh đề shell nào chạy binary thỏa `pred` (bỏ qua tiền tố `VAR=...`); bộ kit `cogain-*` không tính.
+fn command_runs_bin(command: &str, pred: impl Fn(&str) -> bool) -> bool {
     let lower = command.to_ascii_lowercase();
     if lower.contains("cogain-fast") || lower.contains("cogain-lsp") {
         return false;
@@ -1734,8 +1766,7 @@ fn is_raw_search_only_command(command: &str) -> bool {
         if idx >= toks.len() {
             return false;
         }
-        let bin = path_basename(toks[idx]);
-        matches!(bin.as_str(), "rg" | "grep" | "egrep" | "fgrep" | "find" | "fd")
+        pred(path_basename(toks[idx]).as_str())
     })
 }
 
@@ -1805,6 +1836,89 @@ pub fn track_omp_raw_search(
         return None;
     }
     track_raw_search_streak(root, session_id, "rg <omp-search>")
+}
+
+fn is_git_grep_command(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    if lower.contains("cogain-fast") || lower.contains("cogain-lsp") {
+        return false;
+    }
+    split_shell_clauses(command).iter().any(|cl| {
+        cl.split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|w| path_basename(w[0]) == "git" && w[1] == "grep")
+    })
+}
+
+/// Lệnh dò tìm thô của architect: `grep`/`glob` và bash rg|grep|egrep|fgrep|find|fd|git grep. `read` không tính.
+fn is_architect_raw_search(tool_name: &str, input: &Value) -> bool {
+    match tool_name {
+        "grep" | "glob" => true,
+        "bash" => {
+            let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            is_raw_search_only_command(cmd) || is_git_grep_command(cmd)
+        }
+        _ => false,
+    }
+}
+
+/// Gọi ở `tool_call` của architect: đếm lệnh dò thô; `task` đặt lại về 0. Trả lý do chặn khi đã đủ ngưỡng.
+pub fn architect_search_gate(
+    root: &Path,
+    session_id: &str,
+    agent_name: &str,
+    tool_name: &str,
+    input: &Value,
+) -> Option<String> {
+    if agent_name != "architect" {
+        return None;
+    }
+    if tool_name == "task" {
+        mutate_single_session(root, session_id, |sess| {
+            sess.insert(ARCHITECT_SEARCH_COUNT_KEY.to_string(), json!(0));
+        });
+        return None;
+    }
+    if !is_architect_raw_search(tool_name, input) {
+        return None;
+    }
+    let n = mutate_single_session(root, session_id, |sess| {
+        let n = sess
+            .get(ARCHITECT_SEARCH_COUNT_KEY)
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            + 1;
+        sess.insert(ARCHITECT_SEARCH_COUNT_KEY.to_string(), json!(n));
+        n
+    });
+    (n >= ARCHITECT_SEARCH_BLOCK_AT).then(|| {
+        format!(
+            "[architect-search-cap] Đã dò tìm thô {n} lần mà chưa giao việc (ngưỡng chặn {ARCHITECT_SEARCH_BLOCK_AT}). Dò rộng phải giao `researcher` qua 1 lô `task` song song; tự đọc đoạn mã quyết định bằng `read`."
+        )
+    })
+}
+
+/// Gọi ở `tool_result` của architect: đúng lệnh dò thô thứ NUDGE_AT thì nhắc giao researcher (không đếm thêm).
+pub fn architect_search_nudge(
+    root: &Path,
+    session_id: &str,
+    agent_name: &str,
+    tool_name: &str,
+    input: &Value,
+) -> Option<String> {
+    if agent_name != "architect" || !is_architect_raw_search(tool_name, input) {
+        return None;
+    }
+    let n = read_single_session(root, session_id)
+        .get(ARCHITECT_SEARCH_COUNT_KEY)
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    (n == ARCHITECT_SEARCH_NUDGE_AT).then(|| {
+        format!(
+            "[architect-search-nudge] Đã dò tìm thô {n} lần mà chưa giao việc. Từ đây giao `researcher` qua 1 lô `task` song song; lệnh dò thô thứ {ARCHITECT_SEARCH_BLOCK_AT} sẽ bị chặn."
+        )
+    })
 }
 
 pub fn record_session_check_outcome(
@@ -2449,15 +2563,44 @@ pub fn auto_capture_repeated_user_correction(
 pub fn reset_session_turn_counters(root: &Path, session_id: &str, user_prompt: Option<&str>) {
     mutate_single_session(root, session_id, |sess| {
         sess.insert("continuationArmed".to_string(), json!(false));
-        sess.insert("mainDirectFiles".to_string(), json!([]));
-        sess.insert("mainDirectLines".to_string(), json!(0));
         if let Some(p) = user_prompt {
             sess.insert("userPrompt".to_string(), json!(p));
+            sess.insert("auditWaves".to_string(), json!(0));
         }
     });
     if let Some(p) = user_prompt {
         let _ = auto_capture_repeated_user_correction(root, session_id, p);
     }
+}
+
+/// Đếm một đợt kiểm toán trong lượt user hiện tại; `false` khi đã chạm trần.
+pub fn claim_audit_wave(root: &Path, session_id: &str, cap: u64) -> bool {
+    mutate_single_session(root, session_id, |sess| {
+        let used = sess.get("auditWaves").and_then(|v| v.as_u64()).unwrap_or(0);
+        if used >= cap {
+            return false;
+        }
+        sess.insert("auditWaves".to_string(), json!(used + 1));
+        true
+    })
+}
+
+/// Đếm một vòng gửi sửa tiếp cho handle `target`; `false` khi đã chạm trần (không reset theo lượt).
+pub fn claim_rework_continuation(root: &Path, session_id: &str, target: &str, cap: u64) -> bool {
+    mutate_single_session(root, session_id, |sess| {
+        let counts = sess
+            .entry("reworkContinuations".to_string())
+            .or_insert_with(|| json!({}));
+        let Some(map) = counts.as_object_mut() else {
+            return false;
+        };
+        let used = map.get(target).and_then(|v| v.as_u64()).unwrap_or(0);
+        if used >= cap {
+            return false;
+        }
+        map.insert(target.to_string(), json!(used + 1));
+        true
+    })
 }
 
 pub fn update_session_todo_state(root: &Path, session_id: &str, open_count: usize) {
@@ -3006,9 +3149,33 @@ pub fn check_subagent_stop_gate(
                     ));
                 }
             }
+            if let Some(missing) = missing_report_fields(output_text) {
+                return Some(format!(
+                    "[subagent-stop-gate] Báo cáo bàn giao thiếu {missing}. Mở đầu bằng `Goal: <mục tiêu theo lời bạn>` và liệt kê `Checks: <lệnh đã chạy sau lần sửa cuối> -> <kết quả>`; điểm chưa chạy thật ghi `candidate`."
+                ));
+            }
         }
     }
     None
+}
+
+/// Hợp đồng báo cáo của worker viết code (I6): nhắc lại mục tiêu để main bắt lệch ý định,
+/// và nêu lệnh kiểm chứng kèm kết quả để main không phải gửi vòng sửa tiếp chỉ để đòi bằng chứng.
+fn missing_report_fields(report: &str) -> Option<String> {
+    static GOAL_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?im)^\s*(?:[-*]\s*)?(?:#{1,4}\s*)?\*{0,2}(?:goal|mục\s+tiêu)\*{0,2}\s*:|"goal"\s*:\s*"\S"#).unwrap()
+    });
+    static CHECKS_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?im)^\s*(?:[-*]\s*)?(?:#{1,4}\s*)?\*{0,2}(?:checks?|kiểm\s+chứng)\*{0,2}\s*(?::|$)|"checks"\s*:\s*\[\s*\{"#).unwrap()
+    });
+    let mut missing = Vec::new();
+    if !GOAL_RE.is_match(report) {
+        missing.push("`Goal:`");
+    }
+    if !CHECKS_RE.is_match(report) {
+        missing.push("`Checks:`");
+    }
+    (!missing.is_empty()).then(|| missing.join(" và "))
 }
 
 // ===== Warm LSP Circuit Breaker + TCP Client =====
@@ -3570,8 +3737,18 @@ mod tests {
         );
 
         mark_session_checked_from_command(&root, "fe-1", "bash frontend/fast-check.sh bizdoc --quick");
-        let after = check_subagent_stop_gate(&root, "frontend-specialist", "fe-1", "Done.");
-        assert!(after.is_none(), "fast-check command must clear dirty tsx files");
+        let report = "Goal: bỏ watch gốc form\nChecks:\n- bash frontend/fast-check.sh bizdoc --quick -> pass";
+        let after = check_subagent_stop_gate(&root, "frontend-specialist", "fe-1", report);
+        assert!(after.is_none(), "fast-check command must clear dirty tsx files: {after:?}");
+        // I6: đã kiểm sạch nhưng báo cáo không nhắc lại mục tiêu / không nêu lệnh kiểm thì vẫn chặn.
+        let bare = check_subagent_stop_gate(&root, "frontend-specialist", "fe-1", "Done.").unwrap_or_default();
+        assert!(bare.contains("`Goal:`") && bare.contains("`Checks:`"), "{bare}");
+        let no_checks = check_subagent_stop_gate(&root, "test-author", "fe-1", "Goal: khóa round-trip QR").unwrap_or_default();
+        assert!(no_checks.contains("`Checks:`") && !no_checks.contains("`Goal:`"), "{no_checks}");
+        let structured = r#"{"status":"implemented","goal":"khóa round-trip QR","changed_files":[],"checks":[{"command":"vitest run x","result":"pass"}]}"#;
+        assert!(check_subagent_stop_gate(&root, "test-author", "fe-1", structured).is_none());
+        let empty_checks = r#"{"status":"implemented","goal":"x","changed_files":[],"checks":[]}"#;
+        assert!(check_subagent_stop_gate(&root, "test-author", "fe-1", empty_checks).is_some());
 
         let cs_rel = "backend/src/Services/ERP/ERP.API/Sample.cs";
         fs::create_dir_all(root.join("backend/src/Services/ERP/ERP.API")).unwrap();
@@ -3583,7 +3760,7 @@ mod tests {
             "be-1",
             "dotnet build backend/src/Services/ERP/ERP.API/ERP.API.csproj --no-restore",
         );
-        assert!(check_subagent_stop_gate(&root, "backend-specialist", "be-1", "Done.").is_none());
+        assert!(check_subagent_stop_gate(&root, "backend-specialist", "be-1", report).is_none());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -3659,6 +3836,18 @@ mod tests {
         // Chạy xanh đúng scope thì reset bộ đếm của riêng scope đó
         assert!(record_session_check_outcome(&root, "p1", cmd, CheckOutcome::Passed).is_none());
         assert!(record_session_check_outcome(&root, "p1", cmd, CheckOutcome::Failed).is_none());
+
+        // `cd <crate> && cargo test` và `cargo test --manifest-path <crate>/Cargo.toml` cùng khóa; `-p` thắng `cd`
+        assert_eq!(classify_check_scopes("cd .agent/tools/cogain-fast && cargo test --release"), vec!["cargo-test:cogain-fast"]);
+        assert_eq!(
+            classify_check_scopes("cargo test --manifest-path .agent/tools/cogain-fast/Cargo.toml --release"),
+            vec!["cargo-test:cogain-fast"]
+        );
+        assert_eq!(classify_check_scopes("cd backend && cargo test -p other"), vec!["cargo-test:other"]);
+        // Fail ở dạng cd bị xóa bởi pass ở dạng --manifest-path (cùng scope)
+        assert!(record_session_check_outcome(&root, "p2", "cd .agent/tools/cogain-fast && cargo test --release", CheckOutcome::Failed).is_none());
+        assert!(record_session_check_outcome(&root, "p2", "cargo test --manifest-path .agent/tools/cogain-fast/Cargo.toml", CheckOutcome::Passed).is_none());
+        assert!(read_single_session(&root, "p2")["checkFailures"].get("cargo-test:cogain-fast").is_none());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -4319,6 +4508,62 @@ mod tests {
         assert!(streak_hint.contains("[KIT-ACCEL]") && streak_hint.contains("cogain-fast context"));
         // 5th does not spam
         assert!(record_session_check_outcome(&root, "s-srch", "rg Qux frontend/", CheckOutcome::Passed).is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Thuộc tính ngưỡng architect: nhắc ở 8, chặn từ 16, `task` đặt lại, `read` không đếm, agent khác không bị ảnh hưởng.
+    #[test]
+    fn architect_search_nudges_at_8_blocks_at_16_resets_on_task_ignores_read() {
+        let root = temp_lifecycle_root("architect-search");
+        let sid = "s-architect";
+        let grep = json!({ "pattern": "Foo", "path": "backend/" });
+        let rg_bash = json!({ "command": "rg Foo backend/" });
+        let read = json!({ "path": "backend/src/A.cs" });
+        let gate = |agent: &str, tool: &str, input: &Value| architect_search_gate(&root, sid, agent, tool, input);
+        let nudge = |agent: &str, tool: &str, input: &Value| architect_search_nudge(&root, sid, agent, tool, input);
+
+        // (a) 7 lệnh dò thô: không nhắc, không chặn (bash rg và grep xen kẽ)
+        for i in 1..=7 {
+            let input = if i % 2 == 0 { &rg_bash } else { &grep };
+            let tool = if i % 2 == 0 { "bash" } else { "grep" };
+            assert!(gate("architect", tool, input).is_none(), "lệnh {i} không được chặn");
+            assert!(nudge("architect", tool, input).is_none(), "lệnh {i} chưa được nhắc");
+        }
+        // (b) lệnh thứ 8: nhắc đúng một lần
+        assert!(gate("architect", "grep", &grep).is_none());
+        let hint = nudge("architect", "grep", &grep).expect("lệnh thứ 8 phải nhắc");
+        assert!(hint.contains("[architect-search-nudge]") && hint.contains("researcher"));
+        // (c) lệnh thứ 9..15 chưa chặn; lệnh thứ 16 bị chặn và vẫn chặn tiếp
+        for _ in 9..=15 {
+            assert!(gate("architect", "grep", &grep).is_none());
+            assert!(nudge("architect", "grep", &grep).is_none());
+        }
+        let block = gate("architect", "grep", &grep).expect("lệnh thứ 16 phải bị chặn");
+        assert!(block.contains("[architect-search-cap]") && block.contains("task"));
+        assert!(gate("architect", "bash", &rg_bash).is_some(), "sau ngưỡng vẫn chặn");
+        // `task` giao việc: không bị chặn và đặt lại bộ đếm về 0
+        assert!(gate("architect", "task", &json!({ "tasks": [] })).is_none());
+        assert!(gate("architect", "grep", &grep).is_none(), "sau task bộ đếm về 0");
+        assert!(nudge("architect", "grep", &grep).is_none(), "sau task đếm lại từ 1, chưa nhắc");
+
+        // (e) 20 lệnh read không làm tăng bộ đếm: 7 lệnh grep tiếp theo vẫn không bị chặn
+        for _ in 0..20 {
+            assert!(gate("architect", "read", &read).is_none());
+            assert!(nudge("architect", "read", &read).is_none());
+        }
+        for _ in 2..=7 {
+            assert!(gate("architect", "grep", &grep).is_none(), "read không được đếm");
+        }
+        assert!(gate("architect", "grep", &grep).is_none());
+        assert!(nudge("architect", "grep", &grep).is_some(), "lệnh dò thô thứ 8 sau khi reset phải nhắc");
+
+        // (f) agent khác cùng phiên không bị đếm và không bị chặn
+        for _ in 0..20 {
+            assert!(gate("researcher", "grep", &grep).is_none());
+            assert!(nudge("researcher", "grep", &grep).is_none());
+            assert!(gate("backend-specialist", "bash", &rg_bash).is_none());
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

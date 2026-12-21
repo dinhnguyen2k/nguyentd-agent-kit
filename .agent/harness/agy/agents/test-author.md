@@ -1,7 +1,6 @@
 ---
 name: test-author
 description: "Cogain test authorship specialist. Writes and repairs tests from specification and public contract only, across backend xUnit and frontend Vitest. Never edits production source."
-model: inherit
 subagent: true
 mainAgent: false
 tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]

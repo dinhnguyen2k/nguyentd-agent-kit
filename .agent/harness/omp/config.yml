@@ -3,6 +3,9 @@
 textVerbosity: low
 defaultThinkingLevel: high
 modelRoles:
+  default: anthropic/claude-sonnet-5-5:high
+  architect: anthropic/claude-opus-5-5:high
+  task: anthropic/claude-haiku-5-5:medium
   advisor: anthropic/claude-haiku-5-5:medium
   gate: "@advisor"
   plan: anthropic/claude-opus-5-5:high
@@ -25,18 +28,12 @@ task:
   speculativeLaunch: false
   # Advisor chỉ gác lane viết code; lane read-only không sinh code để bắt lỗi. Map này thắng frontmatter `advisor`.
   agentModelOverrides:
-    verifier: "@gate"
-    researcher: "@advisor"
-    reviewer: "@advisor"
     task: "@task"
-    scout: "@task"
     sonic: "@task"
     security-reviewer: "@advisor"
     tech-lead: "@task"
-    backend-specialist: "@task"
-    frontend-specialist: "@task"
-    test-author: "@task"
     seance: "@task"
+    verifier: "@gate"
   agentAdvisor:
     backend-specialist: "off"
     frontend-specialist: "off"
@@ -48,6 +45,8 @@ task:
     reviewer: "off"
     security-reviewer: "off"
     verifier: "off"
+    architect: "off"
+    harness-maintainer: "off"
   # Ngân sách request theo vai trò (OMP 18.22+ dừng cứng ở 1.5x): kết hợp 3-Beat Tool Batching và chia nhỏ slice <= 2-3 aggregate/worker, vẫn đủ trần cho aggregate lớn (~28 tệp).
   softRequestBudget: 90
   agentSoftRequestBudget:
@@ -95,3 +94,7 @@ retry:
       - anthropic/claude-sonnet-5-5:high
     anthropic/claude-opus-5-5:
       - anthropic/claude-sonnet-5-5:high
+# CLAUDE.md là symlink tới AGENTS.md: OMP lọc AGENTS.md theo tên cho subagent nhưng không lọc CLAUDE.md, nên worker nạp AI_RULES.md 2 lần.
+# Tắt CLAUDE.md để Main nhận AGENTS.md, subagent chỉ nhận subagent-core-rules.
+disabledExtensions:
+  - context-file:project:CLAUDE.md

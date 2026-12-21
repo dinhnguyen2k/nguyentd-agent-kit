@@ -17,4 +17,4 @@ interruptMode: never
 
 ## 6. Audit, Logging, Và Lỗi Nghiệp Vụ
 - Không dùng `catch { }` rỗng nuốt lỗi nghiệp vụ; bắt lỗi phải log đủ context qua `ILogger` và trả `Result.Failure(msg)` đúng pattern. Thay đổi trạng thái quan trọng phải truy vết được ai/khi nào/đối tượng nào.
-- **Cấm**: business rule chỉ ở FE, bypass authz/service layer, sửa DB trực tiếp không qua migration, tự tạo thuật ngữ trái domain. Báo cáo rõ impacted scope và `Validation: not run - not requested` nếu chưa chạy test.
+- **Cấm**: business rule chỉ ở FE, bypass authz/service layer, sửa DB trực tiếp không qua migration, tự tạo thuật ngữ trái domain. Báo cáo rõ impacted scope.

@@ -1,5 +1,5 @@
 use crate::common::{resolve_target_root, to_posix_rel, EXIT_OK};
-use crate::contracts::prepare_dispatch_assignment;
+use crate::dispatch_check::{check_coding_assignment, extract_contract_ref_and_ver};
 use crate::guard::{evaluate_boundary_checks_detailed, GuardOptions};
 use crate::lifecycle::{
     arm_session_continuation, bind_session_parent, build_changed_lines_map_from_checks,
@@ -7,7 +7,7 @@ use crate::lifecycle::{
     drain_session_notices, enqueue_session_notices, evaluate_main_stop_gate,
     format_warm_lsp_errors, get_compaction_summary, inspect_plan_dir_remaining,
     mark_session_files_checked, normalize_tool_checks, query_warm_lsp_check, record_lsp_outcome,
-    record_main_direct_edit, record_session_bg_task, record_session_check_outcome,
+    record_session_bg_task, record_session_check_outcome,
     record_session_dispatch, record_session_edit, record_session_slice_completed,
     record_session_swarm_active, record_session_ui_evidence, reset_session_turn_counters,
     run_post_edit_tsx_ux_check, safe_session_filename, update_session_todo_state, CheckOutcome,
@@ -75,6 +75,7 @@ fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
             return Some("test-author");
         }
         if n == "researcher"
+            || n == "scout"
             || n.starts_with("research-")
             || (n.starts_with("res")
                 && n[3..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
@@ -508,7 +509,7 @@ fn record_hook_friction(root: &Path, kind: &str, role: &str, rule_id: &str, targ
 fn is_coding_specialist(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "backend-specialist" | "frontend-specialist" | "test-author"
+        "backend-specialist" | "frontend-specialist" | "test-author" | "harness-maintainer"
     )
 }
 
@@ -519,9 +520,12 @@ fn is_known_role(role: &str) -> bool {
             | "test-author"
             | "verifier"
             | "researcher"
+            | "scout"
             | "reviewer"
             | "code-reviewer"
             | "maintainer"
+            | "architect"
+            | "harness-maintainer"
             | "backend-specialist"
             | "frontend-specialist"
     )
@@ -550,47 +554,6 @@ fn extract_agy_tool(payload: &Value) -> (String, Value) {
         .cloned()
         .unwrap_or_else(|| json!({}));
     (name, args)
-}
-
-fn extract_contract_ref_and_ver(text: &str) -> (Option<String>, Option<u64>) {
-    static REF_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    static VER_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let ref_re = REF_RE.get_or_init(|| Regex::new(r"(?m)^contract_ref:[ \t]*(\S+)").unwrap());
-    let ver_re =
-        VER_RE.get_or_init(|| Regex::new(r"(?m)^contract_version:[ \t]*([1-9]\d*)").unwrap());
-    let cref = ref_re
-        .captures(text)
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_string());
-    let cver = ver_re
-        .captures(text)
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().parse::<u64>().ok());
-    (cref, cver)
-}
-
-fn check_dispatch_gate_text(root: &Path, text: &str) -> Result<(), String> {
-    static FENCE_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let (cref_opt, cver_opt) = extract_contract_ref_and_ver(text);
-    let has_fence = FENCE_RE
-        .get_or_init(|| Regex::new(r"(?m)^```(?:json[ \t]+)?dispatch-contract[ \t]*\r?$").unwrap())
-        .is_match(text);
-    if let (Some(cref), Some(cver)) = (cref_opt, cver_opt) {
-        if !has_fence {
-            let res = prepare_dispatch_assignment(
-                root,
-                &json!({ "contract_ref": cref, "contract_version": cver }),
-            );
-            if res["ok"].as_bool() != Some(true) {
-                return Err(res["error"]
-                    .as_str()
-                    .unwrap_or("dispatch-contract invalid")
-                    .to_string());
-            }
-            return Ok(());
-        }
-    }
-    crate::dispatch_check::validate_coding_dispatch_brief_text(text)
 }
 
 fn compute_swarm_names(args: &Value) -> Vec<String> {
@@ -699,8 +662,30 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
                 "reason": format!("[boundary-guard] {reason}")
             });
         }
+        let model_arg = args
+            .get("Model")
+            .or_else(|| args.get("model"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if is_known_role(tn)
+            && !tn.eq_ignore_ascii_case("architect")
+            && model_arg.eq_ignore_ascii_case("inherit")
+        {
+            let reason = format!(
+                "Trên AGY, subagent task/gate ('{tn}') phải dùng `Model: \"Gemini Helium (High)\"` (hoặc mức Helium phù hợp) thay vì `\"inherit\"`; chỉ `architect` dùng `\"inherit\"`."
+            );
+            record_hook_friction(&root, "dispatch-gate-deny", "main", "agy-subagent-helium", tn, &reason);
+            return json!({
+                "decision": "deny",
+                "reason": format!("[boundary-guard] {reason}")
+            });
+        }
+        if audit_wave_capped(&root, conv_id, tn) {
+            return json!({ "decision": "deny", "reason": audit_cap_msg() });
+        }
         if is_coding_specialist(tn) {
-            if let Err(reason) = check_dispatch_gate_text(&root, prompt) {
+            if let Err(reason) = check_coding_assignment(&root, None, Some(tn), "", prompt) {
                 record_hook_friction(&root, "dispatch-gate-deny", "main", "dispatch-gate", tn, &reason);
                 return json!({
                     "decision": "deny",
@@ -764,12 +749,15 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
             let base_name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let brief = args.get("brief").and_then(|v| v.as_str()).unwrap_or("");
             let inferred_role = infer_role_from_swarm_name(base_name, brief);
+            if inferred_role.is_some_and(|r| audit_wave_capped(&root, conv_id, r)) {
+                return json!({ "decision": "deny", "reason": audit_cap_msg() });
+            }
             let needs_coding_scope = match inferred_role {
                 Some(r) => is_coding_specialist(r),
                 None => !crate::dispatch_check::is_explicit_readonly_brief(brief),
             };
             if needs_coding_scope {
-                if let Err(reason) = check_dispatch_gate_text(&root, brief) {
+                if let Err(reason) = check_coding_assignment(&root, None, inferred_role, "", brief) {
                     record_hook_friction(&root, "dispatch-gate-deny", "main", "dispatch-gate", base_name, &reason);
                     return json!({
                         "decision": "deny",
@@ -837,40 +825,6 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
     } else {
         json!({ "decision": "allow" })
     }
-}
-
-fn is_app_source_for_main_limit(rel: &str) -> bool {
-    let r = rel.trim_start_matches("./");
-    if !(r.starts_with("backend/src/") || r.starts_with("frontend/")) {
-        return false;
-    }
-    if r.contains("/__tests__/") || r.contains(".test.") || r.contains(".spec.") {
-        return false;
-    }
-    true
-}
-
-fn count_edit_delta_lines(chk: &Value) -> u64 {
-    let ti = chk.get("tool_input").unwrap_or(chk);
-    let new_text = ["new_content", "content", "Content", "new_string", "CodeContent", "Replacement"]
-        .iter()
-        .find_map(|k| ti.get(*k).and_then(|v| v.as_str()));
-    let old_text = ["old_content", "old_string", "Target", "TargetContent"]
-        .iter()
-        .find_map(|k| ti.get(*k).and_then(|v| v.as_str()));
-    if let Some(nc) = new_text {
-        return crate::guard::count_changed_lines(old_text, nc);
-    }
-    let mut best = 0u64;
-    if let Some(arr) = ti.get("ReplacementChunks").and_then(|v| v.as_array()) {
-        for ch in arr {
-            if let Some(rc) = ch.get("ReplacementContent").and_then(|v| v.as_str()) {
-                let tc = ch.get("TargetContent").and_then(|v| v.as_str());
-                best = best.saturating_add(crate::guard::count_changed_lines(tc, rc));
-            }
-        }
-    }
-    best.max(1)
 }
 
 fn collect_ui_evidence_json_paths(dir: &Path, depth: usize, out: &mut Vec<String>) {
@@ -1498,21 +1452,12 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 .unwrap_or_else(|| root.clone());
             let checks = normalize_tool_checks(&tool_name, &args, &base_cwd);
             let mut touched_files = Vec::new();
-            let role_for_edit = resolve_agy_conversation_role(&root, conv_id);
-            let is_main_direct = role_for_edit
-                .as_deref()
-                .map(|r| r == "implementer")
-                .unwrap_or(true);
             for chk in &checks {
                 if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
-                    let Some(rel) = crate::lifecycle::resolve_repo_rel_edit_path(&root, fp) else {
+                    if crate::lifecycle::resolve_repo_rel_edit_path(&root, fp).is_none() {
                         continue;
-                    };
-                    record_session_edit(&root, conv_id, fp);
-                    if is_main_direct && is_app_source_for_main_limit(&rel) {
-                        let delta = count_edit_delta_lines(chk);
-                        record_main_direct_edit(&root, conv_id, &rel, delta);
                     }
+                    record_session_edit(&root, conv_id, fp);
                     touched_files.push(fp.to_string());
                 }
             }
@@ -1726,6 +1671,7 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
             } else {
                 txt_raw.to_string()
             };
+            crate::plain_language::record_assistant_text(&root, conv_id, &txt_owned, "agy");
             let active = payload
                 .get("continuationActive")
                 .or_else(|| payload.get("stopHookActive"))
@@ -1780,9 +1726,18 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
                     .or_else(|| args.get("agent_type"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                if audit_wave_capped(&root, session_id, sub_type) {
+                    return json!({
+                        "hookSpecificOutput": {
+                            "hookEventName": "PreToolUse",
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": audit_cap_msg()
+                        }
+                    });
+                }
                 if is_coding_specialist(sub_type) {
                     let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
-                    if let Err(reason) = check_dispatch_gate_text(&root, prompt) {
+                    if let Err(reason) = check_coding_assignment(&root, None, Some(sub_type), "", prompt) {
                         return json!({
                             "hookSpecificOutput": {
                                 "hookEventName": "PreToolUse",
@@ -1924,6 +1879,7 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
                 .get("stop_hook_active")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            crate::plain_language::record_assistant_text(&root, session_id, txt, "claude");
             if let Some(reason) = evaluate_main_stop_gate(&root, session_id, txt, active) {
                 json!({ "decision": "block", "reason": reason })
             } else {
@@ -2053,33 +2009,88 @@ pub fn evaluate_omp_guard(payload: &Value) -> Value {
     }
 }
 
+const MAX_REWORK_CONTINUATIONS_PER_HANDLE: u64 = 2;
+const MAX_AUDIT_WAVES_PER_USER_TURN: u64 = 2;
+const AUDIT_AGENTS: [&str; 2] = ["reviewer", "security-reviewer"];
+
+fn audit_cap_msg() -> String {
+    format!("[audit-loop-cap] Đã chạm trần {MAX_AUDIT_WAVES_PER_USER_TURN} đợt kiểm toán trong lượt này; hãy chạy cogain-fast verify và bàn giao.")
+}
+
+/// Đợt kiểm toán vượt trần của lượt: true khi `agent` thuộc AUDIT_AGENTS và đã đủ trần (mỗi lần gọi tính một đợt).
+fn audit_wave_capped(root: &Path, session_id: &str, agent: &str) -> bool {
+    AUDIT_AGENTS.contains(&agent) && !crate::lifecycle::claim_audit_wave(root, session_id, MAX_AUDIT_WAVES_PER_USER_TURN)
+}
+
+/// Đích `agent://<x>` có phải agent con thật để đếm vòng sửa tiếp không (không tính main, pid, `all`, `/model`, `/effort`).
+pub fn is_rework_target(target: &str) -> bool {
+    if target.is_empty() || target == "all" || target == "main" {
+        return false;
+    }
+    if target.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    !(target.ends_with("/model") || target.ends_with("/effort"))
+}
+
+fn omp_write_gate(root: &Path, session_id: &str, path: &str) -> Value {
+    let Some(target) = path.strip_prefix("agent://") else {
+        return json!({});
+    };
+    if !is_rework_target(target) {
+        return json!({});
+    }
+    if !crate::lifecycle::claim_rework_continuation(root, session_id, target, MAX_REWORK_CONTINUATIONS_PER_HANDLE) {
+        return json!({
+            "block": true,
+            "reason": format!("[handle-retirement-cap] Handle '{target}' đã chạm trần {MAX_REWORK_CONTINUATIONS_PER_HANDLE} vòng gửi sửa tiếp; hãy mở specialist mới ngữ cảnh sạch.")
+        });
+    }
+    json!({})
+}
+
 pub fn evaluate_omp_dispatch(payload: &Value) -> Value {
     let cwd_s = payload.get("cwd").and_then(|v| v.as_str());
     let Some(root) = find_repo_root_from(cwd_s) else {
         return json!({});
     };
     let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
+    let session_id = payload.get("sessionId").and_then(|v| v.as_str()).unwrap_or("omp-main");
+    if payload.get("toolName").and_then(|v| v.as_str()) == Some("write") {
+        let path = input.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        return omp_write_gate(&root, session_id, path);
+    }
     let items: Vec<Value> = if let Some(arr) = input.get("tasks").and_then(|v| v.as_array()) {
         arr.clone()
     } else {
         vec![input.clone()]
     };
-    for item in items {
-        let agent = item.get("agent").and_then(|v| v.as_str()).unwrap_or("");
-        if agent.eq_ignore_ascii_case("scout") {
-            let reason = "Không gọi agent built-in 'scout' (lệch bộ luật Cogain). Hãy dùng agent: 'researcher' của Cogain.".to_string();
-            record_hook_friction(&root, "dispatch-gate-deny", "main", "builtin-subagent-scout", agent, &reason);
+    // `context` là phần brief dùng chung của cả lô: gate đọc gộp để vị trí thông tin không đổi quyết định (I1).
+    let shared_context = input.get("context").and_then(|v| v.as_str()).unwrap_or("");
+    let local_root = payload.get("localRoot").and_then(|v| v.as_str()).map(PathBuf::from);
+    let audit = items.iter().any(|it| {
+        it.get("agent")
+            .and_then(|v| v.as_str())
+            .is_some_and(|a| AUDIT_AGENTS.contains(&a))
+    });
+    if audit && !crate::lifecycle::claim_audit_wave(&root, session_id, MAX_AUDIT_WAVES_PER_USER_TURN) {
             return json!({
-                "block": true,
-                "reason": format!("[dispatch-gate] {reason}")
-            });
-        }
+            "block": true,
+            "reason": audit_cap_msg()
+        });
+    }
+    for item in &items {
+        let agent = item.get("agent").and_then(|v| v.as_str()).unwrap_or("");
         if is_coding_specialist(agent) {
             let task_text = item.get("task").and_then(|v| v.as_str()).unwrap_or("");
-            if let Err(reason) = check_dispatch_gate_text(&root, task_text) {
+            if let Err(reason) =
+                check_coding_assignment(&root, local_root.as_deref(), Some(agent), shared_context, task_text)
+            {
+                let target = item.get("name").and_then(|v| v.as_str()).unwrap_or(agent);
+                record_hook_friction(&root, "dispatch-gate-deny", "main", "dispatch-gate", target, &reason);
                 return json!({
                     "block": true,
-                    "reason": format!("[dispatch-gate] {reason}")
+                    "reason": format!("[dispatch-gate] {target}: {reason}")
                 });
             }
         }
@@ -2099,6 +2110,24 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
         .unwrap_or("default");
 
     match op {
+        "assistant_text" => {
+            // Đo thuật ngữ nội bộ của câu trả lời Main (subagent không tính).
+            if !payload.get("isSub").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if let Some(text) = payload.get("text").and_then(|v| v.as_str()) {
+                    crate::plain_language::record_assistant_text(&root, sid, text, "omp");
+                }
+            }
+            json!({ "ok": true })
+        }
+        "architect_search_gate" => {
+            let agent = payload.get("agentName").and_then(|v| v.as_str()).unwrap_or("");
+            let tool = payload.get("toolName").and_then(|v| v.as_str()).unwrap_or("");
+            let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
+            match crate::lifecycle::architect_search_gate(&root, sid, agent, tool, &input) {
+                Some(reason) => json!({ "block": true, "reason": reason }),
+                None => json!({}),
+            }
+        }
         "reset_turn" => {
             let prompt = payload.get("userPrompt").and_then(|v| v.as_str());
             reset_session_turn_counters(&root, sid, prompt);
@@ -2170,6 +2199,10 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
             if let Some(hint) = crate::lifecycle::track_omp_raw_search(&root, sid, tool_name, &input) {
                 notices.push(hint);
             }
+            let agent = payload.get("agentName").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(nudge) = crate::lifecycle::architect_search_nudge(&root, sid, agent, tool_name, &input) {
+                notices.push(nudge);
+            }
             if tool_name == "bash" {
                 if let Some(cmd) = input.get("command").and_then(|v| v.as_str()) {
                     if let Some(premise) = record_session_check_outcome(&root, sid, cmd, outcome) {
@@ -2184,25 +2217,12 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
             }
             let base_cwd = cwd_s.map(PathBuf::from).unwrap_or_else(|| root.clone());
             let checks = normalize_tool_checks(tool_name, &input, &base_cwd);
-            let is_sub = payload.get("isSub").and_then(|v| v.as_bool()).unwrap_or(false);
             let mut edited_any = false;
             for chk in &checks {
                 if let Some(fp) = chk.pointer("/tool_input/file_path").and_then(|v| v.as_str()) {
                     if crate::lifecycle::resolve_repo_rel_edit_path(&root, fp).is_some() {
                         record_session_edit(&root, sid, fp);
                         edited_any = true;
-                        if !is_sub {
-                            let abs = if Path::new(fp).is_absolute() {
-                                PathBuf::from(fp)
-                            } else {
-                                root.join(fp)
-                            };
-                            let rel = to_posix_rel(&root, &abs);
-                            if is_app_source_for_main_limit(&rel) {
-                                let delta = count_edit_delta_lines(chk);
-                                record_main_direct_edit(&root, sid, &rel, delta);
-                            }
-                        }
                     }
                 }
             }
@@ -2761,6 +2781,25 @@ mod tests {
         }
     }
 
+    /// Probe 19/12: OMP `edit` (dòng mở tệp `@@` `:open`) từng lọt guard hoàn toàn và `task` bị coi là Main khi `write`.
+    #[test]
+    fn omp_guard_parses_omp_edit_format_and_never_treats_subagent_as_main() {
+        let root = resolve_target_root(None).unwrap();
+        let guard = |agent: &str, tool: &str, input: Value| {
+            evaluate_omp_guard(&json!({ "cwd": root.to_string_lossy(), "toolName": tool, "isSub": true, "agentName": agent, "input": input }))
+        };
+        let omp_edit = |path: &str| json!({ "input": format!("@@:open {path}\n@@:find\na\n@@:rep\nb\n") });
+        let blocked = |v: &Value| v["block"].as_bool() == Some(true);
+        let mig = guard("backend-specialist", "edit", omp_edit("backend/src/Services/Hrm/Migrations/X.cs"));
+        assert!(blocked(&mig), "Migrations qua OMP edit phải bị chặn: {mig}");
+        let ro = guard("researcher", "edit", omp_edit("frontend/bizdoc/src/x.ts"));
+        assert!(blocked(&ro), "researcher sửa frontend qua OMP edit phải bị chặn: {ro}");
+        assert!(!blocked(&guard("frontend-specialist", "edit", omp_edit("frontend/bizdoc/src/x.ts"))));
+        assert!(!blocked(&guard("researcher", "edit", omp_edit("local://notes.md"))));
+        let task_write = guard("task", "write", json!({ "path": ".agent/agents/x.md", "content": "x" }));
+        assert!(!task_write.to_string().contains("R4-main-small-edit-limit"), "{task_write}");
+    }
+
     #[test]
     fn omp_guard_panel_mode_forces_reviewer_even_under_host_maintainer_state() {
         let root = resolve_target_root(None).unwrap();
@@ -2845,7 +2884,7 @@ mod tests {
                 "args": {
                     "TypeName": "backend-specialist",
                     "Role": "HR Builder",
-                    "Prompt": "allowed_paths: backend/src/Services/HR/**\nacceptance: fast-build HR.API.csproj pass"
+                    "Prompt": "allowed_paths: backend/src/Services/HR/**\nacceptance: fast-build HR.API.csproj pass\ntest_plan: none - chỉ đổi log, không đổi hành vi"
                 }
             }
         }));
@@ -2883,6 +2922,7 @@ mod tests {
             "Phạm vi sửa:\n- backend/src/Services/HR/HR.Services/Implement/EmployeeService.cs\nBất biến cần khóa: giữ nguyên nullability mã nhân viên và chạy cogain-fast verify xanh.",
         ];
         for (idx, prompt) in live_valid_briefs.iter().enumerate() {
+            let prompt = format!("{prompt}\ntest_plan: none - replay brief cũ, không đổi hành vi");
             let res = evaluate_agy_pre(&json!({
                 "cwd": root.to_string_lossy(),
                 "conversationId": "parent-replay",
@@ -2895,11 +2935,17 @@ mod tests {
                     }
                 }
             }));
-            assert_eq!(
-                res["decision"].as_str(),
-                Some("allow"),
-                "live valid brief #{idx} must NEVER be falsely denied: {res}"
-            );
+            if idx == 2 {
+                // Brief `Phạm vi sửa:` + văn xuôi không có mục nghiệm thu: chặn đúng theo luật bảng khóa.
+                assert_eq!(res["decision"].as_str(), Some("deny"), "brief #2 thiếu nghiệm thu phải bị chặn: {res}");
+                assert!(res["reason"].as_str().unwrap_or("").contains("nghiệm thu"), "{res}");
+            } else {
+                assert_eq!(
+                    res["decision"].as_str(),
+                    Some("allow"),
+                    "live valid brief #{idx} must NEVER be falsely denied: {res}"
+                );
+            }
         }
 
         // Custom swarm audit worker explicitly marked read-only -> MUST ALLOW without allowed_paths
@@ -2941,7 +2987,7 @@ mod tests {
                 "args": {
                     "TypeName": "frontend-specialist",
                     "Role": "Lazy Worker",
-                    "Prompt": "Sửa nhanh giao diện tệp frontend/bizdoc/src/App.tsx giúp tôi nhé"
+                    "Prompt": "allowed_paths: frontend/bizdoc/src/App.tsx\nSửa nhanh giao diện giúp tôi nhé"
                 }
             }
         }));
@@ -3209,7 +3255,81 @@ mod tests {
     }
 
     #[test]
-    fn blocks_builtin_research_and_scout_and_warns_unwired_worktree() {
+    fn audit_wave_cap_applies_to_claude_task_and_agy_invoke() {
+        let root = unique_temp_repo("audit-cap-hosts");
+        let cwd = root.to_string_lossy().to_string();
+        let claude = |i: usize| {
+            evaluate_claude_hook(&json!({
+                "hook_event_name": "PreToolUse",
+                "cwd": cwd,
+                "session_id": "claude-audit",
+                "toolCall": { "name": "Task", "args": { "subagent_type": "reviewer", "prompt": format!("review {i}") } }
+            }))
+        };
+        assert!(claude(1)["hookSpecificOutput"]["permissionDecision"].is_null());
+        assert!(claude(2)["hookSpecificOutput"]["permissionDecision"].is_null());
+        assert_eq!(claude(3)["hookSpecificOutput"]["permissionDecision"].as_str(), Some("deny"), "wave 3 must be capped");
+        let agy = |i: usize| {
+            evaluate_agy_pre(&json!({
+                "cwd": cwd,
+                "conversationId": "agy-audit",
+                "toolCall": { "name": "invoke_subagent", "args": { "TypeName": "reviewer", "Prompt": format!("review {i}") } }
+            }))
+        };
+        assert_eq!(agy(1)["decision"].as_str(), Some("allow"));
+        assert_eq!(agy(2)["decision"].as_str(), Some("allow"));
+        assert_eq!(agy(3)["decision"].as_str(), Some("deny"), "agy wave 3 must be capped");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rework_target_and_caps_are_enforced_in_rust() {
+        assert!(!is_rework_target(""));
+        assert!(!is_rework_target("all"));
+        assert!(!is_rework_target("main"));
+        assert!(!is_rework_target("1234"));
+        assert!(!is_rework_target("HroImpl/model"));
+        assert!(!is_rework_target("HroImpl/effort"));
+        assert!(is_rework_target("HroImpl"));
+
+        let root = std::env::temp_dir().join(format!("cogain-caps-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(".agent/contracts")).unwrap();
+        fs::write(root.join(".agent/contracts/agent-registry.json"), "{}").unwrap();
+        let cwd = root.to_string_lossy().to_string();
+        let audit = |sid: &str| {
+            evaluate_omp_dispatch(&json!({
+                "cwd": cwd, "sessionId": sid, "toolName": "task",
+                "input": { "tasks": [{ "agent": "reviewer", "task": "audit" }] }
+            }))
+        };
+        assert!(audit("caps-s1").get("block").is_none());
+        assert!(audit("caps-s1").get("block").is_none());
+        let third = audit("caps-s1");
+        assert_eq!(third["block"], true);
+        assert!(third["reason"].as_str().unwrap_or("").contains("[audit-loop-cap]"));
+
+        let write = |sid: &str| {
+            evaluate_omp_dispatch(&json!({
+                "cwd": cwd, "sessionId": sid, "toolName": "write",
+                "input": { "path": "agent://HroImpl", "content": "fix" }
+            }))
+        };
+        assert!(write("caps-s2").get("block").is_none());
+        assert!(write("caps-s2").get("block").is_none());
+        let third_write = write("caps-s2");
+        assert_eq!(third_write["block"], true);
+        assert!(third_write["reason"].as_str().unwrap_or("").contains("[handle-retirement-cap]"));
+        let config_write = evaluate_omp_dispatch(&json!({
+            "cwd": cwd, "sessionId": "caps-s2", "toolName": "write",
+            "input": { "path": "agent://HroImpl/model", "content": "x" }
+        }));
+        assert!(config_write.get("block").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scout_dispatches_as_read_only_and_warns_unwired_worktree() {
         let root = std::env::temp_dir().join(format!(
             "cogain-dispatch-wt-test-{}",
             std::process::id()
@@ -3252,9 +3372,7 @@ mod tests {
             "toolName": "task",
             "input": { "tasks": [{ "agent": "scout", "task": "explore repo" }] }
         }));
-        assert_eq!(omp_block["block"], true);
-        assert!(omp_block["reason"].as_str().unwrap_or("").contains("researcher"));
-
+        assert!(omp_block.get("block").is_none(), "scout is read-only, must dispatch: {omp_block}");
         let omp_ok = evaluate_omp_dispatch(&json!({
             "cwd": root.to_string_lossy(),
             "toolName": "task",
@@ -3280,4 +3398,244 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    fn dispatch_repo(name: &str) -> PathBuf {
+        let root = unique_temp_repo(name);
+        fs::create_dir_all(root.join("backend")).unwrap();
+        fs::create_dir_all(root.join("frontend")).unwrap();
+        fs::write(
+            root.join(".agent/contracts/agent-registry.json"),
+            json!({
+                "shared_write_paths": [".agent/reports/**"],
+                "test_paths": ["backend/tests/**", "frontend/**/__tests__/**", "frontend/**/*.test.ts", "frontend/**/*.test.tsx"],
+                "agents": [
+                    { "name": "backend-specialist", "write_paths": ["backend/**"], "deny_write_paths": ["backend/**/Migrations/**"] },
+                    { "name": "frontend-specialist", "write_paths": ["frontend/**"], "deny_write_paths": ["frontend/**/__tests__/**", "frontend/**/*.test.ts", "frontend/*/e2e/**"] },
+                    { "name": "test-author", "write_paths": ["backend/tests/**", "frontend/**/*.test.ts"], "deny_write_paths": ["backend/src/**"] }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        root
+    }
+
+    fn dispatch(root: &Path, context: &str, agent: &str, task: &str, local_root: Option<&Path>) -> Value {
+        let mut payload = json!({
+            "cwd": root.to_string_lossy(),
+            "input": { "context": context, "tasks": [{ "agent": agent, "task": task }] }
+        });
+        if let Some(lr) = local_root {
+            payload["localRoot"] = json!(lr.to_string_lossy());
+        }
+        evaluate_omp_dispatch(&payload)
+    }
+
+    /// I1: quyết định của gate không phụ thuộc block thông tin nằm ở `context` hay `task`.
+    /// Phản ví dụ thật: 21/29 lần chặn "thiếu phạm vi" trong 14 ngày có path nằm ở `context`.
+    #[test]
+    fn dispatch_gate_verdict_is_invariant_to_context_task_split() {
+        let root = dispatch_repo("dispatch-split");
+        let briefs: [(&[&str], bool); 4] = [
+            (
+                &[
+                    "# Goal\nBỏ watch gốc form để giảm re-render.",
+                    "# Target\n- frontend/bizdoc/src/routes/_app/sale/sale-order-form.tsx",
+                    "# Acceptance\n- bash frontend/fast-check.sh bizdoc --quick xanh, không còn form.watch('details') ở gốc.",
+                    "Ghi chú: đọc tham khảo backend/src/Services/Sale/SaleOrderService.cs.",
+                    "test_plan: none - tối ưu re-render, không đổi hành vi",
+                ],
+                true,
+            ),
+            (
+                &[
+                    "# Goal\nSửa lỗi nullable mã nhân viên.",
+                    "allowed_paths:\n- backend/src/Services/HR/HR.Services/Implement/EmployeeService.cs",
+                    "acceptance: bash backend/fast-build.sh HR.API.csproj pass và test-be HR.UnitTests --filter Employee xanh",
+                    "test_plan: none - sửa nullable, giữ hành vi",
+                ],
+                true,
+            ),
+            (
+                &["# Goal\nSửa giao diện.", "# Target\n- frontend/bizdoc/src/App.tsx"],
+                false,
+            ),
+            (
+                &["# Goal\nĐổi thông báo lỗi.", "# Acceptance\n- bash backend/fast-build.sh HR.API.csproj pass, thông báo hiển thị Tiếng Việt"],
+                false,
+            ),
+        ];
+        for (blocks, expect_allow) in briefs {
+            let agent = if blocks.iter().any(|b| b.contains("frontend/")) { "frontend-specialist" } else { "backend-specialist" };
+            for mask in 0u32..(1 << blocks.len()) {
+                let pick = |in_ctx: bool| {
+                    blocks
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| ((mask >> i) & 1 == 1) == in_ctx)
+                        .map(|(_, b)| *b)
+                        .collect::<Vec<_>>()
+                        .join("\n\n")
+                };
+                let res = dispatch(&root, &pick(true), agent, &pick(false), None);
+                assert_eq!(
+                    res.get("block").is_none(),
+                    expect_allow,
+                    "mask={mask:#b} brief={blocks:?} -> {res}"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// I2: `contract_ref` luôn phải giải quyết được; fence `dispatch-contract` không còn là đường vòng.
+    #[test]
+    fn dispatch_gate_resolves_every_contract_ref() {
+        let root = dispatch_repo("dispatch-ref");
+        let local = root.join("session-local");
+        fs::create_dir_all(&local).unwrap();
+        let fenced = |cref: &str| {
+            format!("```json dispatch-contract\n{{}}\n```\ncontract_ref: {cref}\n# Target\n- backend/A.cs\n# Acceptance\n- bash backend/fast-build.sh HR.API.csproj pass")
+        };
+        let missing = dispatch(&root, "", "backend-specialist", &fenced("local://KHONG-TON-TAI.md"), Some(&local));
+        assert!(missing["reason"].as_str().unwrap_or("").contains("không tồn tại"), "{missing}");
+        let traversal = dispatch(&root, "", "backend-specialist", &fenced("local://../x.md"), Some(&local));
+        assert_eq!(traversal["block"], true, "{traversal}");
+        let repo_missing = dispatch(&root, "", "backend-specialist", &fenced(".planning/contracts/TASK-none.md"), None);
+        assert_eq!(repo_missing["block"], true, "{repo_missing}");
+
+        // Nội dung TASK `local://` được gộp vào brief: phạm vi/nghiệm thu chỉ nằm trong tệp vẫn qua gate.
+        fs::write(local.join("task.md"), "# Target\n- backend/src/A.cs\n# Acceptance\n- bash backend/fast-build.sh HR.API.csproj pass, không đổi API").unwrap();
+        let ok = dispatch(&root, "# Goal\nSửa A.\ntest_plan: none - refactor nội bộ", "backend-specialist", "contract_ref: local://task.md", Some(&local));
+        assert!(ok.get("block").is_none(), "{ok}");
+        let wrong_role = dispatch(&root, "", "frontend-specialist", "contract_ref: local://task.md", Some(&local));
+        assert!(wrong_role["reason"].as_str().unwrap_or("").contains("write_paths"), "{wrong_role}");
+
+        // TASK repo: owner phải khớp agent được giao, `scope_files` nằm trong write_paths.
+        fs::write(
+            root.join("TASK-FE.md"),
+            "```json\n{\"contract_version\":1,\"task_id\":\"TASK-FE\",\"role\":\"frontend-specialist\",\"scope_files\":[\"frontend/A.tsx\"],\"shared_read_paths\":[],\"allowed_tools\":[\"edit\"],\"expected_checks\":[\"fast-check\"],\"acceptance\":\"ok\",\"verification_mode\":\"verifier-subagent\"}\n```",
+        )
+        .unwrap();
+        let fe_ok = dispatch(&root, "", "frontend-specialist", "contract_ref: TASK-FE.md\ncontract_version: 1\ntest_plan: none - đổi CSS", None);
+        assert!(fe_ok.get("block").is_none(), "{fe_ok}");
+
+        // Người viết code chỉ nhận việc đổi hành vi khi test-author đã khóa test (hoặc pha stub).
+        fs::create_dir_all(root.join(".planning/test-plans")).unwrap();
+        fs::write(
+            root.join(".planning/test-plans/TP-1.json"),
+            r#"{"plan_id":"TP-1","goal":"g","cases":[{"id":"TC-01","kind":"error","given":"a","when":"b","then":"c","then_literals":["c"]}]}"#,
+        )
+        .unwrap();
+        let brief = |extra: &str| format!("# Target\n- backend/src/A.cs\n# Acceptance\n- bash backend/fast-build.sh HR.API.csproj pass\n{extra}");
+        for (extra, needle) in [
+            ("", "thiếu dòng `test_plan:"),
+            ("test_plan: none", "kèm lý do"),
+            ("test_plan: .planning/test-plans/TP-1.json", "Chưa có khóa"),
+            ("test_plan: .planning/test-plans/NONE.json", "Không đọc được plan"),
+        ] {
+            let r = dispatch(&root, "", "backend-specialist", &brief(extra), None);
+            assert!(r["reason"].as_str().unwrap_or("").contains(needle), "{extra} -> {r}");
+        }
+        let stub = dispatch(&root, "", "backend-specialist", &brief("test_plan: .planning/test-plans/TP-1.json\nphase: stub"), None);
+        assert!(stub.get("block").is_none(), "{stub}");
+        let owner_mismatch = dispatch(&root, "", "backend-specialist", "contract_ref: TASK-FE.md", None);
+        assert!(owner_mismatch["reason"].as_str().unwrap_or("").contains("owner"), "{owner_mismatch}");
+        let bad_version = dispatch(&root, "", "frontend-specialist", "contract_ref: TASK-FE.md\ncontract_version: 2", None);
+        assert_eq!(bad_version["block"], true, "{bad_version}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// I3: phạm vi ghi khai báo phải nằm trong `write_paths` của role ngay lúc giao; path chỉ đọc không bị tính.
+    #[test]
+    fn dispatch_gate_rejects_scope_outside_role_write_paths() {
+        let root = dispatch_repo("dispatch-scope");
+        let acc = "# Acceptance\n- bash frontend/fast-check.sh bizdoc --quick xanh, không đổi hành vi form\ntest_plan: none - chỉ kiểm phạm vi";
+        let cross = dispatch(&root, "", "backend-specialist", &format!("allowed_paths: frontend/bizdoc/src/**\n{acc}"), None);
+        assert!(cross["reason"].as_str().unwrap_or("").contains("write_paths"), "{cross}");
+        let deny = dispatch(&root, "", "backend-specialist", &format!("# Target\n- backend/src/HR/Migrations/**\n{acc}"), None);
+        assert!(deny["reason"].as_str().unwrap_or("").contains("deny_write_paths"), "{deny}");
+        let ta = dispatch(&root, "", "test-author", &format!("# Target\n- frontend/bizdoc/src/App.tsx\n{acc}"), None);
+        assert_eq!(ta["block"], true, "test-author không được sửa production: {ta}");
+        let read_ref = dispatch(
+            &root,
+            "Đọc tham khảo backend/src/Services/Sale/SaleOrderService.cs",
+            "frontend-specialist",
+            &format!("# Target\n- frontend/bizdoc/src/App.tsx\n{acc}"),
+            None,
+        );
+        assert!(read_ref.get("block").is_none(), "path chỉ đọc không được chặn: {read_ref}");
+        // Phản ví dụ từ replay 14 ngày: brace glob, câu mô tả trong block phạm vi, glob khác đuôi với deny.
+        for scope in [
+            "allowed_paths:\n- frontend/{bizdoc,hrm}/src/routes/_app/admin/**\n- không chạy pnpm install\n- (trong phạm vi slice)",
+            "# Target\n- frontend/bizdoc/src/locales/{vi,en}/kiosk.json\n- frontend/bizdoc/src/locales/vi/*.json",
+            "# Target\n- frontend/shared/hooks/master-data/use-unit*.tsx\n- giữ key/invalidation và import/export",
+            "# Target\nPhạm vi ghi: `frontend/bizdoc/src/routes/kiosk/**`, `frontend/bizdoc/src/a.tsx:~190`. Không sửa `frontend/shared/**`, backend, `.agent/**`.",
+        ] {
+            let res = dispatch(&root, "", "frontend-specialist", &format!("{scope}\n{acc}"), None);
+            assert!(res.get("block").is_none(), "{scope} -> {res}");
+        }
+        // Tệp test chỉ thuộc test-author: gate chặn ngay lúc giao, khớp guard R2.
+        let be_test = dispatch(&root, "", "backend-specialist", &format!("# Target\n- backend/tests/HR.UnitTests/A.cs\n- /tmp/bench\n{acc}"), None);
+        assert_eq!(be_test["block"], true, "{be_test}");
+        let fe_test = dispatch(&root, "", "frontend-specialist", &format!("# Target\n- frontend/hrm/src/a.test.tsx\n{acc}"), None);
+        assert_eq!(fe_test["block"], true, "{fe_test}");
+        let brace_cross = dispatch(&root, "", "frontend-specialist", &format!("allowed_paths: {{frontend,backend}}/src/**\n{acc}"), None);
+        assert!(brace_cross["reason"].as_str().unwrap_or("").contains("'backend/src/**'"), "{brace_cross}");
+        let deny_glob = dispatch(&root, "", "test-author", &format!("# Target\n- frontend/bizdoc/src/**/*.test.ts\n{acc}"), None);
+        assert!(deny_glob.get("block").is_none(), "{deny_glob}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn agy_invoke_subagent_blocks_inherit_on_task_roles_and_allows_helium() {
+        let root = unique_temp_repo("agy-helium-model");
+        let denied = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": "parent-conv",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "researcher",
+                    "Model": "inherit",
+                    "Prompt": "Investigate Foo"
+                }
+            }
+        }));
+        assert_eq!(denied["decision"].as_str(), Some("deny"), "researcher with inherit must deny: {denied}");
+        assert!(
+            denied["reason"].as_str().unwrap_or("").contains("Gemini Helium (High)"),
+            "deny reason must mention Gemini Helium (High): {denied}"
+        );
+
+        let allowed_helium = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": "parent-conv",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "researcher",
+                    "Model": "Gemini Helium (High)",
+                    "Prompt": "Investigate Foo"
+                }
+            }
+        }));
+        assert_eq!(allowed_helium["decision"].as_str(), Some("allow"), "researcher with Helium must allow: {allowed_helium}");
+
+        let allowed_arch = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": "parent-conv",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "architect",
+                    "Model": "inherit",
+                    "Prompt": "Design Foo"
+                }
+            }
+        }));
+        assert_eq!(allowed_arch["decision"].as_str(), Some("allow"), "architect with inherit must allow: {allowed_arch}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
 }

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "version": 3,
   "invariants": {
-    "test_authorship_separation": "Creating new test projects/IntegrationTests/E2E specs belongs to `test-author` only (`R2`). Coding specialists and Main (under small-edit threshold) may run filtered non-DB unit/architecture tests (`dotnet test --filter` on `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 file>`), `Edit` existing in-domain tests broken by the current change, and `Write` narrow regression tests inside existing `*UnitTests` / `Architecture.Tests` / `frontend/<app>/*.test.ts(x)` trees without weakening assertions. Enforced at runtime by `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`, rules R1/R2).",
+    "test_authorship_separation": "Creating new test projects/IntegrationTests/E2E specs belongs to `test-author` only (`R2`). Coding specialists (and `task` agents) may run filtered non-DB unit/architecture tests (`dotnet test --filter` on `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 file>`), `Edit` existing in-domain tests broken by the current change, and `Write` narrow regression tests inside existing `*UnitTests` / `Architecture.Tests` / `frontend/<app>/*.test.ts(x)` trees without weakening assertions. Enforced at runtime by `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`, rules R1/R2).",
     "execution_role_separation": "Agent được phép và nên chạy kiểm tra biên dịch/kiểu/i18n phạm vi hẹp sau khi hoàn tất sửa mã (frontend/fast-check.sh <app> --quick hoặc <app>, cogain-fast check-i18n --baseline HEAD --file ..., backend/fast-build.sh <Svc>.API.csproj, hoặc .agent/scripts/ci-parity.sh cuối đợt). Full test suites/`IntegrationTests`/Playwright vẫn chỉ dành cho verifier/test-author qua luật R1; lệnh DB phá huỷ (R6), ghi DB ngoài dev (R11) và migration thủ công/update-db (R7/R9) vẫn bị chặn."
   },
   "test_paths": [
@@ -12,7 +12,8 @@
     "frontend/**/*.test.tsx",
     "frontend/**/*.spec.ts",
     "frontend/**/*.spec.tsx",
-    "frontend/*/e2e/**"
+    "frontend/*/e2e/**",
+    ".agent/reports/test-runs/**"
   ],
   "migration_paths": [
     "backend/src/**/Migrations/**",
@@ -171,7 +172,7 @@
           "MultiEdit",
           "NotebookEdit"
         ],
-        "note": "write_paths/deny_write_paths áp cho role cụ thể đang bật; role mặc định `implementer` (Main) chịu `R4-main-small-edit-limit` (<= 4 tệp cùng 1 miền, <= 40 dòng thực đổi, ngoài Vùng Đỏ `BuildingBlocks/`, `.proto`, `/Migrations/`). Đường dẫn tuyệt đối ngoài repo gốc được quy về checkout chứa nó (thư mục có `.git`: git worktree, Treehouse) trước khi so glob R2/R4/R7/R10, nên không khai báo đường dẫn tuyệt đối của worktree vào registry."
+        "note": "write_paths/deny_write_paths áp cho role cụ thể đang bật; role mặc định `implementer` (Main) chịu `R4-main-small-edit-limit` (chốt runtime; Main không ghi tệp repo ngoài `.planning/**` theo AI_RULES §6; đường ngoài repo như local:// hoặc /tmp không thuộc gate). Đường dẫn tuyệt đối ngoài repo gốc được quy về checkout chứa nó (thư mục có `.git`: git worktree, Treehouse) trước khi so glob R2/R4/R7/R10, nên không khai báo đường dẫn tuyệt đối của worktree vào registry."
       },
       "secret_inline": {
         "id": "R5",
@@ -274,7 +275,7 @@
         "allowed_roles": [
           "maintainer"
         ],
-        "deny_message": "Permission Denied: CẤM TUYỆT ĐỐI Agent tự viết tay hoặc chỉnh sửa file migration/snapshot EF Core. Phải sửa Entity/Fluent API Configuration rồi sinh migration qua ./dev.sh add-migration <Service> <MigrationName> (Main chạy khi task có đổi schema, backend.md §4.6)."
+        "deny_message": "Permission Denied: CẤM TUYỆT ĐỐI Agent tự viết tay hoặc chỉnh sửa file migration/snapshot EF Core. Phải sửa Entity/Fluent API Configuration rồi sinh migration qua ./dev.sh add-migration <Service> <MigrationName> (`backend-specialist` chạy khi task có đổi schema, backend.md §4.6)."
       },
       "code_conventions": {
         "id": "R10",
@@ -622,7 +623,8 @@
         "deny": [
           "dotnet test"
         ]
-      }
+      },
+      "model_tier": "execute"
     },
     {
       "name": "backend-specialist",
@@ -660,7 +662,8 @@
           "add-migration"
         ]
       },
-      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files> và backend/fast-build.sh <Service>.API.csproj sau khi hoàn tất thay đổi (được chạy unit/architecture test lọc không DB, Edit test sẵn có bị gãy và Write regression test hẹp trong *UnitTests* / Architecture.Tests sẵn có; cấm tạo project mới hay chạy full suite/IntegrationTests khi user chưa yêu cầu)."
+      "handoff": "Kiểm tra sạch lỗi bằng cogain-lsp check <files> và backend/fast-build.sh <Service>.API.csproj sau khi hoàn tất thay đổi (được chạy unit/architecture test lọc không DB, Edit test sẵn có bị gãy và Write regression test hẹp trong *UnitTests* / Architecture.Tests sẵn có; cấm tạo project mới hay chạy full suite/IntegrationTests khi user chưa yêu cầu).",
+      "model_tier": "execute"
     },
     {
       "name": "frontend-specialist",
@@ -702,7 +705,8 @@
           "playwright test"
         ]
       },
-      "handoff": "Kiểm tra sạch lỗi bằng cogain-fast verify (hoặc cogain-lsp check <files>, cogain-fast check-i18n --baseline HEAD --file <files> và 1 lệnh gộp song song frontend/fast-check.sh <app1> [app2...] --quick) sau khi hoàn tất thay đổi (được chạy vitest run <1 tệp>, Edit test sẵn có bị gãy và Write regression test *.test.ts(x) hẹp cùng miền; cấm tạo E2E *.spec.* hay chạy toàn bộ test suite khi user chưa yêu cầu)."
+      "handoff": "Kiểm tra sạch lỗi bằng cogain-fast verify (hoặc cogain-lsp check <files>, cogain-fast check-i18n --baseline HEAD --file <files> và 1 lệnh gộp song song frontend/fast-check.sh <app1> [app2...] --quick) sau khi hoàn tất thay đổi (được chạy vitest run <1 tệp>, Edit test sẵn có bị gãy và Write regression test *.test.ts(x) hẹp cùng miền; cấm tạo E2E *.spec.* hay chạy toàn bộ test suite khi user chưa yêu cầu).",
+      "model_tier": "execute"
     },
     {
       "name": "test-author",
@@ -735,6 +739,7 @@
         "allow": [
           "backend/fast-build.sh backend/tests/<Project>",
           "dotnet test --filter <new tests>",
+          "cogain-fast test-plan lock|check --plan <plan>",
           "vitest run <file>"
         ],
         "deny": [
@@ -742,7 +747,8 @@
         ]
       },
       "execution_sequencing": "Chỉ được viết/sửa file test song song khi khác đường dẫn; CẤM chạy build/test (fast-build.sh, dotnet test, vitest) đồng thời khi backend-specialist/frontend-specialist đang sửa mã nguồn trên cùng worktree để tránh tranh chấp khóa bin/obj và kết quả test bẩn.",
-      "runtime_registration": "subagent thật: .claude/agents/test-author.md -> ../../.agent/agents/test-author.md"
+      "runtime_registration": "subagent thật: .claude/agents/test-author.md -> ../../.agent/agents/test-author.md",
+      "model_tier": "execute"
     },
     {
       "name": "verifier",
@@ -777,7 +783,8 @@
       },
       "activation": "A governed task may activate read-only source verification. DO NOT RUN validation commands unless the user explicitly requests the action and scope.",
       "execution_sequencing": "CẤM gọi song song nhiều verifier chạy ci-parity.sh (đụng ci-parity.lock exit 75) hoặc dotnet test không --no-build (tranh chấp bin/obj). Phải chạy 1 Compile Gate tuần tự trước, sau đó mới fan-out tối đa 2 shard Pure Unit (--no-build --no-restore -nodeReuse:false -- xUnit.MaxParallelThreads=4) và cô lập đúng 1 shard tuần tự cho Testcontainers Postgres (ServiceDesk.IntegrationTests + Excel.UnitTests MasterDataImport, không chạy chồng với tsgo).",
-      "runtime_registration": "subagent thật: .claude/agents/verifier.md -> ../../.agent/agents/verifier.md. Không có Edit/Write ở tầng runtime, đó là ranh giới cứng thật sự."
+      "runtime_registration": "subagent thật: .claude/agents/verifier.md -> ../../.agent/agents/verifier.md. Không có Edit/Write ở tầng runtime, đó là ranh giới cứng thật sự.",
+      "model_tier": "gate"
     },
     {
       "name": "researcher",
@@ -809,7 +816,41 @@
           "mọi lệnh ghi/sửa tệp vào cây dự án, build, test, cài gói (R4-gate-readonly-shell)"
         ]
       },
-      "activation": "Main giao một cuộc điều tra có phạm vi cụ thể; Researcher trả lời kèm nguồn và không triển khai."
+      "activation": "Main giao một cuộc điều tra có phạm vi cụ thể; Researcher trả lời kèm nguồn và không triển khai.",
+      "model_tier": "research"
+    },
+    {
+      "name": "scout",
+      "profile": ".agent/agents/scout.md",
+      "kind": "gate",
+      "write_paths": [],
+      "deny_write_paths": [
+        "**"
+      ],
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "WebSearch",
+        "WebFetch",
+        "MCP:lsp",
+        "MCP:context7",
+        "MCP:ui-ux"
+      ],
+      "skills": [
+        "research"
+      ],
+      "commands": {
+        "allow": [
+          "rg, grep, find, git log/show/diff/blame, cogain-fast inventory, chuyển hướng tạm chỉ đọc ra /tmp/* hoặc .agent/scratch/*"
+        ],
+        "deny": [
+          "mọi lệnh ghi/sửa tệp vào cây dự án, build, test, cài gói (R4-gate-readonly-shell)"
+        ]
+      },
+      "activation": "Main giao một cuộc điều tra có phạm vi cụ thể; Researcher trả lời kèm nguồn và không triển khai.",
+      "model_tier": "research"
     },
     {
       "name": "reviewer",
@@ -838,7 +879,78 @@
           "build, test, format, ghi tệp vào cây dự án"
         ]
       },
-      "activation": "Chỉ khi user yêu cầu review rõ ràng và Main quyết định cần subagent read-only. Không tự kích hoạt sau task triển khai; dùng skill code-reviewer phù hợp phạm vi."
+      "activation": "Chỉ khi user yêu cầu review rõ ràng và Main quyết định cần subagent read-only. Không tự kích hoạt sau task triển khai; dùng skill code-reviewer phù hợp phạm vi.",
+      "model_tier": "research"
+    },
+    {
+      "name": "harness-maintainer",
+      "profile": ".agent/agents/harness-maintainer.md",
+      "kind": "worker",
+      "write_paths": [
+        ".agent/**",
+        ".agents/**",
+        ".claude/**",
+        "AGENTS.md",
+        "AI_RULES.md",
+        "OPINION.md"
+      ],
+      "deny_write_paths": [
+        "backend/**",
+        "frontend/**"
+      ],
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "Edit",
+        "Write"
+      ],
+      "skills": [],
+      "commands": {
+        "allow": [
+          "cargo test/build --manifest-path .agent/tools/cogain-fast/Cargo.toml",
+          "bash .agent/scripts/install-harness-wiring.sh"
+        ],
+        "deny": [
+          "dotnet test, vitest, playwright, git commit/push"
+        ]
+      },
+      "activation": "Main giao việc sửa harness `.agent/**`. Vùng được bảo vệ (guard, registry, hook, AI_RULES) chỉ mở khi người dùng đã chạy `agent-role.sh maintainer`.",
+      "model_tier": "execute"
+    },
+    {
+      "name": "architect",
+      "profile": ".agent/agents/architect.md",
+      "kind": "worker",
+      "write_paths": [
+        ".planning/design/**"
+      ],
+      "deny_write_paths": [
+        "backend/**",
+        "frontend/**"
+      ],
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "Write",
+        "Task"
+      ],
+      "skills": [
+        "research"
+      ],
+      "commands": {
+        "allow": [
+          "cogain-fast context/slice, rg, git log/show (chỉ đọc)"
+        ],
+        "deny": [
+          "build, test, sửa mã"
+        ]
+      },
+      "activation": "Main giao một câu hỏi kỹ thuật/kiến trúc; architect giao researcher thu thập và phản biện, chọn phương án, ghi kết luận vào `.planning/design/<chủ-đề>.md`. Câu hỏi nghiệp vụ trả về Main để hỏi người dùng.",
+      "model_tier": "deep"
     }
   ]
 }

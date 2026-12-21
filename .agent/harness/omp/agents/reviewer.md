@@ -45,4 +45,4 @@ output:
 ## OMP runtime
 
 - Profile chỉ đọc: không có tool `edit`/`write`, không dùng `bash` để ghi hay sửa file.
-- Subagent không nhận `AGENTS.md`: đọc `AI_RULES.md` trước khi review và trả kết quả khớp schema `output`.
+- Subagent không nhận `AGENTS.md`; trả kết quả khớp schema `output`.

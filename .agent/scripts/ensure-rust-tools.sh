@@ -85,6 +85,24 @@ ensure_symlinks() {
   for name in cogain-fast cogain-ui cogain-lsp cogain-hook cogain-ui-mcp cogain-mcp-bridge; do
     ln -sf "$BIN" "$bin_dir/$name"
   done
+  local fm_src="$ROOT/.agent/tools/fastmut"
+  local fm_dst="${XDG_DATA_HOME:-$HOME/.local/share}/cogain-agent/fastmut"
+  if [ -f "$fm_src/fastmut.csproj" ] && [ -f "$fm_src/cogain-mutate" ]; then
+    mkdir -p "$fm_dst/runner" "$fm_dst/tests"
+    local rel
+    for rel in Program.cs Daemon.cs Enc.cs fastmut.csproj README.md cogain-mutate runner/Program.cs runner/Runner.csproj tests/props.sh; do
+      if [ -f "$fm_src/$rel" ] && ! cmp -s "$fm_src/$rel" "$fm_dst/$rel" 2>/dev/null; then
+        cp -a "$fm_src/$rel" "$fm_dst/$rel.tmp.$$"
+        mv -f "$fm_dst/$rel.tmp.$$" "$fm_dst/$rel"
+      fi
+    done
+    chmod +x "$fm_dst/cogain-mutate" "$fm_dst/tests/props.sh"
+    if ! cmp -s "$fm_dst/cogain-mutate" "$bin_dir/cogain-mutate" 2>/dev/null; then
+      cp -a "$fm_dst/cogain-mutate" "$bin_dir/cogain-mutate.tmp.$$"
+      chmod +x "$bin_dir/cogain-mutate.tmp.$$"
+      mv -f "$bin_dir/cogain-mutate.tmp.$$" "$bin_dir/cogain-mutate"
+    fi
+  fi
 }
 
 RAW_HASH="$(compute_fingerprint)"

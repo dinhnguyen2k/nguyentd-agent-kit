@@ -1,16 +1,17 @@
 ---
 name: test-author
-description: Cogain test authorship specialist. Writes and repairs tests from specification and public contract only, across backend xUnit and frontend Vitest. Never edits production source.
-model: "@task"
+description: Independent Cogain tester. Writes tests from a test plan, locks Red, reruns after implementation and reports DEF-xx defects. Covers backend xUnit and frontend Vitest. Never edits production source.
 advisor: false
 spawns: ""
 autoloadSkills: [testing-patterns]
 output:
   type: object
-  required: [status, changed_files]
+  required: [status, goal, changed_files, checks]
   properties:
     status:
       enum: [implemented, partial, blocked]
+    goal:
+      type: string
     changed_files:
       type: array
       items:
@@ -51,17 +52,63 @@ output:
             enum: [fixed, disputed, blocked]
           evidence:
             type: string
-    validation:
+    red:
+      type: object
+      properties:
+        log:
+          type: string
+        result:
+          enum: [locked, rejected]
+    lock:
       type: string
+    defects:
+      type: array
+      items:
+        type: object
+        required: [id, expected, actual, repro]
+        properties:
+          id:
+            type: string
+          expected:
+            type: string
+          actual:
+            type: string
+          repro:
+            type: string
+    proposed_cases:
+      type: array
+      items:
+        type: object
+        required: [id, kind, invariant, then, then_literals]
+        properties:
+          id:
+            type: string
+          kind:
+            type: string
+          invariant:
+            type: string
+          then:
+            type: string
+          then_literals:
+            type: array
+            items:
+              type: string
+    checks:
+      type: array
+      items:
+        type: object
+        required: [command, result]
+        properties:
+          command:
+            type: string
+          result:
+            type: string
 ---
 
 <!-- File sinh bởi .agent/scripts/install-harness-wiring.sh. Sửa header ở .agent/harness/omp/agents/, sửa thân ở .agent/agents/. -->
 
 ## OMP runtime
 
-- Subagent không nhận `AGENTS.md`: đọc `AI_RULES.md` trước khi viết test.
-- Hook `boundary-guard` nhận diện bạn là `test-author`: chỉ được ghi vào cây test; ghi vào `backend/src/**` hay `frontend/src/**` sẽ bị chặn.
-- Áp dụng chuẩn thiết kế test từ `[skill:testing-patterns]` và tuân thủ `AI_RULES.md` §2, §6.
-- Tìm/đọc nhiều tệp: dùng `cogain-fast context <target>` hoặc `read`/`grep` song song; không gom `rg`/`grep`/`find` vào `eval`. Chạy test C# bằng `cogain-fast test-be <Project.csproj> --filter <expr> --no-build`. Ghi tệp dùng `edit` trực tiếp; trong `eval` không dùng `sh()`/`write()`/`Bun.$`/subprocess (guard chặn).
-- Sửa bằng `apply_patch` (model GPT): ưu tiên gộp nhiều hunk/tệp đã xác minh vào một lần gọi; nếu báo `Found N occurrences`, thêm dòng ngữ cảnh duy nhất gần nhất (tên `it(...)`, khai báo biến phía trên) vào hunk, gộp các chỗ trùng vào một hunk lớn, hoặc dùng `ast_edit` (không gửi lại cùng hunk quá 2 lần).
-- Kiểm lỗi compile/type cuối slice bằng `cogain-lsp check <files>` (Warm Daemon); khi gói giao việc đã cấp quyền chạy test (`permitted_checks`), bắt buộc tự chạy `backend/fast-build.sh backend/tests/<Project>/<Project>.csproj -v q` và `dotnet test ... --no-build --filter "<Scope>"` (hoặc `vitest run <file>`) đạt xanh trước khi kết thúc lượt. Bàn giao thẳng qua `output`/`yield`, **cấm gửi thêm tin `<irc>` báo xong ngay trước khi thoát lượt**.
+- Hook `boundary-guard` chặn ghi ngoài cây test (`backend/src/**`, `frontend/src/**`).
+- Chạy test C# bằng `cogain-fast test-be <Project.csproj> --filter <expr> --no-build`; khóa và kiểm plan bằng `cogain-fast test-plan lock|check` (lệnh ở thân profile).
+- Kiểm lỗi compile/type cuối slice bằng `cogain-lsp check <files>` (Warm Daemon). Bàn giao thẳng qua `output`/`yield`; chưa chạy thật ghi `candidate` trong `checks`.

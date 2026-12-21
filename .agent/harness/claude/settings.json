@@ -37,6 +37,17 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "B=\"${COGAIN_FAST_BIN:-$HOME/.local/share/cogain-agent/bin/cogain-fast}\"; [ -x \"$B\" ] && exec \"$B\" hook claude; exec bash \"${CLAUDE_PROJECT_DIR:-.}/.agent/scripts/cogain-fast.sh\" hook claude",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

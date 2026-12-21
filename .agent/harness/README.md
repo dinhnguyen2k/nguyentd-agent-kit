@@ -16,7 +16,7 @@ Script `.agent/scripts/install-harness-wiring.sh` nối symlink và sinh profile
 | `omp/config.yml` | Khai báo `modelRoles`, `verifier: "@gate"`, tắt Advisor đồng bộ trên `backend-specialist`/`frontend-specialist` (thay bằng `cogain-fast verify` `<150ms`), bật `retry.modelFallback: true` với chuỗi dự phòng `advisor`/`gate`/`task`/`plan` |
 | `omp/WATCHDOG.yml` & `WATCHDOG.md` | Roster advisor tùy chọn (`syncBacklog: "off"`) chỉ bắt Blocker dữ liệu/phân quyền/contract |
 | `omp/hooks/pre/boundary-guard.ts` | Adapter mỏng dịch `tool_call` sang `cogain-fast hook omp-guard` (`R1-R11`), fail-closed trong `COGAIN_PANEL_MODE=1` |
-| `omp/hooks/pre/workflow-context.ts` | Adapter mỏng nối lifecycle + pre-dispatch (`cogain-fast hook omp-lifecycle` & `omp-dispatch`), khóa trần `[audit-loop-cap]`, `[handle-retirement-cap]`, `[non-blocking-queue]` và ghim quy tắc Tiếng Việt (`AI_RULES.md §8`) |
+| `omp/hooks/pre/workflow-context.ts` | Adapter mỏng nối lifecycle + pre-dispatch (`cogain-fast hook omp-lifecycle` & `omp-dispatch`), khóa trần `[audit-loop-cap]`, `[handle-retirement-cap]`, `[non-blocking-queue]` và ghim quy tắc Tiếng Việt (`AI_RULES.md §7`) |
 | `omp/lsp.json` | Cấu hình `csharp-ls` (`backend/Cogain.Lsp.slnf`) và `typescript-language-server` |
 
 ## 3. Claude Code & Codex

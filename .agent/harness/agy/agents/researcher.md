@@ -1,7 +1,6 @@
 ---
 name: researcher
 description: "Điều tra mã nguồn và tài liệu, tổng hợp bằng chứng mà không sửa dự án."
-model: inherit
 subagent: true
 mainAgent: false
 tools: [read_file, run_command, manage_task, search_web]

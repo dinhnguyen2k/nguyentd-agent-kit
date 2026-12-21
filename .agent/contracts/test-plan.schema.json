@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cogain test plan",
+  "description": "Tệp plan do Main ghi tại .planning/test-plans/<plan_id>.json. Trùng khớp hợp đồng .agent/contracts/ test-plan; tính duy nhất của id do cogain-fast test-plan kiểm.",
+  "type": "object",
+  "required": ["plan_id", "goal", "cases"],
+  "properties": {
+    "plan_id": { "type": "string", "minLength": 1 },
+    "goal": { "type": "string", "minLength": 1 },
+    "subject": { "type": "string" },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/case" }
+    }
+  },
+  "$defs": {
+    "case": {
+      "type": "object",
+      "required": ["id", "kind", "given", "when", "then", "then_literals"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Z]{2,6}-\\d{2,4}$" },
+        "kind": {
+          "enum": [
+            "happy",
+            "boundary",
+            "partition",
+            "error",
+            "permission",
+            "state",
+            "idempotency",
+            "tx-rollback",
+            "parity",
+            "regression",
+            "characterization"
+          ]
+        },
+        "invariant": { "type": "string" },
+        "given": { "type": "string" },
+        "when": { "type": "string" },
+        "then": { "type": "string" },
+        "then_literals": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "counterexample": { "type": "string" },
+        "expect_red": { "type": "boolean", "default": true }
+      }
+    }
+  }
+}

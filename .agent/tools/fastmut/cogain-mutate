@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# cogain-mutate: mutation testing nhanh cho một tệp C# production qua fastmut.
+set -euo pipefail
+FASTMUT_DIR="${FASTMUT_HOME:-$HOME/.local/share/cogain-agent/fastmut}"
+FASTMUT_DLL="$FASTMUT_DIR/bin/Release/net10.0/fastmut.dll"
+RUNNER_DLL="$FASTMUT_DIR/runner/bin/Release/net8.0/Runner.dll"
+DOTNET_TOOLS="$HOME/.local/share/cogain-agent/dotnet-tools"
+WORK_DIR=/tmp/fastmut
+export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
+
+usage() {
+  cat <<'EOF'
+Usage: cogain-mutate <path/to/File.cs> [--tests <tests.csproj>] [--json <out.json>]
+                     [--build] [--no-daemon] [--full-coverage] [--isolate] [--no-result-cache]
+                     [--since <ref>] [--source-override <file.cs>] [--stop [--force]] [--resolve-only] [-h]
+Exit: 0 OK; 1 lỗi build/fastmut; 2 lỗi đầu vào; 3 test DLL cũ (--build); 130 bị hủy.
+Env: FASTMUT_MAX_WORKERS (6), FASTMUT_FIXTURE_TIMEOUT_MS (180000), FASTMUT_SERVER (1),
+     FASTMUT_DB_RESET (1), FASTMUT_ROOT (/tmp/fastmut), FASTMUT_SOCK_DIR, FASTMUT_RUNNER_DLL, FASTMUT_HOME.
+EOF
+}
+die() { echo "cogain-mutate: $1" >&2; exit "${2:-2}"; }
+refs_of() {
+  local dir; dir=$(dirname "$1")
+  { grep -o 'ProjectReference Include="[^"]*"' "$1" || true; } | sed -e 's/^ProjectReference Include="//' -e 's/"$//' -e 's#\\#/#g' |
+    while IFS= read -r r; do realpath -m -- "$dir/$r"; done
+}
+reaches() {
+  local r; while IFS= read -r r; do [[ "$r" == "$2" ]] && return 0; (( $3 > 1 )) && reaches "$r" "$2" $(( $3 - 1 )) && return 0; done < <(refs_of "$1"); return 1
+}
+resolve_tests() {
+  local sut=$1 t h s ranked=()
+  [[ -d $ROOT/backend/tests ]] || die "không có $ROOT/backend/tests (dùng --tests)"
+  while IFS= read -r t; do
+    h=0; for d in 1 2 3; do reaches "$t" "$sut" "$d" && { h=$d; break; }; done
+    (( h == 0 )) && continue
+    s=$(awk -v tn="$(basename "$t" .csproj)" -v rel="${sut#"$ROOT"/}" 'BEGIN{n=split(rel,a,"/");b=0;for(i=1;i<=n;i++){sub(/\.csproj$/,"",a[i]);k=0;while(k<length(tn)&&k<length(a[i])&&substr(tn,k+1,1)==substr(a[i],k+1,1))k++;if(k>b)b=k}print b}')
+    ranked+=("$h"$'\t'"$s"$'\t'"$t")
+  done < <(find "$ROOT/backend/tests" -name '*.csproj' -not -path '*/bin/*' -not -path '*/obj/*' | grep -E '/[^/]*UnitTests[^/]*\.csproj$' | grep -v -E 'IntegrationTests|Architecture' | sort || true)
+  (( ${#ranked[@]} > 0 )) || die "không có *UnitTests* nào tham chiếu $sut (dùng --tests)"
+  mapfile -t ranked < <(printf '%s\n' "${ranked[@]}" | sort -t$'\t' -k1,1n -k2,2nr)
+  TESTS=$(cut -f3 <<< "${ranked[0]}")
+  (( ${#ranked[@]} > 1 )) && echo "cogain-mutate: cảnh báo: nhiều ứng viên, chọn: $TESTS" >&2 || true
+}
+changed_lines() {
+  if ! git -C "$ROOT" ls-files --error-unmatch -- "$2" >/dev/null 2>&1; then awk 'END{print "1-" NR}' "$3"; return 0; fi
+  local patch; patch=$(git -C "$ROOT" diff -U0 "$1" -- "$2") || die "git diff $1 thất bại" 1
+  awk '/^@@/{split($3,p,",");c=substr(p[1],2)+0;d=(p[2]=="")?1:p[2]+0;if(c<1)c=1;hi=d==0?c:c+d-1;out=out (out==""?"":",") c "-" hi}END{print out}' <<< "$patch"
+}
+ensure_deps() {
+  [[ -d "$DOTNET_TOOLS/.store/dotnet-stryker/5.2.0" ]] || dotnet tool install dotnet-stryker --version 5.2.0 --tool-path "$DOTNET_TOOLS"
+  if [[ ! -f $FASTMUT_DLL ]] || [[ -n $(find "$FASTMUT_DIR" -maxdepth 1 \( -name '*.cs' -o -name '*.csproj' \) -newer "$FASTMUT_DLL" -print -quit 2>/dev/null) ]]; then
+    dotnet build "$FASTMUT_DIR/fastmut.csproj" -c Release -nodeReuse:false -v q
+  fi
+  if [[ ! -f $RUNNER_DLL ]] || [[ -n $(find "$FASTMUT_DIR/runner" -maxdepth 1 \( -name '*.cs' -o -name '*.csproj' \) -newer "$RUNNER_DLL" -print -quit 2>/dev/null) ]]; then
+    dotnet build "$FASTMUT_DIR/runner/Runner.csproj" -c Release -nodeReuse:false -v q
+  fi
+}
+main() {
+  local file="" tests_arg="" json="" build=0 no_daemon=0 full_cov=0 isolate=0 no_res=0 resolve_only=0 stop=0 force="" ov="" since="" lines="" rc=0
+  while (( $# > 0 )); do
+    case "$1" in
+      -h|--help) usage; exit 0 ;;
+      --tests) [[ $# -ge 2 ]] || die "thiếu --tests"; tests_arg=$2; shift 2 ;;
+      --json) [[ $# -ge 2 ]] || die "thiếu --json"; json=$2; shift 2 ;;
+      --build) build=1; shift ;; --no-daemon) no_daemon=1; shift ;; --full-coverage) full_cov=1; shift ;;
+      --isolate) isolate=1; shift ;; --no-result-cache) no_res=1; shift ;; --stop) stop=1; shift ;;
+      --force) force=1; shift ;; --resolve-only) resolve_only=1; shift ;;
+      --since) [[ $# -ge 2 ]] || die "thiếu --since"; since=$2; shift 2 ;;
+      --source-override) [[ $# -ge 2 ]] || die "thiếu --source-override"; ov=$2; shift 2 ;;
+      -*) die "tùy chọn không hỗ trợ: $1" ;;
+      *) [[ -z $file ]] || die "chỉ nhận một tệp .cs"; file=$1; shift ;;
+    esac
+  done
+  [[ -n $file ]] || { usage >&2; exit 2; }
+  file=${file/#\~/$HOME}; [[ -f $file ]] || die "tệp không tồn tại: $file"
+  local abs dir sut="" cands; abs=$(realpath -- "$file")
+  [[ $abs == *.cs && $abs != */tests/* ]] || die "cần tệp .cs production: $abs"
+  dir=$(dirname "$abs")
+  while :; do
+    shopt -s nullglob; cands=("$dir"/*.csproj); shopt -u nullglob
+    (( ${#cands[@]} > 1 )) && die "nhiều .csproj trong $dir"; (( ${#cands[@]} == 1 )) && { sut=${cands[0]}; break; }
+    [[ $dir == / ]] && break; dir=$(dirname "$dir")
+  done
+  [[ -n $sut ]] || die "không tìm thấy .csproj cho $abs"
+  ROOT=$(git -C "$(dirname "$abs")" rev-parse --show-toplevel 2>/dev/null) || die "không nằm trong git repo: $abs"
+  if [[ -n $tests_arg ]]; then TESTS=$(realpath -m -- "${tests_arg/#\~/$HOME}"); [[ -f $TESTS ]] || die "không tìm thấy: $TESTS"; else resolve_tests "$sut"; fi
+  (( resolve_only )) && { echo "$TESTS"; exit 0; }
+  (( stop )) && { FASTMUT_FORCE="${force:+1}" dotnet "$FASTMUT_DLL" stop "$sut" "$TESTS"; exit $?; }
+  local tdir tfm asm dll newer stale=""; tdir=$(dirname "$TESTS")
+  tfm=$({ grep -o -m1 '<TargetFrameworks\?>[^<]*' "$TESTS" || true; } | head -1 | sed -e 's/.*>//' -e 's/;.*//')
+  asm=$({ grep -o -m1 '<AssemblyName>[^<]*' "$TESTS" || true; } | head -1 | sed -e 's/.*>//')
+  dll="$tdir/bin/Debug/$tfm/${asm:-$(basename "$TESTS" .csproj)}.dll"
+  if [[ ! -f $dll ]]; then stale="thiếu $dll"; else
+    newer=$(find "$tdir" -name bin -prune -o -name obj -prune -o \( -name '*.cs' -o -name '*.csproj' \) -newer "$dll" -print -quit)
+    [[ -n $newer ]] && stale="$newer mới hơn DLL"
+  fi
+  if [[ -n $stale ]]; then
+    (( build )) || die "test DLL cũ hoặc thiếu: $stale. Chạy lại với --build." 3
+    dotnet build "$TESTS" -nodeReuse:false -v q || die "build test project thất bại" 1
+  fi
+  mkdir -p "$WORK_DIR/reports"; ( flock 9; ensure_deps ) 9>"$WORK_DIR/build.lock"
+  if [[ -n $since ]]; then lines=$(changed_lines "$since" "${abs#"$ROOT"/}" "$abs"); [[ -n $lines ]] || { echo "cogain-mutate: không có dòng nào đổi so với $since trong $abs" >&2; exit 0; }; fi
+  [[ -n $json ]] || json="$WORK_DIR/reports/$(basename "$abs" .cs)-$(date +%Y%m%d-%H%M%S).json"
+  mkdir -p "$(dirname "$json")"; json=$(realpath -m -- "$json")
+  local -a fm_args=("$sut" "$abs" "$TESTS" --json "$json")
+  [[ -n $ov ]] && { [[ -f $ov ]] || die "tệp --source-override không tồn tại: $ov"; fm_args+=(--source-override "$abs=$(realpath -- "$ov")"); }
+  (( no_daemon )) && fm_args+=(--no-daemon); (( full_cov )) && fm_args+=(--full-coverage)
+  (( isolate )) && fm_args+=(--isolate); (( no_res )) && fm_args+=(--no-result-cache)
+  [[ -n $lines ]] && fm_args+=(--lines "$lines")
+  dotnet "$FASTMUT_DLL" "${fm_args[@]}" || rc=$?
+  (( rc == 0 )) && echo "report: $json"; exit "$rc"
+}
+main "$@"

@@ -62,6 +62,11 @@
     "effective_standard_max_estimated_tokens": 5500,
     "governed_core_max_estimated_tokens": 11500
   },
+  "duplicate_rule_lines": {
+    "sources": ["AI_RULES.md", "AGENTS.md", ".agent/agents", ".agent/harness/omp/agents", ".agent/harness/omp/rules", ".agent/rules", ".agent/skills", ".agent/workflows"],
+    "exclude": [".agent/harness/omp/rules/subagent-core-rules.md"],
+    "max": 0
+  },
   "required_anchors": {
     "AGENTS.md": [
       "tra `.agent/workflows/README.md` nếu thiếu",

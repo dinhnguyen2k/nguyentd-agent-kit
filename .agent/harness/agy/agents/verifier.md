@@ -1,7 +1,6 @@
 ---
 name: verifier
 description: "Read-only verification gate for Cogain changes; runs only user-authorized checks and otherwise verifies from source evidence without editing."
-model: inherit
 subagent: true
 mainAgent: false
 tools: [read_file, run_command, manage_task, search_web]

@@ -839,6 +839,17 @@ fn validate_core_rule_wiring(ctx: &mut ValidatorCtx) {
             ));
         }
     }
+    // INV-AI-01: OMP chỉ lọc `AGENTS.md` theo tên cho subagent; `CLAUDE.md` lọt qua nên worker nạp AI_RULES.md lần 2.
+    if ctx.root.join("CLAUDE.md").exists() {
+        for cfg in [".agent/harness/omp/config.yml", ".omp/config.yml"] {
+            let p = ctx.root.join(cfg);
+            if p.exists() && !fs::read_to_string(&p).unwrap_or_default().contains("context-file:project:CLAUDE.md") {
+                ctx.errors.push(format!(
+                    "{cfg}: thiếu `disabledExtensions: [context-file:project:CLAUDE.md]`, subagent OMP nạp AI_RULES.md 2 lần (CLAUDE.md + subagent-core-rules) - INV-AI-01."
+                ));
+            }
+        }
+    }
 
     // INV-01 & INV-02: subagent-core-rules.md bắt buộc tồn tại, đọc được, parse YAML agents: hợp lệ (không chứa main), phủ đủ subagent OMP và đồng bộ AI_RULES.md
     let subagent_rules = ctx.root.join(".agent/harness/omp/rules/subagent-core-rules.md");
@@ -924,7 +935,7 @@ fn validate_local_test_excludes(ctx: &mut ValidatorCtx) {
         .collect();
     if !missing.is_empty() {
         ctx.errors.push(format!(
-            "{}: thiếu mẫu loại trừ test frontend cục bộ [{}]; chạy `cogain-fast sh-accel install-wiring` để đồng bộ.",
+            "{}: thiếu mẫu loại trừ test frontend cục bộ [{}]; chạy `.agent/scripts/install-harness-wiring.sh` để đồng bộ.",
             git_exclude.display(),
             missing.join(", ")
         ));
@@ -1629,6 +1640,77 @@ fn check_required_anchors(root: &Path, budget: &Value) -> Vec<String> {
     errors
 }
 
+/// Khóa câu luật để so trùng: bỏ ký hiệu đầu dòng/khoảng trắng thừa, chữ thường; câu ngắn (< 40 ký tự) không tính.
+fn rule_line_key(line: &str) -> Option<String> {
+    let t = line
+        .trim()
+        .trim_start_matches(|c: char| matches!(c, '-' | '*' | '>' | '#' | '.' | ' ') || c.is_ascii_digit());
+    let key = t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    // Comment HTML là dấu tệp sinh, không phải luật.
+    (key.chars().count() >= 40 && !key.starts_with("|-") && !key.starts_with("| -") && !key.starts_with("<!--")).then_some(key)
+}
+
+/// Câu luật xuất hiện nguyên văn ở >= 2 tệp viết tay (bỏ frontmatter và code fence) -> danh sách tệp chứa nó.
+fn duplicate_rule_lines(root: &Path, sources: &[String], exclude: &[String]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let is_md = |p: &Path| p.extension().is_some_and(|e| e == "md");
+    for src in sources {
+        let abs = root.join(src);
+        let files = if abs.is_dir() { walk_matching(&abs, &is_md) } else { vec![abs] };
+        for f in files {
+            let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+            if exclude.contains(&rel) {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&f) else { continue };
+            let (mut in_front, mut in_fence) = (text.starts_with("---"), false);
+            for (i, line) in text.lines().enumerate() {
+                if in_front {
+                    in_front = !(i > 0 && line.trim() == "---");
+                    continue;
+                }
+                if line.trim_start().starts_with("```") {
+                    in_fence = !in_fence;
+                    continue;
+                }
+                if let Some(key) = (!in_fence).then(|| rule_line_key(line)).flatten() {
+                    seen.entry(key).or_default().insert(rel.clone());
+                }
+            }
+        }
+    }
+    seen.retain(|_, files| files.len() >= 2);
+    seen
+}
+
+/// Ratchet trùng lặp luật: số câu trùng nguyên văn giữa các tệp luật viết tay chỉ được giảm (FB-20261219-11).
+fn check_duplicate_rule_lines(root: &Path, budget: &Value, errors: &mut Vec<String>, warnings: &mut Vec<String>) {
+    let Some(cfg) = budget.get("duplicate_rule_lines") else { return };
+    let strs = |k: &str| -> Vec<String> {
+        cfg.get(k).and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+    };
+    let max = cfg.get("max").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let dups = duplicate_rule_lines(root, &strs("sources"), &strs("exclude"));
+    if dups.len() > max {
+        let sample: Vec<String> = dups
+            .iter()
+            .take(8)
+            .map(|(k, f)| format!("  `{}` <- {}", k.chars().take(90).collect::<String>(), f.iter().cloned().collect::<Vec<_>>().join(", ")))
+            .collect();
+        errors.push(format!(
+            "context-budget.json duplicate_rule_lines: {} câu luật trùng nguyên văn giữa các tệp (trần {max}); giữ 1 bản ở tệp chủ theo tập người nhận:\n{}",
+            dups.len(),
+            sample.join("\n")
+        ));
+    } else if dups.len() < max {
+        warnings.push(format!(
+            "context-budget.json duplicate_rule_lines: còn {} câu trùng, hạ `max` từ {max} xuống {} để khóa mức mới.",
+            dups.len(),
+            dups.len()
+        ));
+    }
+}
+
 fn validate_context_budget(ctx: &mut ValidatorCtx) {
     if !ctx.context_budget_path.exists() {
         ctx.errors.push(
@@ -1642,6 +1724,7 @@ fn validate_context_budget(ctx: &mut ValidatorCtx) {
     };
     let anchor_errors = check_required_anchors(&ctx.root, &budget);
     ctx.errors.extend(anchor_errors);
+    check_duplicate_rule_lines(&ctx.root, &budget, &mut ctx.errors, &mut ctx.warnings);
     let ver = budget.get("version").and_then(|v| v.as_u64());
     let base_files_val = budget.get("base_files").and_then(|v| v.as_array());
     let profiles_val = budget.get("profiles").and_then(|v| v.as_object());
@@ -2619,11 +2702,7 @@ fn validate_autonomous_continuation_gate(ctx: &mut ValidatorCtx) {
         if let Ok(wf_src) = fs::read_to_string(&wf_hook_path) {
             for token in [
                 "[non-blocking-queue]",
-                "[handle-retirement-cap]",
-                "[audit-loop-cap]",
-                "MAX_REWORK_CONTINUATIONS_PER_HANDLE = 2",
-                "MAX_AUDIT_WAVES_PER_USER_TURN = 2",
-                "AI_RULES.md §8",
+                "AI_RULES.md §7",
             ] {
                 if !wf_src.contains(token) {
                     ctx.errors.push(format!(
@@ -4722,6 +4801,68 @@ fn validate_feedback_ledger_on_root(
     (errors, warnings)
 }
 
+/// I4: luật nhắc tới tệp/hook không tồn tại là luật chết (vd `dispatch-contract.ts` từng được viện dẫn
+/// làm cơ chế cưỡng chế nhưng không có trên đĩa). Tên trần chỉ xét tệp mã/script (`.md` trần thường là
+/// tên tài liệu nhắc gián tiếp như `CHANGELOG.md`), so với basename tệp trong repo.
+fn stale_rule_file_refs(root: &Path, docs: &[PathBuf], known_basenames: &HashSet<String>) -> Vec<String> {
+    static REF_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"`((?:\.?[A-Za-z0-9_-]+/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:ts|tsx|sh|rs|md|json|cs))`").unwrap()
+    });
+    let mut out = Vec::new();
+    for doc in docs {
+        let Ok(raw) = fs::read_to_string(doc) else { continue };
+        let body = strip_fenced_blocks(&raw);
+        let label = to_posix_rel(root, doc);
+        let mut seen = HashSet::new();
+        for cap in REF_RE.captures_iter(&body) {
+            let r = &cap[1];
+            if !seen.insert(r.to_string()) {
+                continue;
+            }
+            let exists = if r.contains('/') {
+                root.join(r).exists() || doc.parent().is_some_and(|d| d.join(r).exists())
+            } else {
+                r.ends_with(".md") || known_basenames.contains(r)
+            };
+            if !exists {
+                out.push(format!("{label}: nhắc tới `{r}` nhưng tệp không tồn tại (luật chết, I4)"));
+            }
+        }
+    }
+    out
+}
+
+fn validate_rule_file_references(ctx: &mut ValidatorCtx) {
+    let root = ctx.root.clone();
+    // Bộ kit (`.agent/`, `AGENTS.md`, `fast-build.sh`) bị `.gitignore`/`.git/info/exclude` bỏ qua nên không dùng luật ignore.
+    let known: HashSet<String> = ignore::WalkBuilder::new(&root)
+        .standard_filters(false)
+        .filter_entry(|e| {
+            !matches!(
+                e.file_name().to_str(),
+                Some(".git" | "node_modules" | "bin" | "obj" | "target" | "dist" | ".cache" | "TestResults")
+            )
+        })
+        .build()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| !t.is_dir()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let mut docs: Vec<PathBuf> = ["AI_RULES.md", "AGENTS.md"].iter().map(|f| root.join(f)).collect();
+    for dir in [".agent/rules", ".omp/rules"] {
+        docs.extend(walk_matching(&root.join(dir), &|p| has_ext(p, ".md")));
+    }
+    let errs = stale_rule_file_refs(&root, &docs, &known);
+    if ctx.is_standalone_kit {
+        ctx.errors.extend(
+            errs.into_iter()
+                .filter(|e| e.contains("nhắc tới `.agent/") || e.contains("nhắc tới `.omp/")),
+        );
+    } else {
+        ctx.errors.extend(errs);
+    }
+}
+
 fn validate_feedback_ledger(ctx: &mut ValidatorCtx) {
     if ctx.is_standalone_kit {
         return;
@@ -4856,6 +4997,7 @@ fn validate_repo_internal(
     validate_skills_and_quarantine(&mut ctx);
     validate_agents_and_workflows(&mut ctx);
     validate_evals_and_rules(&mut ctx);
+    validate_rule_file_references(&mut ctx);
     validate_harness_links(&mut ctx);
     validate_agent_registry(&mut ctx);
     validate_task_manifest_schema(&mut ctx);
@@ -5047,6 +5189,55 @@ pub fn run(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
+    /// I4: luật nhắc tệp không tồn tại (vd hook `dispatch-contract.ts` đã xóa) phải bị phát hiện; code fence và path tương đối theo doc không tính.
+    #[test]
+    fn stale_rule_file_refs_flags_only_missing_files() {
+        let guard = TempDirGuard::new("cogain-val-stale-ref-").unwrap();
+        let root = guard.path();
+        fs::create_dir_all(root.join(".agent/rules/references")).unwrap();
+        fs::write(root.join(".agent/rules/references/backend.md"), "x").unwrap();
+        let doc = root.join(".agent/rules/routing.md");
+        fs::write(
+            &doc,
+            "Hook `dispatch-contract.ts` chặn, không sửa `CHANGELOG.md`.\nGate `workflow-context.ts`, xem `references/backend.md`, `.agent/rules/references/backend.md` và `docs/missing.md`.\n```\n`fenced-only.ts`\n```\n",
+        )
+        .unwrap();
+        let known: HashSet<String> = ["workflow-context.ts".to_string()].into_iter().collect();
+        let stale = stale_rule_file_refs(root, &[doc], &known);
+        assert_eq!(stale.len(), 2, "{stale:?}");
+        assert!(stale.iter().any(|s| s.contains("dispatch-contract.ts")), "{stale:?}");
+        assert!(stale.iter().any(|s| s.contains("docs/missing.md")), "{stale:?}");
+    }
+
+    /// FB-20261219-11: câu luật chép lại ở tệp thứ 2 phải làm tăng số trùng; frontmatter, code fence, câu ngắn và tệp loại trừ không tính.
+    #[test]
+    fn duplicate_rule_lines_counts_only_cross_file_prose() {
+        let guard = TempDirGuard::new("cogain-val-dup-").unwrap();
+        let root = guard.path();
+        fs::create_dir_all(root.join(".agent/agents")).unwrap();
+        let rule = "Không gom rg/grep/find vào eval; dùng cogain-fast context hoặc read/grep song song.";
+        fs::write(root.join("AI_RULES.md"), format!("# Kernel\n- {rule}\n- Câu ngắn trùng.\n")).unwrap();
+        fs::write(
+            root.join(".agent/agents/a.md"),
+            format!("---\ndescription: {rule}\n---\n1.   {}\n- Câu ngắn trùng.\n```\n{rule}\n```\n", rule.to_uppercase()),
+        )
+        .unwrap();
+        fs::write(root.join(".agent/agents/gen.md"), format!("- {rule}\n")).unwrap();
+        let srcs = vec!["AI_RULES.md".to_string(), ".agent/agents".to_string()];
+        let excl = vec![".agent/agents/gen.md".to_string()];
+        let dups = duplicate_rule_lines(root, &srcs, &excl);
+        assert_eq!(dups.len(), 1, "{dups:?}");
+        assert_eq!(dups.values().next().unwrap().len(), 2, "{dups:?}");
+        let budget = serde_json::json!({"duplicate_rule_lines": {"sources": srcs, "exclude": excl, "max": 0}});
+        let (mut errs, mut warns) = (Vec::new(), Vec::new());
+        check_duplicate_rule_lines(root, &budget, &mut errs, &mut warns);
+        assert!(errs.len() == 1 && errs[0].contains("1 câu luật trùng"), "{errs:?}");
+        fs::write(root.join(".agent/agents/a.md"), "- Luật riêng của role, đủ dài để được tính là một câu luật.\n").unwrap();
+        let (mut errs, mut warns) = (Vec::new(), Vec::new());
+        check_duplicate_rule_lines(root, &serde_json::json!({"duplicate_rule_lines": {"sources": ["AI_RULES.md", ".agent/agents"], "exclude": [".agent/agents/gen.md"], "max": 3}}), &mut errs, &mut warns);
+        assert!(errs.is_empty() && warns[0].contains("xuống 0"), "{errs:?} {warns:?}");
+    }
+
     fn setup_wiring_repo(tag: &str) -> TempDirGuard {
         let guard = TempDirGuard::new(&format!("cogain-val-{tag}-")).unwrap();
         let root = guard.path();
@@ -5056,6 +5247,24 @@ mod tests {
         fs::write(root.join(".agent/harness/omp/agents/backend-specialist.md"), "---\nname: backend-specialist\n---\n").unwrap();
         fs::write(root.join(".agent/harness/omp/agents/reviewer.md"), "---\nname: reviewer\n---\n").unwrap();
         guard
+    }
+
+    /// INV-AI-01: probe thực tế 19/12 - researcher nạp "Cogain Reasoning Kernel" 2 lần qua CLAUDE.md; tắt CLAUDE.md giảm prompt 40449 -> 31498 ký tự.
+    #[test]
+    fn core_rule_wiring_rejects_claude_md_leaking_ai_rules_into_subagents() {
+        let g = setup_wiring_repo("claude-leak");
+        let root = g.path();
+        fs::create_dir_all(root.join(".omp")).unwrap();
+        fs::write(root.join("CLAUDE.md"), "@AI_RULES.md\n").unwrap();
+        fs::write(root.join(".omp/config.yml"), "textVerbosity: low\n").unwrap();
+        let leak = |ctx: &ValidatorCtx| ctx.errors.iter().any(|e| e.contains("context-file:project:CLAUDE.md"));
+        let mut bad = ValidatorCtx::new(root);
+        validate_core_rule_wiring(&mut bad);
+        assert!(leak(&bad), "{:?}", bad.errors);
+        fs::write(root.join(".omp/config.yml"), "disabledExtensions:\n  - context-file:project:CLAUDE.md\n").unwrap();
+        let mut ok = ValidatorCtx::new(root);
+        validate_core_rule_wiring(&mut ok);
+        assert!(!leak(&ok), "{:?}", ok.errors);
     }
 
     #[test]
@@ -5464,5 +5673,27 @@ done
         // Không khai báo required_anchors thì không ép gì (tương thích ngược)
         assert!(check_required_anchors(&dir, &json!({})).is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn standalone_kit_rule_file_references_only_flag_kit_owned_paths() {
+        let guard = TempDirGuard::new("cogain-val-standalone-ref-").unwrap();
+        let root = guard.path();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(root.join("core")).unwrap();
+        fs::create_dir_all(root.join(".agent/rules")).unwrap();
+        fs::write(root.join("bin/install.js"), "// installer").unwrap();
+        fs::write(root.join("core/.agent-core"), "1").unwrap();
+        fs::write(
+            root.join(".agent/rules/routing.md"),
+            "Dùng `fast-build.sh` và `backend/src/Foo.cs`, nhưng không gọi `.agent/hooks/dead.ts`.\n",
+        )
+        .unwrap();
+
+        let mut ctx = ValidatorCtx::new(root);
+        assert!(ctx.is_standalone_kit);
+        validate_rule_file_references(&mut ctx);
+        assert_eq!(ctx.errors.len(), 1, "{:?}", ctx.errors);
+        assert!(ctx.errors[0].contains(".agent/hooks/dead.ts"), "{:?}", ctx.errors);
     }
 }

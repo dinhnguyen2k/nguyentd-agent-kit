@@ -703,7 +703,17 @@ pub fn validate_dispatch_contract(root: &Path, assignment: &Value) -> Result<Val
         .get("contract_version")
         .or_else(|| assignment.get("contractVersion"))
     {
-        if expected_ver != &contract.contract_version {
+        // TASK có thể ghi version dạng số (`3`) hoặc chuỗi số (`"3"`): so theo giá trị số.
+        let as_num = |v: &Value| match v {
+            Value::Number(n) => n.as_u64(),
+            Value::String(s) => s.trim().parse::<u64>().ok(),
+            _ => None,
+        };
+        let same = match (as_num(expected_ver), as_num(&contract.contract_version)) {
+            (Some(x), Some(y)) => x == y,
+            _ => expected_ver == &contract.contract_version,
+        };
+        if !same {
             return Err(format!(
                 "`contract_version` mismatch: giao {expected_ver} nhưng TASK có {}",
                 contract.contract_version
@@ -1864,6 +1874,22 @@ mod tests {
         fs::create_dir_all(dir.join(".agent/contracts")).unwrap();
         fs::create_dir_all(dir.join("backend")).unwrap();
         dir
+    }
+
+    #[test]
+    fn dispatch_contract_version_compares_numeric_value() {
+        let root = temp_repo("version_numeric");
+        fs::write(root.join("backend/A.cs"), "class A {}\n").unwrap();
+        fs::write(
+            root.join("TASK-V.md"),
+            "```json\n{\"contract_version\": 2, \"task_id\": \"TASK-V\", \"slice_id\": \"s\", \"role\": \"backend-specialist\", \"scope_files\": [\"backend/A.cs\"], \"shared_read_paths\": [], \"allowed_tools\": [\"edit\"], \"expected_checks\": [\"dotnet build\"], \"acceptance\": \"ok\", \"verification_mode\": \"verifier-subagent\"}\n```\n",
+        )
+        .unwrap();
+        let same_as_string = json!({"contract_ref": "TASK-V.md", "contract_version": "2"});
+        assert!(validate_dispatch_contract(&root, &same_as_string).is_ok());
+        let other = json!({"contract_ref": "TASK-V.md", "contract_version": "1"});
+        assert!(validate_dispatch_contract(&root, &other).unwrap_err().contains("mismatch"));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

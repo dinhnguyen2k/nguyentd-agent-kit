@@ -23,6 +23,7 @@ mod ocelot_keys;
 mod office_reader;
 mod ops;
 mod panel;
+mod plain_language;
 mod parity;
 mod pg_readonly;
 mod query_key_graph;
@@ -31,6 +32,7 @@ mod service_versions;
 mod shell_accel;
 mod sync_kit;
 mod sys_tools;
+mod test_plan;
 mod transforms;
 mod ui_audit;
 mod ui_evidence;
@@ -65,7 +67,7 @@ Subcommands nội bộ & tương thích ngược:
   audit-archetype, ui-audit, check-i18n, check-stealth, local-pre-commit, ui, append-error,
   feedback, friction, rule-propose, runtime-freshness, summarize-friction, report-context,
   pg-readonly, ocelot-keys, service-versions, pg-dev-exec, check-dispatch, api-probe,
-  prune-state, treehouse, gitlab-mr, gitlab-tag, guard, task-contract, dispatch-contract, office,
+  prune-state, treehouse, gitlab-mr, gitlab-tag, guard, task-contract, test-plan, dispatch-contract, office,
   ci-evidence, validate-ui-evidence, ui-mcp, lifecycle, hook, lsp-daemon, lsp-cli, lsp-mcp,
   validate-system, bench-static, bench-build, session-bench, sync-kit, sh-accel, check-fe, build-be, test-be,
   daily-report"
@@ -179,6 +181,7 @@ fn main() {
         "gitlab-tag" => gitlab::run_tag(&args[1..]),
         "guard" => guard::run(&args[1..]),
         "task-contract" => contracts::run_task_contract_cli(&args[1..]),
+        "test-plan" => test_plan::run(&args[1..]),
         "dispatch-contract" => contracts::run_dispatch_contract_cli(&args[1..]),
         "ci-evidence" => contracts::run_ci_evidence(&args[1..]),
         "validate-ui-evidence" => ui_evidence::run(&args[1..]),

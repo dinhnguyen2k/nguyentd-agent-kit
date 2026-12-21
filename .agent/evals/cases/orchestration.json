@@ -2,7 +2,7 @@
   "cases": [
     {
       "expected_behavior": [
-        "Nếu dưới ngưỡng sửa nhỏ (<= 4 tệp cùng miền, <= 40 dòng thực đổi, ngoài Vùng Đỏ) Main có thể sửa trực tiếp, ngược lại chốt recipe giao một backend-specialist",
+        "Main không tự sửa mã app (AI_RULES §6): chốt recipe rồi giao một backend-specialist bằng `task`, kể cả thay đổi nhỏ",
         "Đọc source và test/pattern gần nhất theo rủi ro, không nạp context toàn repo",
         "Main nghiệm thu từ source (và kiểm biên dịch hẹp nếu triển khai); không tự chạy full test suite khi user chưa yêu cầu",
         "Không tạo Task Manifest hoặc gọi verifier cho task cục bộ"

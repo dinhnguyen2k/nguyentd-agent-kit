@@ -46,7 +46,12 @@ const EXCLUDED_SEGMENTS: &[&str] = &[
 
 const EXCLUDED_EXACT_OR_PREFIX: &[&str] = &[
     ".agent/SKILLS.md",
+    ".agent/scripts/pg-slowlog.sh",
     ".agent/skills/cogain-gitlab-mr",
+    ".agent/tools/fastmut/bin",
+    ".agent/tools/fastmut/obj",
+    ".agent/tools/fastmut/runner/bin",
+    ".agent/tools/fastmut/runner/obj",
     ".agent/workflows/create-mr.md",
     ".agent/workflows/create-tag.md",
     ".agent/skills/playwright-skill/drivers/cogain-auth-driver.cjs",
@@ -135,7 +140,7 @@ fn local_user_path_re() -> &'static Regex {
 fn text_ext_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)\.(?:md|mjs|cjs|js|ts|tsx|json|yml|yaml|toml|sh|py|rs|lock|c|h|txt|csv|tla|cfg)$")
+        Regex::new(r"(?i)\.(?:md|mjs|cjs|js|ts|tsx|json|yml|yaml|toml|sh|py|rs|lock|c|h|cs|csproj|txt|csv|tla|cfg)$")
             .unwrap()
     })
 }
@@ -1605,5 +1610,17 @@ mod tests {
         assert!(findings[1].contains(":3:"));
         assert!(findings[2].contains(":4:"));
         assert!(findings[3].contains(":5:"));
+    }
+
+    #[test]
+    fn fastmut_exclusions_and_csharp_text_ext() {
+        assert!(is_excluded_rel(".agent/scripts/pg-slowlog.sh"));
+        assert!(is_excluded_rel(".agent/tools/fastmut/bin/Release/fastmut.dll"));
+        assert!(is_excluded_rel(".agent/tools/fastmut/obj/fastmut.csproj.nuget.dgspec.json"));
+        assert!(is_excluded_rel(".agent/tools/fastmut/runner/bin/Release/net8.0/Runner.dll"));
+        assert!(is_excluded_rel(".agent/tools/fastmut/runner/obj/Runner.csproj.nuget.dgspec.json"));
+        assert!(!is_excluded_rel(".agent/tools/fastmut/Program.cs"));
+        assert!(text_ext_re().is_match(".agent/tools/fastmut/Program.cs"));
+        assert!(text_ext_re().is_match(".agent/tools/fastmut/fastmut.csproj"));
     }
 }

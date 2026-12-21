@@ -1,7 +1,6 @@
 ---
 name: frontend-specialist
 description: "Worker frontend Cogain cho frontend/** (React 19, TypeScript, Vite, TanStack Router/Query, Tailwind). Viết code production và regression test Vitest hẹp cùng miền."
-model: inherit
 subagent: true
 mainAgent: false
 tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]

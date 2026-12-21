@@ -41,7 +41,7 @@ workflow is not an agent unless it is registered there and has a profile.
 | `researcher` | gate | none (read-only + web tools + `cogain-fast inventory` + ephemeral `/tmp/` or `.agent/scratch/` read redirect) |
 | `reviewer` | gate | none (read-only tools; opt-in on explicit user request) |
 
-Production code workers focus on application code, narrow edits to existing in-domain tests broken by contract changes, and narrow regression tests inside existing `*UnitTests` / `Architecture.Tests` / `frontend/<app>/*.test.ts(x)` trees (rule R2); creating new test projects, IntegrationTests, or E2E specs remains owned by `test-author`. Pure unit/architecture tests (`*UnitTests* --filter`, `*Architecture.Tests*`, single Vitest file) are permitted for narrow verification, while integration/DB/E2E suites are restricted to `test-author` and `verifier` on explicit user request (rule R1). Per `AI_RULES.md` §6, Main may directly apply small edits (`<= 4` app files in 1 domain, `<= 40` actual delta lines, outside Red Zone).
+Production code workers focus on application code, narrow edits to existing in-domain tests broken by contract changes, and narrow regression tests inside existing `*UnitTests` / `Architecture.Tests` / `frontend/<app>/*.test.ts(x)` trees (rule R2); creating new test projects, IntegrationTests, or E2E specs remains owned by `test-author`. Pure unit/architecture tests (`*UnitTests* --filter`, `*Architecture.Tests*`, single Vitest file) are permitted for narrow verification, while integration/DB/E2E suites are restricted to `test-author` and `verifier` on explicit user request (rule R1). Main không tự thực thi sửa mã (`AGENTS.md`).
 
 Security, database, performance, documentation, and release are conditional
 capabilities. They become separate agents only when a distinct permission boundary
@@ -59,7 +59,7 @@ Classify work before loading broad context or adding coordination:
 
 Fast and standard lanes are preserved for routine, low-risk work without manifest
 overhead. **Integration/DB/E2E test suites and destructive/release checks** (`*IntegrationTests*`,
-`MasterDataImport`, `playwright test`, `eslint`, `ci-parity.sh`) are **ON-DEMAND ONLY** (`AI_RULES.md` §2):
+`MasterDataImport`, `playwright test`, `eslint`, `ci-parity.sh`) are **ON-DEMAND ONLY**:
 they run only when the user explicitly requests the action by name. Narrow build/typecheck,
 narrow pure unit tests (`*UnitTests* --filter`, `*Architecture.Tests*`, single Vitest file),
 and `cogain-fast check-i18n` may run before handoff.

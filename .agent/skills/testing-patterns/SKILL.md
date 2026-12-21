@@ -9,7 +9,7 @@ metadata:
 # Testing Patterns & TDD Cycle
 
 Choose the narrowest level (Unit > Integration > E2E) that proves the invariant; apply Arrange -> Act -> Assert (AAA).
-Creating new test files belongs to `test-author`, and full test suites (`dotnet test` unfiltered, `IntegrationTests`, `vitest` full app, `playwright test`) run only on explicit user authorization (`AI_RULES.md` §2, §6). During implementation, coding specialists and Main (under small-edit threshold) may run filtered non-DB unit/architecture tests (`dotnet test --filter` on `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 file>`) and `Edit` an existing in-domain test file broken by the current change without weakening assertions.
+Creating new test files belongs to `test-author`, and full test suites (`dotnet test` unfiltered, `IntegrationTests`, `vitest` full app, `playwright test`) run only on explicit user authorization. During implementation, coding specialists only run the tests permitted by their brief (`dotnet test --filter` on `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 file>`); they never edit test files.
 
 ## TDD Single-Slice Cycle
 1. **Before**: inspect requirement, flow, nearest tests, and agree public seam.

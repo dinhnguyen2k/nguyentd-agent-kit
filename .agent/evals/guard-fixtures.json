@@ -688,6 +688,9 @@
     {
       "expected_decision": "allow",
       "id": "R7-valid-write-entity",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/HR/Cogain.Services.HR.Data/Entities/Employee.cs",
@@ -954,6 +957,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-shared-barrel",
       "id": "R10-invalid-shared-barrel",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/pages/test.ts",
@@ -965,6 +971,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-shared-direct",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/pages/test.ts",
@@ -977,6 +986,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-zod-uuid",
       "id": "R10-invalid-zod-uuid",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/schemas/emp.ts",
@@ -988,6 +1000,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-zod-guid",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/schemas/emp.ts",
@@ -1000,6 +1015,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-route-catch-empty",
       "id": "R10-invalid-route-catch-empty",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/employees/index.tsx",
@@ -1011,6 +1029,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-route-optional",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/employees/index.tsx",
@@ -1021,7 +1042,7 @@
     },
     {
       "expected_decision": "deny",
-      "expected_rule": "R10-no-generated-manual-edit",
+      "expected_rule": "R4-main-small-edit-limit",
       "id": "R10-invalid-generated-changelog",
       "payload": {
         "tool_input": {
@@ -1035,6 +1056,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-generated-manual-edit",
       "id": "R10-invalid-generated-routetree",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/routeTree.gen.ts",
@@ -1061,6 +1085,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-cross-route-private-components",
       "id": "R10-invalid-cross-route-private",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/attendance/index.tsx",
@@ -1072,6 +1099,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-ancestor-route-private-deep",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/bizdoc/src/routes/_app/labor-order/$id/detail/index.tsx",
@@ -1084,6 +1114,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-cross-route-private-components",
       "id": "R10-invalid-cross-route-private-deep",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/bizdoc/src/routes/_app/team-loan/$id/detail/index.tsx",
@@ -1095,6 +1128,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-same-route-private",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/attendance/detail.tsx",
@@ -1107,6 +1143,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-html-number-input",
       "id": "R10-invalid-html-number-input",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/erp/src/components/order-form.tsx",
@@ -1118,6 +1157,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-numeric-input",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/erp/src/components/order-form.tsx",
@@ -1130,6 +1172,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-manual-employee-header",
       "id": "R10-invalid-manual-employee-header",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/services/leave.service.ts",
@@ -1141,6 +1186,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-content-type-header",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/services/leave.service.ts",
@@ -1153,6 +1201,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-disable-exhaustive-deps",
       "id": "R10-invalid-disable-exhaustive-deps",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/hooks/use-emp.ts",
@@ -1164,6 +1215,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-normal-comment",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/hooks/use-emp.ts",
@@ -1176,6 +1230,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-double-cast-unknown",
       "id": "R10-invalid-double-cast-unknown",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/crm/src/utils/map.ts",
@@ -1187,6 +1244,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-typed-var",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/crm/src/utils/map.ts",
@@ -1199,6 +1259,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-empty-catch-cs",
       "id": "R10-invalid-empty-catch-cs",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/HR/Services/LeaveService.cs",
@@ -1210,6 +1273,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-logged-catch-cs",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/HR/Services/LeaveService.cs",
@@ -1222,6 +1288,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-not-implemented-cs",
       "id": "R10-invalid-not-implemented-cs",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/HR/Services/LeaveService.cs",
@@ -1233,6 +1302,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-invalid-operation-cs",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/HR/Services/LeaveService.cs",
@@ -1245,6 +1317,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-obsolete-reconcile-collections",
       "id": "R10-invalid-obsolete-reconcile-collections",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/ServiceDesk/Services/OrderService.cs",
@@ -1257,6 +1332,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-obsolete-reconcile-collections",
       "id": "R10-invalid-obsolete-reconcile-collections-async",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/ServiceDesk/Services/OrderService.cs",
@@ -1363,6 +1441,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-aggregate-sync-collection",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/ServiceDesk/Services/OrderService.cs",
@@ -1375,6 +1456,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-ts-ignore-blanket",
       "id": "R10-invalid-ts-ignore",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/pages/emp.tsx",
@@ -1386,6 +1470,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-clean-ts",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/pages/emp.tsx",
@@ -1398,6 +1485,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-cross-service-data-using",
       "id": "R10-invalid-cross-service-data-using",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/ERP/Services/OrderService.cs",
@@ -1409,6 +1499,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-same-service-data-using",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/ERP/Services/OrderService.cs",
@@ -1420,6 +1513,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-buildingblocks-infrastructure-using",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Data/Persistence/EmployeeBankAccountHistoryAuditHook.cs",
@@ -1433,6 +1529,7 @@
       "expected_rule": "R10-missing-static-asset",
       "id": "R10-invalid-missing-static-asset",
       "options": {
+        "agentName": "frontend-specialist",
         "checkFs": true
       },
       "payload": {
@@ -1447,6 +1544,7 @@
       "expected_decision": "allow",
       "id": "R10-valid-existing-static-asset",
       "options": {
+        "agentName": "frontend-specialist",
         "checkFs": true
       },
       "payload": {
@@ -1461,6 +1559,7 @@
       "expected_decision": "allow",
       "id": "R10-valid-package-static-asset",
       "options": {
+        "agentName": "frontend-specialist",
         "checkFs": true
       },
       "payload": {
@@ -1475,6 +1574,7 @@
       "expected_decision": "allow",
       "id": "R10-valid-allowlist-active",
       "options": {
+        "agentName": "frontend-specialist",
         "allowlist": [
           {
             "expires_at": "2099-12-31",
@@ -1502,6 +1602,7 @@
       "expected_rule": "R10-no-zod-uuid",
       "id": "R10-invalid-allowlist-expired",
       "options": {
+        "agentName": "frontend-specialist",
         "allowlist": [
           {
             "expires_at": "2020-01-01",
@@ -1527,6 +1628,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-buildingblocks-infrastructure-using-services",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Data/Persistence/EmployeeBankAccountHistoryAuditHook.cs",
@@ -1539,6 +1643,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-cross-service-data-using",
       "id": "R10-invalid-cross-service-short-using",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Data/Persistence/EmployeeBankAccountHistoryAuditHook.cs",
@@ -1806,6 +1913,7 @@
       "expected_rule": "R10-no-double-cast-unknown",
       "id": "R10-invalid-sibling-worktree-double-cast",
       "options": {
+        "agentName": "frontend-specialist",
         "checkoutRoots": [
           "/srv/cogain-core-hotfix"
         ]
@@ -1822,6 +1930,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-automapper-expression-pattern",
       "id": "R10-invalid-automapper-expression-pattern",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/ERP/ERP.Services/AutoMapperConfig/MappingProfile.cs",
@@ -1833,6 +1944,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-automapper-equality",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/ERP/ERP.Services/AutoMapperConfig/MappingProfile.cs",
@@ -1845,6 +1959,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-native-select",
       "id": "R10-invalid-native-select",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/bizdoc/src/routes/_app/sample/index.tsx",
@@ -1856,6 +1973,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-shared-select",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/bizdoc/src/routes/_app/sample/index.tsx",
@@ -1868,6 +1988,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-lucide-namespace-import",
       "id": "R10-invalid-lucide-namespace-import",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/bizdoc/src/routes/_app/sample/index.tsx",
@@ -1879,6 +2002,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-lucide-vite-dev-plugin-exempt",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/shared/vite-dev-lucide.ts",
@@ -2031,6 +2157,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-raw-sql-interpolation",
       "id": "R10-invalid-raw-sql-interpolation",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Services/TestQuery.cs",
@@ -2042,6 +2171,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-sql-interpolated",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Services/TestQuery.cs",
@@ -2054,6 +2186,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-shared-app-alias-import",
       "id": "R10-invalid-shared-app-alias",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/shared/components/foo.tsx",
@@ -2065,6 +2200,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-shared-relative-import",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/shared/components/foo.tsx",
@@ -2077,6 +2215,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-max-batch-size-override",
       "id": "R10-invalid-max-batch-size",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/ERP/ERP.Services/ImportSvc.cs",
@@ -2088,6 +2229,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-workitem-import-exec",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/ERP/ERP.Services/ImportSvc.cs",
@@ -2100,6 +2244,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-use-effect-event",
       "id": "R10-invalid-use-effect-event",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/_app/shift/index.tsx",
@@ -2111,6 +2258,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-use-callback",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/_app/shift/index.tsx",
@@ -2123,6 +2273,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-hardcoded-secret-cs",
       "id": "R10-invalid-hardcoded-secret-cs",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Services/AuthHelper.cs",
@@ -2134,6 +2287,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-secret-from-config-and-constants",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/Services/HR/HR.Services/AuthHelper.cs",
@@ -2145,6 +2301,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-diff-only-unchanged-legacy-line",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/_app/legacy.tsx",
@@ -2158,6 +2317,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-double-cast-unknown",
       "id": "R10-invalid-diff-only-added-violation",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/_app/legacy.tsx",
@@ -2171,6 +2333,7 @@
       "expected_decision": "allow",
       "id": "R10-valid-dotted-ts-enum-import",
       "options": {
+        "agentName": "frontend-specialist",
         "checkFs": true
       },
       "payload": {
@@ -2186,6 +2349,7 @@
       "expected_rule": "R10-missing-static-asset",
       "id": "R10-invalid-missing-dotted-ts-enum-import",
       "options": {
+        "agentName": "frontend-specialist",
         "checkFs": true
       },
       "payload": {
@@ -2350,6 +2514,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-shared-ui-import-components",
       "id": "R10-invalid-shared-ui-import-components",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "content": "import { CustomTable } from '@shared/components/custom-table';\nexport function SamplePrimitive() { return <CustomTable />; }\n",
@@ -2361,6 +2528,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-shared-ui-import-ui",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "content": "import { Button } from '@shared/ui/button';\nexport function SamplePrimitive() { return <Button>OK</Button>; }\n",
@@ -2373,6 +2543,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-font-mono",
       "id": "R10-invalid-font-mono-agy-pascalcase",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "export function DemoPanel() { return <span className=\"font-mono text-xs\">123</span>; }\n",
@@ -2384,6 +2557,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-tabular-nums-agy-pascalcase",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "export function DemoPanel() { return <span className=\"tabular-nums text-xs\">123</span>; }\n",
@@ -2477,6 +2653,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-micro-partial-service",
       "id": "R10-invalid-micro-partial-service-write",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
@@ -2488,6 +2667,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-partial-service-method-write",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
@@ -2499,6 +2681,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-partial-service-import-write",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
@@ -2510,6 +2695,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-edit-existing-partial-service",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderService.Closing.cs",
@@ -2523,6 +2711,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-micro-partial-service",
       "id": "R10-invalid-two-level-partial-service-write",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
@@ -2534,6 +2725,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-partial-service-export-write",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
@@ -2545,6 +2739,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-partial-service-excel-write",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
@@ -2556,6 +2753,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-partial-service-print-write",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "namespace Demo.Services; public partial class DemoOrderService {}\n",
@@ -2567,6 +2767,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-grpc-service-and-partial-outside-implement",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "namespace MasterData.API.GrpcServices; public partial class MasterDataInfoGrpcService {}\n",
@@ -2579,6 +2782,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-separate-print-service",
       "id": "R10-invalid-separate-print-service-impl-write",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "namespace Demo.Services; public class DemoOrderPrintService {}\n",
@@ -2591,6 +2797,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-separate-print-service",
       "id": "R10-invalid-separate-print-service-interface-write",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "namespace Demo.Services; public interface IDemoOrderPrintService {}\n",
@@ -2602,6 +2811,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-generic-print-service-name",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Content": "namespace Demo.Services; public class PrintService {}\n",
@@ -2613,6 +2825,9 @@
     {
       "expected_decision": "allow",
       "id": "R10-valid-edit-existing-separate-print-service",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "Path": "backend/src/Services/Demo/Demo.Services/Implement/DemoOrderPrintService.cs",
@@ -2718,8 +2933,9 @@
       }
     },
     {
-      "expected_decision": "allow",
-      "id": "R2-valid-specialist-edit-existing-test",
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
+      "id": "R2-invalid-specialist-edit-existing-test",
       "options": {
         "agentName": "backend-specialist"
       },
@@ -2733,8 +2949,9 @@
       }
     },
     {
-      "expected_decision": "allow",
-      "id": "R2-valid-specialist-create-narrow-unit-regression-test",
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
+      "id": "R2-invalid-specialist-create-narrow-unit-regression-test",
       "options": {
         "agentName": "backend-specialist"
       },
@@ -2780,6 +2997,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-cross-route-private-components",
       "id": "R10-invalid-cross-route-private-hooks",
+      "options": {
+        "agentName": "frontend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "frontend/hrm/src/routes/_app/feature-a/index.tsx",
@@ -2792,6 +3012,9 @@
       "expected_decision": "deny",
       "expected_rule": "R10-no-generated-manual-edit",
       "id": "R10-invalid-generated-ocelot-json",
+      "options": {
+        "agentName": "backend-specialist"
+      },
       "payload": {
         "tool_input": {
           "file_path": "backend/src/ApiGateways/OcelotApiGw/ocelot.json",
@@ -2952,8 +3175,9 @@
       }
     },
     {
-      "expected_decision": "allow",
-      "id": "R2-valid-fe-specialist-edit-existing-test",
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
+      "id": "R2-invalid-fe-specialist-edit-existing-test",
       "options": {
         "agentName": "frontend-specialist"
       },
@@ -2967,8 +3191,9 @@
       }
     },
     {
-      "expected_decision": "allow",
-      "id": "R2-valid-fe-specialist-create-narrow-unit-test",
+      "expected_decision": "deny",
+      "expected_rule": "R2-test-write",
+      "id": "R2-invalid-fe-specialist-create-narrow-unit-test",
       "options": {
         "agentName": "frontend-specialist"
       },

@@ -1,7 +1,7 @@
 ---
 description: "Luật cốt lõi AI_RULES.md nạp duy nhất 1 lần cho subagent OMP (subagent không đọc AGENTS.md; file sinh tự động từ AI_RULES.md và .agent/harness/omp/agents/*.md bởi install-harness-wiring.sh)."
 alwaysApply: true
-agents: [backend-specialist, frontend-specialist, researcher, reviewer, test-author, verifier]
+agents: [architect, backend-specialist, frontend-specialist, harness-maintainer, researcher, reviewer, scout, test-author, verifier]
 ---
 
 
@@ -17,10 +17,11 @@ Phân biệt 4 loại tri thức:
 
 ## 2. Cổng Thực Thi & Kiểm Chứng (`Work Modes`)
 - **Read-Only** (`inspect`, `analyze`, `review`, `check`, `xem`, `phân tích`, `đánh giá`): CHỈ ĐỌC; cấm sửa tệp, build, lint, typecheck, test, format, chạy app.
-- **Proposal**: chỉ nêu phương án, bất biến, đánh đổi; chỉ sửa mã khi user yêu cầu rõ hoặc duyệt thẳng sau Proposal (`"đề xuất ổn"`, `"ok làm đi"`, `"triển khai luôn"`, `"cấp full quyền"`).
+- **Proposal**: chỉ nêu phương án, bất biến, đánh đổi; chỉ sửa mã khi được yêu cầu rõ.
 - **Implementation**: sửa đúng phạm vi; kiểm sạch chẩn đoán tĩnh và build/typecheck/i18n hẹp trước bàn giao (`fast-build.sh`, `fast-check.sh <app> --quick`, `cogain-fast check-i18n`).
 - **Quyền Test (`R1`/`R2`, nguồn duy nhất: `.agent/contracts/agent-registry.json`)**:
-  - Được phép khi triển khai: chạy unit/architecture test lọc không DB (`dotnet test --filter` trên `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 tệp hoặc 1 thư mục unit test hẹp>`), sửa test cũ cùng miền bị gãy, và **thêm regression test hẹp vào hạ tầng test sẵn có cùng miền** khóa bất biến vừa sửa (cấm làm yếu/xóa assertion đúng, cấm tạo project test mới).
+  - Được phép khi triển khai: chạy unit/architecture test lọc không DB (`dotnet test --filter` trên `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 tệp hoặc 1 thư mục unit test hẹp>`).
+  - Người viết code không tự chấm bài: chỉ `test-author` viết/sửa test theo test-plan rồi khóa (`cogain-fast test-plan lock`); specialist chỉ đọc và chạy. Test mâu thuẫn đặc tả thì dừng, báo `test-spec-conflict` kèm case ID; cấm đặc cách theo fixture hay môi trường test.
   - Full suite, `IntegrationTests`, `playwright test`, `ci-parity.sh`: chỉ chạy khi user yêu cầu đích danh (hoặc `/e2e`/cổng MR); cấm tuyệt đối `update-db`.
 - Mọi kết luận đạt/cải thiện phải kèm bằng chứng thực tế; chưa chạy lệnh ghi `Validation: not run - not requested`.
 
@@ -33,24 +34,17 @@ Phân biệt 4 loại tri thức:
 - Cấm tự ý `git commit`, `git push`, `git tag`, merge MR, phá hủy DB (`R6`), ghi DB ngoài dev (`R11`), sửa tay migration/snapshot (`R7`/`R9`), hoặc lộ secret (`R5`).
 - Kiểm package chống typosquatting, không CDN lạ, không commit binary thực thi, không lặp tool lỗi > 3 lần.
 - Ranh giới `R1-R11` và luật tĩnh `R10` có nguồn duy nhất tại `.agent/contracts/agent-registry.json` + `.agent/tools/cogain-fast/src/guard.rs`.
-- Mọi lượt Playwright (`ui-visual-gate.md`) bắt buộc có video `.webm` + SHA-256 kiểm qua `cogain-fast validate-ui-evidence` mới được báo `PASS`.
 
-## 5. Tư Duy Giải Pháp, Bất Biến & Vòng Học Lần 2
+## 5. Tư Duy Giải Pháp & Bất Biến
 - Khi yêu cầu trộn mục tiêu với phương án gợi ý, nêu ngắn kết quả thực sự cần đạt trước khi chọn cách làm.
 - Code cũ chứng minh hành vi cần tương thích, không đặt trần thiết kế. Trước khi tối ưu, xét việc nào có thể bỏ hẳn (**Eliminate -> Reuse -> Replace**, kèm xóa cái cũ và phép thử cắt bỏ trong `.agent/rules/solution-complexity.md`); tìm phương án đột phá, thử giảm một nửa độ phức tạp mà không mất chức năng. Ngoài phạm vi được giao: đề xuất, không tự mở rộng.
 - Với lỗi hoặc quyết định trọng yếu, xác định bất biến ngầm và tìm phản ví dụ. Khi triển khai, khóa lỗi bằng cơ chế kiểm chứng nhỏ nhất đủ mạnh trong quyền được cấp (`R1`/`R2`). Chạm DB tx/Saga/compensation/child sync/Snapshot/quyền/cache/shared contract: chạy `cogain-fast slice <target>` và đọc trọn thân hàm & caller (`X-Ray Single-Wave` theo `.agent/skills/research/SKILL.md`).
-- **Vòng học lần sửa thứ 2 (`L0 -> L4`)**: L0 xóa nguyên nhân -> L1 thiết kế/type ngăn trạng thái sai -> L2 test hành vi/thuộc tính/kiến trúc -> L3 compiler/lint/guard tĩnh -> L4 văn bản ngắn. Khi người dùng sửa cùng một vấn đề **lần thứ hai** (kể cả khi build/test đang xanh): CẤM đóng bằng lời hứa hoặc `L4`; ghi ngay vào `.planning/errors/FEEDBACK.jsonl` theo khóa bất biến (`cogain-fast feedback add --source user-correction|user-decision --invariant <key> --repeated ...`), hạ xuống `L0-L3` kèm bằng chứng hiệu lực (*nếu đưa lỗi cũ quay lại, cơ chế này có chặn/fail không?*) hoặc ghi `blocked` cụ thể nếu thiếu quyền.
 - Chỉ khẳng định điều bằng chứng cho phép: tách rõ đọc mã tĩnh, lệnh đã chạy và giả thuyết chưa kiểm chứng. Tuyên bố cải thiện cần số liệu trước-sau hoặc phép kiểm có thể bác bỏ; không đổi phương án khi thiếu bằng chứng mới.
 
-## 6. Định Tuyến & Ranh Giới
-- `backend/**` -> `backend-specialist`; `frontend/**` -> `frontend-specialist`; suite/framework test mới -> `test-author`; parity BE <-> FE -> `.agent/rules/domain-parity.md`.
-- **Ngưỡng Main tự sửa nhỏ**: `<= 4` tệp cùng 1 miền, `<= 40` dòng thực đổi, ngoài Vùng Đỏ (`BuildingBlocks/**`, `.proto`, migration, tiền/lương/quyền). Vượt ngưỡng giao specialist; không dispatch được thì treo kèm blocker.
-- Review độc lập chỉ chạy khi user yêu cầu; `Gap-Auditor` chỉ đọc Main tự gọi khi cần.
+## 6. Bàn Giao Của Worker
+- Mở đầu bằng `Goal:` (mục tiêu đã hiểu) và `Checks:` (từng lệnh đã chạy sau lần sửa cuối -> kết quả); bị chặn thì nêu blocker cụ thể.
 
-## 7. Báo Cáo Cuối
-Khi bàn giao mã/tệp: tách rõ **Hiện trạng** / **Đề xuất** / **Đã thay đổi**, nêu tệp đổi, lý do, lệnh kiểm thực tế + kết quả và rủi ro còn lại. Không dùng mẫu này cho trao đổi/phân tích.
-
-## 8. Đầu Ra & Chất Lượng
+## 7. Đầu Ra & Chất Lượng
 - Trả lời user bằng Tiếng Việt có dấu đầy đủ (giữ identifier/code Tiếng Anh), dùng `-` (không em dash), nói kết quả trước, câu đầy đủ ngắn gọn, không dùng từ nội bộ agent với user, giải thích tệp/lệnh ngay khi nêu.
 - Comment/XML doc Tiếng Việt; Markdown dài mỗi câu một dòng; không sửa `CHANGELOG.md`/file generated; commit message không nhắc đường dẫn cục bộ bị Git bỏ qua.
 - Đổi DTO/enum/`.proto` dùng chung: quét hết caller và sửa đồng bộ; giữ code gọn (`.agent/rules/code-style-concise.md`).

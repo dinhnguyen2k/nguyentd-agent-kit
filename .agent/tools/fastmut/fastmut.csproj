@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>fastmut</AssemblyName>
+    <RootNamespace>FastMut</RootNamespace>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <DefaultItemExcludes>$(DefaultItemExcludes);work/**;out/**</DefaultItemExcludes>
+    <StrykerDir>$(HOME)/.local/share/cogain-agent/dotnet-tools/.store/dotnet-stryker/5.2.0/dotnet-stryker/5.2.0/tools/net10.0/any/</StrykerDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="runner/**" />
+  </ItemGroup>
+
+  <!-- Stryker 5.2.0 mutator/compile pieces are reused as-is; Private=false because every DLL is copied below. -->
+  <ItemGroup>
+    <Reference Include="Stryker.Abstractions"><HintPath>$(StrykerDir)Stryker.Abstractions.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Stryker.Configuration"><HintPath>$(StrykerDir)Stryker.Configuration.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Stryker.Core"><HintPath>$(StrykerDir)Stryker.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Stryker.Utilities"><HintPath>$(StrykerDir)Stryker.Utilities.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.Extensions.Logging.Abstractions"><HintPath>$(StrykerDir)Microsoft.Extensions.Logging.Abstractions.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.CodeAnalysis"><HintPath>$(StrykerDir)Microsoft.CodeAnalysis.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp"><HintPath>$(StrykerDir)Microsoft.CodeAnalysis.CSharp.dll</HintPath><Private>false</Private></Reference>
+    <StrykerDll Include="$(StrykerDir)*.dll" />
+  </ItemGroup>
+
+  <Target Name="CopyStrykerDlls" AfterTargets="Build">
+    <Copy SourceFiles="@(StrykerDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>
