@@ -2,7 +2,7 @@
 name: playwright-skill
 description: 'Use when testing or automating browser behavior with Playwright, including authenticated Cogain screens, forms, screenshots, responsive checks, CDP performance profiling, and unified UI probes.'
 metadata:
-  version: '6.0.0'
+  version: '6.1.0'
 ---
 
 # Playwright Browser & Unified UI Probe
@@ -50,6 +50,7 @@ node .agent/skills/playwright-skill/scripts/cogain-browser.cjs cdp-perf --app bi
 
 ### C. Custom Script Fallback (`run.js`)
 Only when `ui-probe.cjs` (`--flow`) and `cogain-browser.cjs` cannot express a custom multi-step interaction: write to `/tmp/playwright-test-*.js` (with `recordVideo` enabled in `browser.newContext`) and execute via `node .agent/skills/playwright-skill/run.js /tmp/playwright-test-*.js`.
+Không dùng mục này để đo thời gian API (`performance.now`, `process.hrtime`, `Date.now()` quanh `fetch`): đo API dùng `cogain-fast run measure` qua `with-auth`, xem [performance-profiling §1](../performance-profiling/SKILL.md).
 
 ## 3. References & Modules
 - Deterministic UX metrics & 7 behavioral probes: `./lib/ux-metrics.js`

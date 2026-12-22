@@ -18,8 +18,8 @@ cogain-fast check-parity enums --json
 # Kiểm tra thay đổi .proto là backward-compatible hay breaking so với develop
 cogain-fast check-parity proto --base origin/develop --json
 
-# Gọi thử endpoint GET loopback dev (chỉ đọc, no-redirect, kiểm AutoFilter params, redact secret)
-cogain-fast api-probe get --url http://localhost:5000/api/... --check-autofilter --json
+# Gọi thử endpoint GET loopback dev (chỉ đọc, chỉ 127.0.0.1)
+cogain-fast api-probe --url http://127.0.0.1:5000/api/... --json
 ```
 
 ## 2. Design Decision Checklist

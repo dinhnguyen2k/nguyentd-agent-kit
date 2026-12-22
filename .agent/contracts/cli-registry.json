@@ -60,18 +60,6 @@
       "help_check": true
     },
     {
-      "id": "runtime-freshness",
-      "owner_skill": "performance-profiling",
-      "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": [
-        "runtime-freshness"
-      ],
-      "runtime": "bash",
-      "mode": "read-only",
-      "standalone_kit": true,
-      "help_check": true
-    },
-    {
       "id": "check-dispatch",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
@@ -692,6 +680,19 @@
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": [
         "run"
+      ],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "run-measure",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": [
+        "run",
+        "measure"
       ],
       "runtime": "bash",
       "mode": "read-only",

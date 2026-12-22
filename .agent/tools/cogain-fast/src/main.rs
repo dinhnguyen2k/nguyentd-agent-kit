@@ -19,6 +19,7 @@ mod lean_ops;
 mod lifecycle;
 mod local_commit;
 mod lsp_daemon;
+mod measure;
 mod ocelot_keys;
 mod office_reader;
 mod ops;
@@ -65,7 +66,7 @@ Subcommands nội bộ & tương thích ngược:
   xform, contract-gen, verify, query-key-graph, hook-debt, arch-graph, docs-sync,
   codemod, check-parity, inspect-hooks, inventory, why, spec, panel, detect-servers, scan-linq,
   audit-archetype, ui-audit, ui-ux, check-i18n, check-stealth, local-pre-commit, ui, append-error,
-  feedback, friction, rule-propose, runtime-freshness, summarize-friction, report-context,
+  feedback, friction, rule-propose, summarize-friction, report-context,
   pg-readonly, ocelot-keys, service-versions, pg-dev-exec, check-dispatch, api-probe,
   prune-state, treehouse, gitlab-mr, gitlab-tag, guard, task-contract, dispatch-contract, office,
   ci-evidence, lifecycle, hook, lsp-daemon, lsp-cli, lsp-mcp,
@@ -163,7 +164,6 @@ fn main() {
         "feedback" => error_log::run_feedback(&args[1..]),
         "friction" => ops::run_friction(&args[1..]),
         "rule-propose" => inventory::run_rule_propose(&args[1..]),
-        "runtime-freshness" => lean_ops::run_runtime_freshness(&args[1..]),
         "summarize-friction" => ops::run_summarize_friction(&args[1..]),
         "report-context" => ops::run_report_context(&args[1..]),
         "pg-readonly" => pg_readonly::run(&args[1..]),

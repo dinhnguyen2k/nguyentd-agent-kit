@@ -3911,10 +3911,61 @@ mod tests {
             !lower.contains("flash") && !lower.contains("hydrogen"),
             "agy:research|agy:execute|agy:gate must not emit flash or hydrogen: {agy_line}"
         );
+        let with_model_fn = extract_shell_function(&src, "with_model");
+        let sample = unique_temp_repo("with-model-sample").join("sample.md");
+        fs::write(
+            &sample,
+            "---\nname: sample\nmodel: old\n---\nbody line\n",
+        )
+        .unwrap();
+        let run_with_model = |model: &str, tools: &str| -> String {
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!("{with_model_fn}\nwith_model \"$1\" \"$2\" \"$3\""))
+                .arg("bash")
+                .arg(&sample)
+                .arg(model)
+                .arg(tools)
+                .output()
+                .expect("bash must run with_model");
+            assert!(out.status.success(), "with_model failed: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        let blank = run_with_model("", "");
         assert!(
-            src.contains("if (seen == 2 && m != \"\") print \"model: \" m;"),
-            "with_model() must only print model: line when m != \"\""
+            !blank.lines().any(|l| l.starts_with("model:")),
+            "empty model must drop the old model line and print none: {blank}"
         );
+        assert!(blank.contains("body line"), "body must be preserved: {blank}");
+
+        let set = run_with_model("opus", "");
+        let model_lines: Vec<&str> = set.lines().filter(|l| l.starts_with("model:")).collect();
+        assert_eq!(model_lines, vec!["model: opus"], "non-empty model must print exactly one model line: {set}");
+        let _ = fs::remove_dir_all(sample.parent().unwrap());
+    }
+
+    /// Lấy thân một hàm shell `name() { ... }` (đến dòng `}` đầu tiên tại cột 0) từ nguồn script.
+    fn extract_shell_function(src: &str, name: &str) -> String {
+        let header = format!("{name}() {{");
+        let mut body = String::new();
+        let mut inside = false;
+        for line in src.lines() {
+            if !inside {
+                if line.starts_with(&header) {
+                    inside = true;
+                    body.push_str(line);
+                    body.push('\n');
+                }
+                continue;
+            }
+            body.push_str(line);
+            body.push('\n');
+            if line == "}" {
+                return body;
+            }
+        }
+        panic!("function {name}() not found in install-harness-wiring.sh");
     }
 
     #[test]

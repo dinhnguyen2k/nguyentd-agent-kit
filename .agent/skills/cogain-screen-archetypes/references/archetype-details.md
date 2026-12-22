@@ -1,6 +1,6 @@
 # Cogain Screen Archetypes - Chi Tiết Các Mẫu Chuẩn
 
-Tra bảng file mẫu mới nhất qua `cogain-fast audit-archetype info --archetype <name> --json` hoặc `.agent/contracts/archetype-exemplars.json`.
+Tra bảng file mẫu mới nhất trong `.agent/contracts/archetype-exemplars.json`.
 
 ## 1. Màn Danh Sách CRUD (`crud-list` & `flat-tabbed-crud-list`)
 - Khung mặc định: `Container` + `TableToolbar` + `CustomTable` với `rowActions` (`RowActionsConfig`), `<ColumnCode />`, `<DoubleLineCell />`, `useAuditColumns()`. Chỉ dùng `MasterDetailLayout` khi nghiệp vụ cần xem chi tiết đồng thời ngay bên dưới bảng.

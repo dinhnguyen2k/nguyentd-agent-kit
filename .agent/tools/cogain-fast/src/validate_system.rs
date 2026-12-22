@@ -84,6 +84,10 @@ struct ValidatorCtx {
     quarantined_skill_names: BTreeSet<String>,
     agents: BTreeMap<String, AgentEntry>,
     covered_skills: BTreeSet<String>,
+    /// Tên verb trong cli-registry.json (args[0], hoặc id nếu không có args), dùng cho I9.
+    cli_verbs: BTreeSet<String>,
+    /// Đầu ra `--help` thành công theo verb, dùng cho I9.
+    cli_help: BTreeMap<String, String>,
     errors: Vec<String>,
     warnings: Vec<String>,
 }
@@ -122,6 +126,8 @@ impl ValidatorCtx {
             quarantined_skill_names,
             agents: BTreeMap::new(),
             covered_skills: BTreeSet::new(),
+            cli_verbs: BTreeSet::new(),
+            cli_help: BTreeMap::new(),
             errors: Vec::new(),
             warnings: Vec::new(),
         }
@@ -3397,6 +3403,7 @@ fn validate_skill_hygiene_syntax_cli_registry_and_harness_drift(ctx: &mut Valida
     // 3. CLI registry validation
     struct CliHelpJob {
         id: String,
+        verb: String,
         bin: String,
         args: Vec<String>,
     }
@@ -3442,6 +3449,14 @@ fn validate_skill_hygiene_syntax_cli_registry_and_harness_drift(ctx: &mut Valida
                         ".agent/contracts/cli-registry.json: duplicate CLI id '{id}'"
                     ));
                 }
+                let verb = entry
+                    .get("args")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(id)
+                    .to_string();
+                ctx.cli_verbs.insert(verb.clone());
                 if ctx.is_standalone_kit
                     && entry.get("standalone_kit").and_then(|v| v.as_bool()) == Some(false)
                 {
@@ -3494,6 +3509,7 @@ fn validate_skill_hygiene_syntax_cli_registry_and_harness_drift(ctx: &mut Valida
                     args.push("--help".to_string());
                     cli_help_jobs.push(CliHelpJob {
                         id: id.to_string(),
+                        verb,
                         bin,
                         args,
                     });
@@ -3550,28 +3566,37 @@ fn validate_skill_hygiene_syntax_cli_registry_and_harness_drift(ctx: &mut Valida
         .collect();
     ctx.errors.extend(py_errs);
 
-    let help_errs: Vec<String> = cli_help_jobs
+    // Trợ giúp thành công được giữ theo verb để I9 đối chiếu op/cờ trong skill; lỗi `--help` vẫn là lỗi registry.
+    let help_results: Vec<(String, Result<String, String>)> = cli_help_jobs
         .par_iter()
-        .filter_map(|job| {
-            match Command::new(&job.bin)
+        .map(|job| {
+            let res = match Command::new(&job.bin)
                 .args(&job.args)
                 .current_dir(root_ref)
                 .output()
             {
-                Ok(out) if out.status.success() => None,
-                Ok(out) => Some(format!(
+                Ok(out) if out.status.success() => {
+                    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+                }
+                Ok(out) => Err(format!(
                     ".agent/contracts/cli-registry.json:{}: --help failed (exit {:?})",
                     job.id,
                     out.status.code()
                 )),
-                Err(e) => Some(format!(
+                Err(e) => Err(format!(
                     ".agent/contracts/cli-registry.json:{}: --help failed ({e})",
                     job.id
                 )),
-            }
+            };
+            (job.verb.clone(), res)
         })
         .collect();
-    ctx.errors.extend(help_errs);
+    for (verb, res) in help_results {
+        match res {
+            Ok(text) => ctx.cli_help.entry(verb).or_default().push_str(&text),
+            Err(e) => ctx.errors.push(e),
+        }
+    }
 
     // 4. Harness agent drift warnings
     if !ctx.is_standalone_kit {
@@ -4453,6 +4478,71 @@ fn validate_feedback_ledger_on_root(
     (errors, warnings)
 }
 
+/// I9: lệnh `cogain-fast` trong skill/workflow phải nêu verb có trong cli-registry.json; op và cờ phải xuất hiện trong `--help` thật của verb (đã chạy bởi `help_check`). Verb không có trợ giúp (vd `validate-system`, tự gọi lại nên không chạy `--help`) chỉ kiểm tên.
+fn cogain_fast_invocation_errors(
+    label: &str,
+    text: &str,
+    verbs: &BTreeSet<String>,
+    help: &BTreeMap<String, String>,
+) -> Vec<String> {
+    static INVOKE_RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"cogain-fast(?:\.sh)?[ \t]+([^\n]*)").unwrap());
+    static TOKEN_RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9-]*$").unwrap());
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        for cap in INVOKE_RE.captures_iter(line) {
+            let rest = cap[1].split(['|', ';', '&', '`', '>', ')']).next().unwrap_or("");
+            let mut toks = rest
+                .split_whitespace()
+                .map(|t| t.trim_matches(|c: char| matches!(c, '"' | '\'' | '\\')));
+            let Some(verb) = toks.next().filter(|t| TOKEN_RE.is_match(t)) else {
+                continue;
+            };
+            let loc = format!("{label}:{}", i + 1);
+            if !verbs.contains(verb) {
+                out.push(format!("{loc}: `cogain-fast {verb}` không có trong cli-registry.json (I9)"));
+                continue;
+            }
+            let Some(verb_help) = help.get(verb) else {
+                continue;
+            };
+            let args: Vec<&str> = toks.collect();
+            if let Some(op) = args.first().copied().filter(|t| TOKEN_RE.is_match(t)) {
+                let op_re = Regex::new(&format!(
+                    r"(?:^|[^A-Za-z0-9-]){}(?:[^A-Za-z0-9-]|$)",
+                    regex::escape(op)
+                ))
+                .unwrap();
+                if !op_re.is_match(verb_help) {
+                    out.push(format!("{loc}: `cogain-fast {verb} {op}`: op không có trong `--help` (I9)"));
+                }
+            }
+            for flag in args.iter().filter(|t| t.starts_with("--") && t.len() > 2) {
+                let name = flag.split('=').next().unwrap_or(flag);
+                if !verb_help.contains(name) {
+                    out.push(format!("{loc}: `cogain-fast {verb} {name}`: cờ không có trong `--help` (I9)"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// I9: quét skill/workflow để bắt lệnh `cogain-fast` đã đổi tên hoặc cờ bịa (vd `api-probe get --check-autofilter`).
+fn validate_cogain_fast_invocations(ctx: &mut ValidatorCtx) {
+    for dir in [".agent/skills", ".agent/workflows"] {
+        for p in walk_matching(&ctx.root.join(dir), &|p: &Path| has_ext(p, ".md")) {
+            let Ok(txt) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let label = to_posix_rel(&ctx.root, &p);
+            let errs = cogain_fast_invocation_errors(&label, &txt, &ctx.cli_verbs, &ctx.cli_help);
+            ctx.errors.extend(errs);
+        }
+    }
+}
+
 /// I4: luật nhắc tới tệp/hook không tồn tại là luật chết (vd `dispatch-contract.ts` từng được viện dẫn
 /// làm cơ chế cưỡng chế nhưng không có trên đĩa). Tên trần chỉ xét tệp mã/script (`.md` trần thường là
 /// tên tài liệu nhắc gián tiếp như `CHANGELOG.md`), so với basename tệp trong repo.
@@ -4686,6 +4776,7 @@ fn validate_repo_internal(
     validate_ui_ux_engine(&mut ctx);
     validate_ui_ux_invariant_sync(&mut ctx);
     validate_skill_hygiene_syntax_cli_registry_and_harness_drift(&mut ctx);
+    validate_cogain_fast_invocations(&mut ctx);
     validate_codemod_fixtures(&mut ctx);
     validate_cli_security_gates(&mut ctx);
     validate_ast_ratchets_and_agy_tools(&mut ctx);
@@ -4860,6 +4951,43 @@ pub fn run(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// I9: lệnh `cogain-fast` trong skill/workflow phải nêu verb có trong registry và op/cờ có trong trợ giúp thật; lệnh đã xóa hoặc cờ bịa phải bị bắt.
+    #[test]
+    fn cogain_fast_invocations_flag_only_unknown_verbs_ops_and_flags() {
+        let verbs: BTreeSet<String> = ["api-probe", "gitlab-mr", "run"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let mut help = BTreeMap::new();
+        help.insert(
+            "api-probe".to_string(),
+            "cogain-fast api-probe --url <http://127.0.0.1:PORT/...> [--json]".to_string(),
+        );
+        help.insert(
+            "gitlab-mr".to_string(),
+            "Lệnh: merge, draft-description\n  --target <branch>  --iid <IID>".to_string(),
+        );
+        let text = "cogain-fast api-probe get --url http://127.0.0.1:5000/x --check-autofilter --json\n\
+            cogain-fast gitlab-mr draft-description --target develop --markdown\n\
+            cogain-fast gitlab-mr merge --iid 12 --watch\n\
+            cogain-fast gitlab-mr unknown-op\n\
+            cogain-fast nope-verb --x\n\
+            Chạy `cogain-fast run sql-dev` rồi `cogain-fast run probe --url http://127.0.0.1:1/`.\n";
+        let errs = cogain_fast_invocation_errors("doc.md", text, &verbs, &help);
+        let has = |needle: &str| errs.iter().any(|e| e.contains(needle));
+        assert!(has("api-probe get"), "{errs:?}");
+        assert!(has("--check-autofilter"), "{errs:?}");
+        assert!(has("--markdown"), "{errs:?}");
+        assert!(has("--watch"), "{errs:?}");
+        assert!(has("unknown-op"), "{errs:?}");
+        assert!(has("nope-verb"), "{errs:?}");
+        assert!(!has("--json"), "{errs:?}");
+        assert!(!has("--iid"), "{errs:?}");
+        assert!(!has("--target"), "{errs:?}");
+        assert!(!has("sql-dev"), "{errs:?}");
+        assert!(!has("run probe"), "{errs:?}");
+    }
 
     /// I4: luật nhắc tệp không tồn tại (vd hook `dispatch-contract.ts` đã xóa) phải bị phát hiện; code fence và path tương đối theo doc không tính.
     #[test]

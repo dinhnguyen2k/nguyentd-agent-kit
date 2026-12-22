@@ -573,6 +573,16 @@
             ],
             "message": "Cảnh báo import tương đối hoặc static asset chưa tồn tại trên đĩa tại thời điểm ghi; kiểm lại bằng cogain-lsp check sau khi tạo đủ tệp.",
             "source_feedback": "giảm 16 false-positive ghi top-down/song song trên frontend-specialist (thực thi semantic tại guard.rs)"
+          },
+          {
+            "id": "self-timed-http-script",
+            "mode": "warn",
+            "path_globs": [
+              ".agent/scratch/**/*.{cjs,mjs,js,py}"
+            ],
+            "pattern": "performance\\.now|process\\.hrtime|perf_counter",
+            "message": "Script tự đo thời gian API. Dùng `cogain-fast run measure --scenario <tệp.json> --label <nhãn>` (kịch bản JSON, chạy xen kẽ, có n và nhiễu) thay vì tự viết; đo UI vẫn dùng Playwright.",
+            "source_feedback": "rust-bench-tooling.md §8: agent tự viết script đo lặp lại nhiều lần"
           }
         ]
       }

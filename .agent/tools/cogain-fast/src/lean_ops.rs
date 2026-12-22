@@ -232,30 +232,6 @@ pub fn run_api_probe(args: &[String]) -> i32 {
     }
 }
 
-pub fn run_runtime_freshness(args: &[String]) -> i32 {
-    if has_help(args) {
-        println!("cogain-fast runtime-freshness [check|bench-stats] [--root <dir>] [--json]");
-        return EXIT_OK;
-    }
-    let root = match resolve_target_root(flag_val(args, "--root")) {
-        Ok(r) => r,
-        Err((m, c)) => {
-            eprintln!("✖ {m}");
-            return c;
-        }
-    };
-    let head = Command::new("git")
-        .arg("-C")
-        .arg(&root)
-        .args(["rev-parse", "--short", "HEAD"])
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    println!("{}", serde_json::to_string_pretty(&json!({ "schema_version": SCHEMA_VERSION, "status": "ok", "head": head })).unwrap());
-    EXIT_OK
-}
-
 pub fn run_inspect_hooks(args: &[String]) -> i32 {
     if has_help(args) {
         println!("cogain-fast inspect-hooks [--filter <kw>] [--root <dir>] [--json]");

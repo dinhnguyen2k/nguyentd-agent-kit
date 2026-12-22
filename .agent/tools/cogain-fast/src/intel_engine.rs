@@ -803,11 +803,14 @@ pub fn run_check(args: &[String]) -> i32 {
     crate::transforms::run_verify(&filtered)
 }
 
-/// Động từ 3/5: `cogain-fast run <db|probe|sql-dev|servers|freshness|panel|ui|prune|office> ...`
+/// Động từ 3/5: `cogain-fast run <db|probe|sql-dev|servers|panel|prune|office> ...`
 pub fn run_runtime_verb(args: &[String]) -> i32 {
+    if args.first().map(String::as_str) == Some("measure") {
+        return crate::measure::run(&args[1..]);
+    }
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast run - Tay & mắt thực thi an toàn (DB chỉ đọc, HTTP probe, SQL dev, dev server, đọc Office, phản biện panel)\n\nCách dùng:\n  cogain-fast run db <pg-readonly args...>\n  cogain-fast run probe <api-probe args...>\n  cogain-fast run sql-dev <pg-dev-exec args...>\n  cogain-fast run office <file.xlsx|file.docx> [--sheets | --sheet <tên|số|all> | --headings | --limit <n>]\n  cogain-fast run servers | freshness | panel <args...> | prune <args...>"
+            "cogain-fast run - Tay & mắt thực thi an toàn (DB chỉ đọc, HTTP probe, SQL dev, dev server, đọc Office, phản biện panel)\n\nCách dùng:\n  cogain-fast run db <pg-readonly args...>\n  cogain-fast run probe <api-probe args...>\n  cogain-fast run sql-dev <pg-dev-exec args...>\n  cogain-fast run office <file.xlsx|file.docx> [--sheets | --sheet <tên|số|all> | --headings | --limit <n>]\n  cogain-fast run measure --scenario <tệp.json> --label <nhãn> | measure compare --a <tệp,...> --b <tệp,...>\n  cogain-fast run servers | panel <args...> | prune <args...>"
         );
         return EXIT_OK;
     }
@@ -816,12 +819,12 @@ pub fn run_runtime_verb(args: &[String]) -> i32 {
         "probe" => crate::lean_ops::run_api_probe(&args[1..]),
         "sql-dev" => crate::pg_readonly::run_dev_exec(&args[1..]),
         "servers" => crate::lean_ops::run_detect_servers(&args[1..]),
-        "freshness" => crate::lean_ops::run_runtime_freshness(&args[1..]),
         "panel" => crate::panel::run(&args[1..]),
         "prune" => crate::lean_ops::run_prune_state(&args[1..]),
         "office" => crate::office_reader::run(&args[1..]),
+        "measure" => crate::measure::run(&args[1..]),
         other => {
-            eprintln!("✖ Nhánh `run` không hợp lệ '{other}'. Chọn: db | probe | sql-dev | servers | freshness | panel | prune | office.");
+            eprintln!("✖ Nhánh `run` không hợp lệ '{other}'. Chọn: db | probe | sql-dev | servers | panel | prune | office | measure.");
             EXIT_INVALID_ARGS
         }
     }

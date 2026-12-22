@@ -1860,7 +1860,7 @@ fn is_readonly_shell_violation(
     let strict_mut_re = STRICT_MUT_RE.get_or_init(|| {
         Regex::new(concat!(
             r"(?i)(?:",
-            r"\bcogain-fast(?:\.sh)?\s+(?:pg-dev-exec|gitlab-tag|friction|prune-state|sync-kit|treehouse|local-pre-commit|sh-accel|panel|lsp-daemon|ship)\b",
+            r"\bcogain-fast(?:\.sh)?\s+(?:run\s+)?(?:pg-dev-exec|sql-dev|gitlab-tag|friction|prune-state|prune|sync-kit|treehouse|local-pre-commit|sh-accel|panel|lsp-daemon|ship)\b",
             r"|\bcogain-fast(?:\.sh)?\s+(?:codemod\s+apply|gitlab-mr\s+(?:submit|merge)|ocelot-keys\s+add|service-versions\s+set|feedback\s+(?:add|triage)|spec\s+(?:init|install-tlc)|lsp-cli\s+(?:restart|stop))\b",
             r"|\bcogain-fast(?:\.sh)?\s+validate-system\b[^\n;|&]*--write-catalog\b",
             r"|\bcogain-fast(?:\.sh)?\s+append-error\b[^\n;|&]*--apply\b",
@@ -2084,6 +2084,37 @@ fn is_inline_script_command(command: &str, raw_command: &str) -> bool {
     })
 }
 
+/// Lệnh con sau ` -- ` của mỗi mệnh đề `cogain-browser.cjs with-auth` (vỏ bọc đăng nhập E2E).
+/// Lệnh con được chấm lại như khi chạy trực tiếp, nên with-auth không được dùng làm đường vòng guard.
+fn with_auth_inner_commands(raw_command: &str) -> Vec<String> {
+    let Ok(clauses) = split_shell_clauses(raw_command) else {
+        return Vec::new();
+    };
+    clauses
+        .iter()
+        .filter(|cl| {
+            let low = cl.to_ascii_lowercase();
+            low.contains("cogain-browser.cjs") && low.contains("with-auth")
+        })
+        .filter_map(|cl| cl.find(" -- ").map(|pos| cl[pos + 4..].trim().to_string()))
+        .filter(|inner| !inner.is_empty())
+        .collect()
+}
+
+/// Role chỉ đọc chỉ được bọc with-auth quanh đo hiệu năng và EXPLAIN chỉ đọc; mọi lệnh con khác bị chặn.
+fn is_with_auth_readonly_inner(inner: &str) -> bool {
+    if inner.contains("$(") || inner.contains('`') || inner.contains('>') || inner.contains('<') {
+        return false;
+    }
+    let toks: Vec<&str> = inner.split_whitespace().collect();
+    matches!(
+        toks.as_slice(),
+        ["cogain-fast", "run", "measure", ..]
+            | ["cogain-fast", "run", "db", "explain", ..]
+            | ["cogain-fast", "pg-readonly", "explain", ..]
+    )
+}
+
 fn is_verifier_e2e_shell_command(raw_command: &str, eph_stripped_body: &str) -> bool {
     let low_all = raw_command.to_ascii_lowercase();
     let touches_app_mut_raw = (low_all.contains("backend/") || low_all.contains("frontend/"))
@@ -2137,7 +2168,7 @@ fn is_verifier_e2e_shell_command(raw_command: &str, eph_stripped_body: &str) -> 
             &low,
             true,
         );
-        if !is_ro_companion {
+        if !is_ro_companion || is_readonly_shell_violation("tester", &low, &low, &low, &[], &[]) {
             return false;
         }
     }
@@ -2985,6 +3016,34 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             "R4-architect-no-shell",
             "[architect-no-shell] Role `architect` không được tự chạy lệnh shell (`run_command`/`bash`) hay `eval` để dò dữ liệu; hãy giao `researcher` qua `task` (OMP) hoặc `invoke_subagent` (AGY, kèm `Model: \"Gemini Helium (High)\"`). Tự đọc đoạn mã quyết định bằng `read`/`read_file`.",
         );
+    }
+
+    // with-auth chỉ là vỏ bọc đăng nhập: lệnh con được chấm đúng như chạy trực tiếp cho role này.
+    let read_only_role = matches!(resolved.role.as_str(), "tester" | "researcher" | "reviewer");
+    for inner in with_auth_inner_commands(raw_command) {
+        let inner_decision = evaluate_boundary_payload(
+            &json!({ "tool_name": "Bash", "tool_input": { "command": inner } }),
+            options,
+        );
+        if inner_decision.blocked {
+            return GuardDecision::deny(
+                "R4-with-auth-inner",
+                format!(
+                    "R4-with-auth-inner: lệnh con trong `with-auth` bị chặn ({}). Chạy trực tiếp cho role `{}` cũng bị chặn; with-auth không phải đường vòng.",
+                    inner_decision.rule_id.as_deref().unwrap_or("unknown"),
+                    resolved.role
+                ),
+            );
+        }
+        if read_only_role && !is_with_auth_readonly_inner(&inner) {
+            return GuardDecision::deny(
+                "R4-with-auth-inner",
+                format!(
+                    "R4-with-auth-inner: role `{}` chỉ được bọc with-auth quanh `cogain-fast run measure|compare`, `run db explain` hoặc `pg-readonly explain`; lệnh con khác (script tự viết, curl, node, ...) bị chặn.",
+                    resolved.role
+                ),
+            );
+        }
     }
 
     // R4 readonly shell gate (tester cho phép chạy luồng E2E Playwright & thư mục evidence/scratch/tmp)
@@ -3901,6 +3960,77 @@ mod tests {
     }
 
     #[test]
+    fn self_timed_http_script_warns_only_in_scratch() {
+        let root = resolve_target_root(None).unwrap();
+        let opts = GuardOptions {
+            root: Some(root),
+            sandbox: true,
+            agent_name: Some("implementer".to_string()),
+            env_role: Some("implementer".to_string()),
+            state_role: Some(String::new()),
+            check_fs: false,
+            ..Default::default()
+        };
+        let timed = "const t0 = performance.now(); await fetch(u); console.log(performance.now() - t0);";
+        let d = evaluate_boundary_payload(
+            &json!({ "tool_name": "Write", "tool_input": { "file_path": ".agent/scratch/measure/x.cjs", "new_content": timed } }),
+            &opts,
+        );
+        assert!(!d.blocked, "script đo tự viết chỉ được cảnh báo, không chặn: {:?}", d.reason);
+        assert!(d.warn_only, "phải cảnh báo warn trong .agent/scratch");
+        assert_eq!(d.rule_id.as_deref(), Some("R10-self-timed-http-script"));
+
+        // UX metrics trong playwright-skill dùng performance.now cho DOM, không thuộc phạm vi cảnh báo.
+        let ux = evaluate_boundary_payload(
+            &json!({ "tool_name": "Write", "tool_input": { "file_path": ".agent/skills/playwright-skill/lib/ux-metrics.js", "new_content": timed } }),
+            &opts,
+        );
+        assert_ne!(ux.rule_id.as_deref(), Some("R10-self-timed-http-script"));
+    }
+
+    fn with_auth_decision(role: &str, cmd: &str) -> GuardDecision {
+        let root = resolve_target_root(None).unwrap();
+        let opts = GuardOptions {
+            root: Some(root),
+            sandbox: true,
+            env_role: Some(role.to_string()),
+            state_role: Some("maintainer".to_string()),
+            check_fs: false,
+            ..Default::default()
+        };
+        evaluate_boundary_payload(&json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }), &opts)
+    }
+
+    #[test]
+    fn with_auth_wrapper_applies_direct_rules_to_inner_command() {
+        let wrapper = "node .agent/skills/playwright-skill/scripts/cogain-browser.cjs with-auth --app bizdoc -- ";
+        let denied = [
+            "node evil.js",
+            "curl -X POST http://127.0.0.1:5000/x",
+            "cogain-fast run sql-dev --sql 'update x set y=1'",
+            "bash -c \"curl -X POST http://127.0.0.1:5000/x\"",
+            "cogain-fast run measure --scenario x.json --label t; curl -X POST http://127.0.0.1:5000/x",
+            "cogain-fast run measure --scenario x.json --label t --label $(curl -X POST http://127.0.0.1:5000/x)",
+        ];
+        for role in ["researcher", "reviewer", "tester"] {
+            for inner in denied {
+                let d = with_auth_decision(role, &format!("{wrapper}{inner}"));
+                assert!(d.blocked, "role {role} phải bị chặn với with-auth -- {inner}");
+            }
+            for inner in [
+                "cogain-fast run measure --scenario x.json --label t",
+                "cogain-fast run measure compare --a a.json --b b.json --equivalent 10",
+                "cogain-fast run db explain --service bizdoc --sql \"SELECT 1\" --analyze --runs 7",
+            ] {
+                let d = with_auth_decision(role, &format!("{wrapper}{inner}"));
+                assert!(!d.blocked, "role {role} phải được chạy with-auth -- {inner}: {:?}", d.reason);
+            }
+        }
+        let e2e_then_write = "node .agent/skills/playwright-skill/scripts/cogain-browser.cjs cdp-perf --app bizdoc --route /x --json; curl -X POST http://127.0.0.1:5000/x";
+        assert!(with_auth_decision("tester", e2e_then_write).blocked, "tester không được che curl ghi sau mệnh đề cogain-browser");
+    }
+
+    #[test]
     fn readonly_shell_property_matrix_blocks_all_discovered_escapes_and_allows_local_fast_tools() {
         let root = resolve_target_root(None).unwrap();
         let reviewer_opts = GuardOptions {
@@ -3929,6 +4059,10 @@ mod tests {
             "cogain-fast service-versions set --service HRM --dependency HR --version 1.3.0",
             "cogain-fast validate-system --write-catalog",
             "cogain-fast panel --prompt recursive",
+            "cogain-fast run panel --prompt recursive",
+            "cogain-fast run sql-dev --sql \"update x set y=1\"",
+            "cogain-fast.sh run sql-dev --file /tmp/x.sql",
+            "cogain-fast run prune --apply",
             "cogain-fast feedback add --source user-decision --invariant x",
             "cogain-fast friction add --category x",
             "cogain-lsp restart",
@@ -3981,6 +4115,10 @@ mod tests {
             "cogain-fast check-parity --help",
             "cogain-fast ui-audit --strict --confirmed-only",
             "cogain-fast pg-readonly tables",
+            "cogain-fast run db tables",
+            "cogain-fast run probe --url http://127.0.0.1:1/",
+            "cogain-fast run servers",
+            "cogain-fast run office report.xlsx --sheets",
             "cogain-fast validate-system",
             "cogain-fast codemod preview --id foo",
             "cogain-fast ocelot-keys list --service HRM",
@@ -4004,6 +4142,27 @@ mod tests {
                 "reviewer MUST allow local fast readonly command `{cmd}`, got {:?}: {:?}",
                 d.rule_id, d.reason
             );
+        }
+
+        // `run measure` (HTTP loopback, chỉ GET) và `run measure compare` là lệnh chỉ đọc: mọi vai trò
+        // chỉ đọc đều được chạy. Lệnh ghi/sửa cùng nhánh (`run sql-dev`, `run prune --apply`) vẫn bị chặn ở trên.
+        let tester_opts = GuardOptions {
+            env_role: Some("tester".to_string()),
+            ..reviewer_opts.clone()
+        };
+        let measure_cmds = [
+            "cogain-fast run measure --scenario x.json --label t",
+            "cogain-fast run measure compare --a a.json --b b.json --equivalent 10",
+            "node .agent/skills/playwright-skill/scripts/cogain-browser.cjs with-auth --app bizdoc -- cogain-fast run measure --scenario x.json --label t",
+        ];
+        for cmd in measure_cmds {
+            for (label, opts) in [("researcher", &researcher_opts), ("reviewer", &reviewer_opts), ("tester", &tester_opts)] {
+                let d = evaluate_boundary_payload(
+                    &json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }),
+                    opts,
+                );
+                assert!(!d.blocked, "role={label} MUST allow read-only measure `{cmd}`, got {:?}: {:?}", d.rule_id, d.reason);
+            }
         }
 
         // Verifier vẫn giữ quyền build/stash hợp lệ nhưng vẫn bị chặn bash -c mutate & inline role escalation

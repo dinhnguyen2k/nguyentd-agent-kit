@@ -1991,7 +1991,25 @@ Commands:
   submit             Push và tạo/cập nhật MR (mặc định chạy pre-MR compile gate nếu không --draft)
   merge              Merge MR và theo dõi pipeline develop (kèm job migrate:<svc>:dev)
   watch-pipeline     Theo dõi pipeline develop theo --iid hoặc --sha
-  -h, --help         Hiển thị trợ giúp và thoát 0"
+  verify-gate        Chạy cổng biên dịch cục bộ trước MR (theo --sha, mặc định HEAD)
+  -h, --help         Hiển thị trợ giúp và thoát 0
+
+Cờ chung (mọi lệnh cần remote/target):
+  --target <branch>      Nhánh đích (mặc định develop)
+  --remote <name>        Remote git (mặc định origin)
+  --no-fetch             Bỏ qua git fetch trước khi so sánh
+
+Cờ theo lệnh:
+  inspect:            (chỉ cờ chung)
+  draft-description:  --markdown (in khung mô tả dạng Markdown thô)
+  submit:             --title <text> --draft --description-file <path> --description-stdin
+                      --no-push --labels <a,b> --remove-source-branch --squash
+                      --assignee-id <id> --assign-self
+  merge:              --iid <IID> --watch --services <slug,...> --timeout-minutes <n>
+                      --poll-seconds <n> --remove-source-branch --squash
+  watch-pipeline:     --iid <IID> | --sha <commit> --ref <branch> --services <slug,...>
+                      --timeout-minutes <n> --poll-seconds <n>
+  verify-gate:        --sha <commit> --base-ref <ref> --root <dir>"
     );
 }
 

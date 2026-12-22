@@ -66,30 +66,22 @@ fn write_json_out(out_path: &str, root: &Path, val: &Value) -> Result<PathBuf, S
     Ok(p)
 }
 
-fn pct_from_sorted(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let idx = ((sorted.len() as f64 - 1.0) * p).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
+/// p95 dạng chuỗi để in: `n/a` khi mẫu chưa đủ (giá trị `null`).
+fn fmt_p95(v: &Value) -> String {
+    v.as_f64().map(|x| format!("{x:.2}ms")).unwrap_or_else(|| "n/a".to_string())
 }
 
+/// Tóm tắt độ trễ bằng thống kê dùng chung của `measure` (nearest-rank; p95/p99 `null` khi mẫu chưa đủ).
 pub(crate) fn summarize_latencies(mut vals: Vec<f64>) -> Value {
-    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let n = vals.len();
-    let mean = if n > 0 {
-        vals.iter().sum::<f64>() / n as f64
-    } else {
-        0.0
-    };
+    let s = crate::measure::summarize(&mut vals);
     json!({
-        "n": n,
-        "min_ms": vals.first().copied().unwrap_or(0.0),
-        "p50_ms": pct_from_sorted(&vals, 0.50),
-        "p95_ms": pct_from_sorted(&vals, 0.95),
-        "p99_ms": pct_from_sorted(&vals, 0.99),
-        "max_ms": vals.last().copied().unwrap_or(0.0),
-        "mean_ms": mean,
+        "n": s["n"],
+        "min_ms": s["min"],
+        "p50_ms": s["p50"],
+        "p95_ms": s["p95"],
+        "p99_ms": s["p99"],
+        "max_ms": s["max"],
+        "mean_ms": s["mean"],
     })
 }
 
@@ -547,15 +539,15 @@ Cách dùng:
         );
         println!("Live FS Matrix : {live_passed}/{live_total} PASS");
         println!(
-            "Latency Batch  : P50={:.2}ms | P95={:.2}ms (toàn bộ {} ca)",
+            "Latency Batch  : P50={:.2}ms | P95={} (toàn bộ {} ca)",
             result["latency"]["guardBatchMs"]["p50_ms"].as_f64().unwrap_or(0.0),
-            result["latency"]["guardBatchMs"]["p95_ms"].as_f64().unwrap_or(0.0),
+            fmt_p95(&result["latency"]["guardBatchMs"]["p95_ms"]),
             compiled_cases.len()
         );
         println!(
-            "Latency Hook   : P50={:.2}ms | P95={:.2}ms (`hook agy-pre` spawn)",
+            "Latency Hook   : P50={:.2}ms | P95={} (`hook agy-pre` spawn)",
             result["latency"]["hookAgyPreSpawnMs"]["p50_ms"].as_f64().unwrap_or(0.0),
-            result["latency"]["hookAgyPreSpawnMs"]["p95_ms"].as_f64().unwrap_or(0.0),
+            fmt_p95(&result["latency"]["hookAgyPreSpawnMs"]["p95_ms"]),
         );
         if !ok {
             for f in &fixture_failures {

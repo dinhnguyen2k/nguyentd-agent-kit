@@ -12,12 +12,10 @@ Nguồn chân lý máy đọc được: `.agent/contracts/archetype-exemplars.js
 
 ## 1. CLI Kiểm Tra Archetype & UI Budget
 ```bash
-# Liệt kê archetypes & 5 bất biến toàn cục từ archetype-exemplars.json
-cogain-fast audit-archetype list --json
-cogain-fast audit-archetype info --archetype crud-list --json
+# Archetypes & 5 bất biến toàn cục: đọc trực tiếp .agent/contracts/archetype-exemplars.json
 
-# Rà tĩnh 5 bất biến Cogain trên phạm vi file/thư mục sửa
-cogain-fast audit-archetype audit --paths frontend/bizdoc/src/routes/_app/foo/ --json
+# Rà tĩnh 5 bất biến Cogain trên các file/thư mục sửa
+cogain-fast audit-archetype frontend/bizdoc/src/routes/_app/foo/ --json
 
 # Quét AST UI-UX & khóa token / primitive / chiều ngang UI
 cogain-fast ui-audit --strict frontend/bizdoc/src/routes/_app/foo/

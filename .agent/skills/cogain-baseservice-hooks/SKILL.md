@@ -13,8 +13,8 @@ metadata:
 ## 1. Hook Inspector CLI (`cogain-fast inspect-hooks`)
 Tra chữ ký thật trong `BaseService*.cs` và các service lân cận đang override trước khi sửa:
 ```bash
-cogain-fast inspect-hooks --list --json
-cogain-fast inspect-hooks --hook BeforeApplyAutoFilterCoreAsync --service HR --json
+cogain-fast inspect-hooks --json
+cogain-fast inspect-hooks --filter BeforeApplyAutoFilterCoreAsync --json
 ```
 Bản đồ định tuyến chi tiết: [references/hook-map.md](references/hook-map.md).
 

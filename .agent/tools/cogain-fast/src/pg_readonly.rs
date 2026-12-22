@@ -2,6 +2,7 @@ use crate::common::{
     redact_secrets, resolve_target_root, EXIT_DEGRADED, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK,
     EXIT_POLICY_DENY, SCHEMA_VERSION,
 };
+use crate::measure::summarize;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::env;
@@ -14,6 +15,7 @@ use std::time::{Duration, SystemTime};
 
 const MAX_LIMIT: usize = 100;
 const DEFAULT_LIMIT: usize = 20;
+const MAX_EXPLAIN_RUNS: usize = 30;
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 5000;
 pub const PG_CONNECT_TIMEOUT_SECS: &str = "3";
@@ -151,6 +153,7 @@ struct Options {
     table: Option<String>,
     sql: Option<String>,
     analyze: bool,
+    runs: usize,
     limit: usize,
     root: Option<String>,
     json: bool,
@@ -191,6 +194,7 @@ Options:
   --table <name>     Tên bảng (bắt buộc cho columns/indexes/constraints/sample)
   --sql \"<SELECT>\"   Câu truy vấn đơn lẻ (cấm ';', lệnh '\\\\', DML/DDL)
   --analyze          Chỉ cho explain: chạy EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+  --runs <1..30>     Chỉ cho explain --analyze: chạy N lần, bỏ lượt đầu, in phân vị Execution/Planning Time
   --limit <1..100>   Giới hạn số dòng trả về (mặc định 20, tối đa 100)
   --root <dir>       Thư mục gốc checkout đích (mặc định: git toplevel hoặc cwd)
   --json             Xuất đúng 1 JSON document ra stdout
@@ -256,6 +260,7 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, (String, i32)> {
         table: None,
         sql: None,
         analyze: false,
+        runs: 1,
         limit: DEFAULT_LIMIT,
         root: None,
         json: false,
@@ -292,6 +297,17 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, (String, i32)> {
             "--root" if i + 1 < args.len() => {
                 i += 1;
                 opts.root = Some(args[i].clone());
+            }
+            "--runs" if i + 1 < args.len() => {
+                i += 1;
+                let n: usize = args[i].parse().unwrap_or(0);
+                if n < 1 || n > MAX_EXPLAIN_RUNS {
+                    return Err((
+                        format!("--runs phải là số nguyên 1..{MAX_EXPLAIN_RUNS}."),
+                        EXIT_INVALID_ARGS,
+                    ));
+                }
+                opts.runs = n;
             }
             "--limit" if i + 1 < args.len() => {
                 i += 1;
@@ -341,6 +357,12 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, (String, i32)> {
                 EXIT_INVALID_ARGS,
             ));
         }
+    }
+    if opts.runs > 1 && (command != "explain" || !opts.analyze) {
+        return Err((
+            "--runs > 1 chỉ dùng với explain --analyze (đo Execution Time).".to_string(),
+            EXIT_INVALID_ARGS,
+        ));
     }
     if preuat {
         let profile = opts.service.as_deref().map(str::to_ascii_lowercase).filter(|s| identifier_re().is_match(s));
@@ -726,11 +748,13 @@ fn build_sql_for_command(opts: &Options) -> Result<(String, bool), (String, i32)
         "explain" => {
             let (sql, _) = validate_safe_sql(opts.sql.as_deref().unwrap_or(""), true)?;
             let mode = if opts.analyze {
-                "ANALYZE, BUFFERS, FORMAT JSON"
+                "ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON"
             } else {
                 "FORMAT JSON"
             };
-            Ok((format!("EXPLAIN ({mode}) {sql}"), true))
+            // Nhiều câu trong cùng một phiên psql: lượt đầu nạp cache, phần còn lại được đo.
+            let one = format!("EXPLAIN ({mode}) {sql}");
+            Ok((vec![one; opts.runs].join(";\n"), true))
         }
         "query" => {
             let (sql, lead) = validate_safe_sql(opts.sql.as_deref().unwrap_or(""), false)?;
@@ -893,6 +917,7 @@ fn run_psql(sql: &str, conn: Option<&PgConn>) -> Result<String, (String, i32)> {
     ])
     .env("PGOPTIONS", pg_options)
     .env("PGCONNECT_TIMEOUT", PG_CONNECT_TIMEOUT_SECS)
+    .env_remove(crate::measure::TOKEN_ENV)
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
@@ -934,6 +959,29 @@ fn run_psql(sql: &str, conn: Option<&PgConn>) -> Result<String, (String, i32)> {
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Đọc các tài liệu EXPLAIN JSON nối tiếp, bỏ lượt đầu, thống kê Execution/Planning Time bằng `measure::summarize`.
+fn explain_runs_summary(out: &str, runs: usize) -> Result<Value, String> {
+    let mut exec = Vec::with_capacity(runs);
+    let mut plan = Vec::with_capacity(runs);
+    for doc in serde_json::Deserializer::from_str(out).into_iter::<Value>() {
+        let doc = doc.map_err(|e| format!("Không đọc được kết quả EXPLAIN: {e}"))?;
+        let node = doc.get(0).ok_or("EXPLAIN trả về mảng rỗng")?;
+        exec.push(node.get("Execution Time").and_then(Value::as_f64).ok_or("Thiếu Execution Time")?);
+        plan.push(node.get("Planning Time").and_then(Value::as_f64).ok_or("Thiếu Planning Time")?);
+    }
+    if exec.len() != runs {
+        return Err(format!("Kỳ vọng {runs} tài liệu EXPLAIN, nhận {}", exec.len()));
+    }
+    let mut exec_m = exec.split_off(1);
+    let mut plan_m = plan.split_off(1);
+    Ok(json!({
+        "runs": runs,
+        "warmupDropped": 1,
+        "executionMs": summarize(&mut exec_m),
+        "planningMs": summarize(&mut plan_m),
+    }))
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -1028,7 +1076,18 @@ pub fn run(args: &[String]) -> i32 {
     if raw_explain_or_show {
         match run_psql(&sql_text, conn.as_ref()) {
             Ok(out) => {
-                let findings = if opts.command == "explain" {
+                let findings = if opts.command == "explain" && opts.runs > 1 {
+                    match explain_runs_summary(&out, opts.runs) {
+                        Ok(v) => json!([v]),
+                        Err(m) => {
+                            return emit(
+                                opts.json,
+                                &err_payload("failed", &m, json!({ "command": opts.command, "service": svc_label }), "failed"),
+                                EXIT_FAIL,
+                            );
+                        }
+                    }
+                } else if opts.command == "explain" {
                     match serde_json::from_str::<Value>(&out) {
                         Ok(Value::Array(arr)) => Value::Array(arr),
                         Ok(v) => json!([{ "result": v }]),
@@ -1831,6 +1890,18 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::time::Instant;
+
+    #[test]
+    fn explain_runs_drops_first_run_and_rejects_missing_docs() {
+        let one = |exec: f64| format!("[{{\"Planning Time\": 0.5, \"Execution Time\": {exec}}}]");
+        let out = format!("{}\n{}\n{}", one(100.0), one(2.0), one(4.0));
+        let v = explain_runs_summary(&out, 3).unwrap();
+        assert_eq!(v["warmupDropped"], 1);
+        assert_eq!(v["executionMs"]["n"], 2);
+        assert_eq!(v["executionMs"]["max"], 4.0);
+        assert_eq!(v["executionMs"]["min"], 2.0);
+        assert!(explain_runs_summary(&one(1.0), 3).is_err());
+    }
 
     #[test]
     fn tcp_preflight_trips_circuit_breaker_and_recovers_when_port_opens() {

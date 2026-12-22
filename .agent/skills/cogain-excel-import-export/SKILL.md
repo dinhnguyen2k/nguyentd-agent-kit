@@ -2,7 +2,7 @@
 name: cogain-excel-import-export
 description: Extends Cogain BaseService Excel import/export through supported hooks, ClosedXML conventions, validation, batch lookup, and compensation rules. Use for ImportFromExcel, ExportTemplateAsync, ExportDataAsync, templates, or spreadsheet mappings.
 metadata:
-  version: 1.1.0
+  version: 1.2.0
   layer: project-skill
 ---
 
@@ -18,4 +18,4 @@ metadata:
 
 ## 2. Export & Verification
 - Re-importable: `ExcelDataExporter.WriteBytes`; báo cáo phân tích: `ExcelReportWriter.Write` với `FilterLabels` đọc được (không xuất GUID thô, secret, audit nội bộ).
-- Bảo đảm đối xứng cột Template <-> Parser <-> Validation <-> Export; không ép giá trị lỗi về default; benchmark tuân thủ `.agent/rules/backend-excel-import.md` §5 (`>= 7` lượt, tính toán qua `cogain-fast runtime-freshness bench-stats`).
+- Bảo đảm đối xứng cột Template <-> Parser <-> Validation <-> Export; không ép giá trị lỗi về default; benchmark tuân thủ `.agent/rules/backend-excel-import.md` §5 (`>= 7` lượt, tính median/min/max/p95 và delta% từ kết quả đo): đo bằng `cogain-fast run measure` theo [performance-profiling §1](../performance-profiling/SKILL.md), không tự viết script đo. Import/export file dài vượt timeout 30 giây của `run measure`: đo bằng luồng E2E, không so bằng `run measure`.
