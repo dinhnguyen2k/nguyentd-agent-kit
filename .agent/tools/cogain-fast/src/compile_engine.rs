@@ -1,5 +1,6 @@
 use crate::common::{
-    lexically_normalize, now_ms, resolve_target_root, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK,
+    acquire_file_lock, lexically_normalize, now_ms, resolve_target_root, EXIT_FAIL,
+    EXIT_INVALID_ARGS, EXIT_OK,
 };
 use crate::shell_accel::{
     cached_local_toolchain_digest, cached_runtime_versions, compute_restore_stamp_in_process,
@@ -11,13 +12,16 @@ use crate::verification_evidence::{
 };
 use std::collections::BTreeMap;
 use std::env;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
+
 use std::time::{Duration, Instant};
+
+const LOCK_TIMEOUT_MS: u64 = 25_000;
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -35,7 +39,6 @@ fn active_pgids() -> &'static Mutex<Vec<i32>> {
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
     fn signal(sig: i32, handler: usize) -> usize;
-    fn flock(fd: i32, operation: i32) -> i32;
 }
 
 #[cfg(unix)]
@@ -101,32 +104,6 @@ fn kill_all_active_pgids() {
     }
 }
 
-#[cfg(unix)]
-struct KernelFileLock {
-    _file: fs::File,
-}
-
-#[cfg(unix)]
-impl KernelFileLock {
-    fn acquire(lock_path: &Path) -> Option<Self> {
-        use std::os::unix::io::AsRawFd;
-        if let Some(parent) = lock_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .open(lock_path)
-            .ok()?;
-        let rc = unsafe { flock(file.as_raw_fd(), 2 /* LOCK_EX */) };
-        if rc == 0 {
-            Some(Self { _file: file })
-        } else {
-            None
-        }
-    }
-}
 
 /// RAII Guard cho thư mục tạm `/dev/shm` hoặc `node_modules/.tmp` (INV-12):
 /// Chỉ chấp nhận xóa đường dẫn thuộc đúng prefix whitelist, tự dọn ngay cả khi early-return/panic.
@@ -442,8 +419,10 @@ fn run_typecheck_cli(
         }
     }
 
-    #[cfg(unix)]
-    let _lock = KernelFileLock::acquire(&tmp_dir.join("tsgo.lock"));
+    let _lock = match acquire_file_lock(&tmp_dir.join("tsgo.lock"), LOCK_TIMEOUT_MS, 0) {
+        Ok(guard) => guard,
+        Err(e) => return (false, e),
+    };
 
     if app == "shared" {
         return match opts.typecheck_mode {
@@ -1413,8 +1392,17 @@ pub(crate) fn run_build_be_options(opts: &BuildBeOptions) -> i32 {
 
     let t0 = Instant::now();
     // Tuần tự hóa build BE: nhiều phiên cùng ghi backend/obj sẽ tranh khóa MSBuild và phá incremental.
-    #[cfg(unix)]
-    let _build_lock = KernelFileLock::acquire(&backend_dir.join("obj/.cogain-be-build.lock"));
+    let _build_lock = match acquire_file_lock(
+        &backend_dir.join("obj/.cogain-be-build.lock"),
+        LOCK_TIMEOUT_MS,
+        0,
+    ) {
+        Ok(guard) => guard,
+        Err(e) => {
+            eprintln!("❌ {e}");
+            return EXIT_FAIL;
+        }
+    };
     let mut cmd = Command::new("dotnet");
     cmd.arg("build")
         .arg(&target)

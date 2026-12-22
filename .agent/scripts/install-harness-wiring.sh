@@ -75,17 +75,27 @@ render() {
 
 # render_agents_dir <harness> <thư mục header> <thư mục đích>
 # Header harness (frontmatter + phần riêng của harness) + thân chung .agent/agents/<name>.md;
-# trường model lấy từ model_tier của registry. Agent nào trong registry thiếu header hoặc profile báo lỗi.
+# trường model lấy từ model_tier của registry; OMP thêm tools: từ registry omp_tools (nguồn duy nhất).
+# Agent nào trong registry thiếu header hoặc profile báo lỗi.
 render_agents_dir() {
-  local host="$1" header_dir="$2" out_dir="$3" name tier body
+  local host="$1" header_dir="$2" out_dir="$3" name tier body tools
   while IFS=$'\t' read -r name tier; do
     if [[ ! -f "$header_dir/$name.md" || ! -f ".agent/agents/$name.md" ]]; then
       echo "  ERROR   thiếu $header_dir/$name.md hoặc .agent/agents/$name.md"
       fail=1
       continue
     fi
+    tools=""
+    if [[ "$host" == omp ]]; then
+      tools="$(jq -r --arg n "$name" '.agents[] | select(.name == $n) | (.omp_tools // []) | join(", ")' "$REGISTRY")"
+      if [[ -z "$tools" ]]; then
+        echo "  ERROR   $REGISTRY: $name thiếu omp_tools"
+        fail=1
+        continue
+      fi
+    fi
     body="$(printf '\n'; awk 'seen >= 2 { print; next } /^---$/ { seen++ }' ".agent/agents/$name.md")"
-    render "$out_dir/$name.md" "$(with_model "$header_dir/$name.md" "$(model_for "$host" "$tier")")$body"
+    render "$out_dir/$name.md" "$(with_model "$header_dir/$name.md" "$(model_for "$host" "$tier")" "$tools")$body"
   done < <(agent_rows)
   prune_stale "$out_dir"
 }
@@ -120,15 +130,17 @@ model_for() {
     claude:deep)                      printf 'opus' ;;
     claude:research|claude:execute|claude:gate) printf 'haiku' ;;
     agy:deep)                         printf 'inherit' ;;
-    agy:research|agy:execute|agy:gate) printf 'flash' ;;
+    agy:research|agy:execute|agy:gate) : ;;
   esac
 }
 
-# with_model <file> <model>: in tệp với trường model trong frontmatter (thay dòng cũ, hoặc chèn trước `---` đóng).
+# with_model <file> <model> [tools]: in tệp với trường model (và tools: [..] nếu có) trong frontmatter,
+# thay dòng cũ hoặc chèn trước `---` đóng. tools là CSV tên built-in OMP lấy từ registry omp_tools.
 with_model() {
-  awk -v m="$2" '
-    /^---[[:space:]]*$/ { seen++; if (seen == 2) print "model: " m; print; next }
+  awk -v m="$2" -v t="${3-}" '
+    /^---[[:space:]]*$/ { seen++; if (seen == 2) { if (m != "") print "model: " m; if (t != "") print "tools: [" t "]" } print; next }
     seen == 1 && /^model:/ { next }
+    seen == 1 && t != "" && /^tools:/ { next }
     { print }
   ' "$1"
 }
@@ -230,19 +242,8 @@ if [[ -L ".agents/agents" ]]; then
     echo "  replaced symlink .agents/agents -> thư mục chứa file sinh"
   fi
 fi
-  if [[ ! -L ".agents/agents" ]]; then
+if [[ ! -L ".agents/agents" ]]; then
   render_agents_dir agy ".agent/harness/agy/agents" ".agents/agents"
-fi
-AGY_MCP_CONFIG_FILE="${AGY_MCP_CONFIG:-$HOME/.gemini/config/mcp_config.json}"
-if [[ -f "$AGY_MCP_CONFIG_FILE" ]] && command -v jq >/dev/null 2>&1; then
-  if ! jq -e '.mcpServers["ui-ux"] and (.mcpServers["ui-ux"].disabled != true)' "$AGY_MCP_CONFIG_FILE" >/dev/null 2>&1; then
-    if (( CHECK_ONLY )); then
-      echo "  MISSING ui-ux trong $AGY_MCP_CONFIG_FILE (chạy bash .agent/harness/ui-ux/install-ui-ux-mcp.sh)"
-      fail=1
-    elif [[ -x ".agent/harness/ui-ux/install-ui-ux-mcp.sh" || -f ".agent/harness/ui-ux/install-ui-ux-mcp.sh" ]]; then
-      bash ".agent/harness/ui-ux/install-ui-ux-mcp.sh"
-    fi
-  fi
 fi
 
 echo "== omp =="

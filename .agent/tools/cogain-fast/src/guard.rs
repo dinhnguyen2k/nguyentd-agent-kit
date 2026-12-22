@@ -813,6 +813,7 @@ fn valid_known_role_or_agent(role: &str) -> bool {
     matches!(
         role,
         "implementer"
+            | "tester"
             | "test-author"
             | "verifier"
             | "researcher"
@@ -837,10 +838,10 @@ struct AgentEntry {
 }
 
 fn find_agent_in_registry(registry: &Value, agent_name: &str) -> Option<AgentEntry> {
-    let norm = if agent_name == "code-reviewer" {
-        "reviewer"
-    } else {
-        agent_name
+    let norm = match agent_name {
+        "code-reviewer" => "reviewer",
+        "test-author" | "verifier" => "tester",
+        other => other,
     };
     let arr = registry.get("agents")?.as_array()?;
     for item in arr {
@@ -872,10 +873,9 @@ fn find_agent_in_registry(registry: &Value, agent_name: &str) -> Option<AgentEnt
 
 fn map_agent_name_to_role(name: &str) -> &'static str {
     match name {
-        "verifier" => "verifier",
+        "tester" | "test-author" | "verifier" => "tester",
         "researcher" | "scout" => "researcher",
         "reviewer" | "code-reviewer" => "reviewer",
-        "test-author" => "test-author",
         "maintainer" => "maintainer",
         _ => "implementer",
     }
@@ -975,7 +975,7 @@ fn resolve_role(
 
     if let Some(ref inl) = inline_role {
         let mapped_inl = map_agent_name_to_role(inl);
-        let readonly_base = matches!(base_role.as_str(), "verifier" | "researcher" | "reviewer");
+        let readonly_base = matches!(base_role.as_str(), "tester" | "researcher" | "reviewer");
         if is_subagent || readonly_base {
             if base_role == mapped_inl {
                 effective_role = mapped_inl.to_string();
@@ -1747,7 +1747,7 @@ fn is_readonly_shell_violation(
     raw_shell_c: &[String],
     shell_c_inner: &[String],
 ) -> bool {
-    let allow_stash = role == "verifier";
+    let allow_stash = role == "tester";
     let strict_readonly = matches!(role, "researcher" | "reviewer");
 
     if has_shell_redirection_outside_quotes(body_stripped)
@@ -2108,6 +2108,7 @@ fn is_verifier_e2e_shell_command(raw_command: &str, eph_stripped_body: &str) -> 
         }
         let low = trim.to_ascii_lowercase();
         if low.contains(".agent/skills/playwright-skill/run.js")
+            || low.contains("ui-probe.cjs")
             || low.contains("cogain-browser.cjs")
             || low.contains("run-ui-gate.cjs")
         {
@@ -2132,7 +2133,7 @@ fn is_verifier_e2e_shell_command(raw_command: &str, eph_stripped_body: &str) -> 
             continue;
         }
         let is_ro_companion = smart_regex_is_match(
-            r"^\s*(?:ss|lsof|ps|pgrep|curl|grep|rg|ls|cat|head|tail|echo|printf|sleep|true|cd|pwd|unzip\s+-(?:p|l|t)|cogain-fast\s+(?:detect-servers|validate-ui-evidence|api-probe))\b",
+            r"^\s*(?:ss|lsof|ps|pgrep|curl|grep|rg|ls|cat|head|tail|echo|printf|sleep|true|cd|pwd|unzip\s+-(?:p|l|t)|cogain-fast\s+(?:detect-servers|api-probe))\b",
             &low,
             true,
         );
@@ -2602,14 +2603,14 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             );
         }
 
-        // R2: chỉ `test-author` (và `maintainer`) ghi cây test và khóa test-plan; người viết code không tự chấm bài
+        // R2: chỉ `tester` (và `maintainer`) ghi cây test; người viết code không tự chấm bài
         // (đo 19/12: backend sửa `Assert.Equal(110→96)`, làm yếu assert để qua).
         let is_test_file = test_paths.iter().any(|g| glob_matches(g, &rel));
-        if is_test_file && !matches!(resolved.role.as_str(), "test-author" | "maintainer") {
+        if is_test_file && !matches!(resolved.role.as_str(), "tester" | "maintainer") {
             return GuardDecision::deny(
                 "R2-test-write",
                 format!(
-                    "R2-test-write: tệp test `{rel}` thuộc quyền `test-author` (role hiện tại: `{}`). Test sai đặc tả thì dừng và báo `test-spec-conflict` kèm case ID.",
+                    "R2-test-write: tệp test `{rel}` thuộc quyền `tester` (role hiện tại: `{}`). Test sai đặc tả thì dừng và báo `test-spec-conflict` kèm case ID.",
                     resolved.role
                 ),
             );
@@ -2628,9 +2629,9 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                     ),
                 );
             }
-            let is_verifier_e2e = entry.name == "verifier"
+            let is_tester_e2e = entry.name == "tester"
                 && (in_shared || is_verifier_temp_playwright_path(&rel));
-            if entry.kind == "gate" && !is_verifier_e2e {
+            if entry.kind == "gate" && !is_tester_e2e {
                 return GuardDecision::deny(
                     "R4-outside-write-path",
                     format!(
@@ -2640,7 +2641,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 );
             }
             if !in_shared
-                && !is_verifier_e2e
+                && !is_tester_e2e
                 && !entry.write_paths.is_empty()
                 && !entry.write_paths.iter().any(|g| glob_matches(g, &rel))
             {
@@ -2653,7 +2654,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 );
             }
             if !in_shared
-                && !is_verifier_e2e
+                && !is_tester_e2e
                 && !options.slice_allowed_paths.is_empty()
                 && !options.slice_allowed_paths.iter().any(|pat| {
                     let norm_pat = pat.trim().replace('\\', "/");
@@ -2733,12 +2734,12 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
     let lower_eph_body = eph_stripped_body.to_lowercase();
 
     if resolved.inline_clamped
-        && matches!(resolved.base_role.as_str(), "verifier" | "researcher" | "reviewer")
+        && matches!(resolved.base_role.as_str(), "tester" | "researcher" | "reviewer")
     {
         return GuardDecision::deny(
             "R4-gate-readonly-shell",
             format!(
-                "R4-gate-readonly-shell: agent readonly `{}` không được đổi role inline sang `{}`.",
+                "R4-gate-readonly-shell: agent `{}` không được đổi role inline sang `{}`.",
                 resolved.base_role,
                 resolved.inline_role.as_deref().unwrap_or("")
             ),
@@ -2775,7 +2776,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         .collect();
 
     // R1 test-runner BEFORE R2 test-write-shell (narrow pure unit/arch tests allowed for coding specialists/implementer, NEVER readonly gate roles)
-    if !matches!(resolved.role.as_str(), "verifier" | "test-author" | "maintainer") {
+    if !matches!(resolved.role.as_str(), "tester" | "maintainer") {
         let hit = group_matches(&reg_cache, "test_runner", &eph_stripped_quote)
             || shell_c_inner
                 .iter()
@@ -2787,9 +2788,9 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 .groups
                 .get("test_runner")
                 .map(|g| g.deny_message.as_str())
-                .unwrap_or("Chỉ verifier/test-author được chạy test runner");
+                .unwrap_or("Chỉ tester được chạy test runner");
             let hint = if matches!(resolved.role.as_str(), "researcher" | "reviewer") {
-                " Role này không được chạy test; báo Main giao verifier hoặc test-author."
+                " Role này không được chạy test; báo Main giao tester."
             } else {
                 " Chỉ chạy lệnh hẹp: `cogain-fast test-be <csproj> --filter <expr> --no-build` hoặc `vitest run <1 tệp .test.ts>`; không chạy full suite."
             };
@@ -2800,7 +2801,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
     let parsed_clauses = split_shell_clauses(&eph_stripped_body);
 
     // R2 test-write-shell (clause-scoped with fail-closed fallback on parse Err)
-    if !matches!(resolved.role.as_str(), "test-author" | "maintainer") {
+    if !matches!(resolved.role.as_str(), "tester" | "maintainer") {
         let markers = string_list_at(registry, "/enforcement/rules/test_write/shell_path_markers");
         let tokens = string_list_at(registry, "/enforcement/rules/test_write/shell_mutating_tokens");
         let is_ephemeral_test_artifact_only = |clause_low: &str| -> bool {
@@ -2852,7 +2853,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         if let Some(cl) = r2_hit_clause {
             return GuardDecision::deny_clause(
                 "R2-test-write-shell",
-                "R2-test-write-shell: lệnh shell sửa/xóa tệp test phải do `test-author` thực hiện.",
+                "R2-test-write-shell: lệnh shell sửa/xóa tệp test phải do `tester` thực hiện.",
                 cl,
             );
         }
@@ -2970,9 +2971,25 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         return decision;
     }
 
-    // R4 readonly shell gate (verifier cho phép chạy luồng E2E Playwright & thư mục evidence/scratch/tmp)
-    if matches!(resolved.role.as_str(), "verifier" | "researcher" | "reviewer") {
-        if resolved.role == "verifier" && is_verifier_e2e_shell_command(raw_command, &eph_stripped_body) {
+    // R4-architect-no-shell: architect là boss, không có shell/eval (AGY run_command; OMP bash/eval). Dò giao researcher qua task/invoke_subagent.
+    let is_architect_caller = resolved
+        .agent_entry
+        .as_ref()
+        .is_some_and(|e| e.name == "architect")
+        || options
+            .agent_name
+            .as_deref()
+            .is_some_and(|a| a.trim().eq_ignore_ascii_case("architect"));
+    if is_architect_caller && matches!(tool_name, "RunCommand" | "run_command" | "Bash" | "bash" | "Eval" | "eval") {
+        return GuardDecision::deny(
+            "R4-architect-no-shell",
+            "[architect-no-shell] Role `architect` không được tự chạy lệnh shell (`run_command`/`bash`) hay `eval` để dò dữ liệu; hãy giao `researcher` qua `task` (OMP) hoặc `invoke_subagent` (AGY, kèm `Model: \"Gemini Helium (High)\"`). Tự đọc đoạn mã quyết định bằng `read`/`read_file`.",
+        );
+    }
+
+    // R4 readonly shell gate (tester cho phép chạy luồng E2E Playwright & thư mục evidence/scratch/tmp)
+    if matches!(resolved.role.as_str(), "tester" | "researcher" | "reviewer") {
+        if resolved.role == "tester" && is_verifier_e2e_shell_command(raw_command, &eph_stripped_body) {
             return GuardDecision::allow();
         }
         if is_readonly_shell_violation(
@@ -2993,7 +3010,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             return GuardDecision::deny(
                 "R4-gate-readonly-shell",
                 format!(
-                    "R4-gate-readonly-shell: role `{}` chỉ được chạy lệnh read-only.{blocked_head} Đọc DB: `cogain-fast run db query --service <Svc> --sql \"SELECT ...\" --limit 20`; đọc mã: `cogain-fast context <target>`, `rg`, `jq`; lệnh ghi/sửa thì báo Main giao specialist qua `invoke_subagent`.",
+                    "R4-gate-readonly-shell: role `{}` chỉ được chạy lệnh read-only.{blocked_head} Đọc DB: `cogain-fast run db query --service <Svc> --sql \"SELECT ...\" --limit 20`; đọc mã: `cogain-lsp symbols|definition|references`, `rg -n -w <Symbol>`, `jq`; lệnh ghi/sửa thì báo Main giao specialist qua `invoke_subagent`.",
                     resolved.role
                 ),
             );
@@ -3006,7 +3023,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
     {
         return GuardDecision::deny(
             "R10-inline-script",
-            "Không dùng `node -e`/`python3 -c` (hay `python3 - <<EOF`) để đọc hoặc lọc tệp. Đọc mã: tool đọc native (`read_file`/`read`); lọc JSON/log: `jq`/`rg`; ai gọi/định nghĩa: `cogain-lsp`/`cogain-fast slice`; quy mô và test liên quan: `cogain-fast context`. Bảng đầy đủ ở AGENTS.md.",
+            "Không dùng `node -e`/`python3 -c` (hay `python3 - <<EOF`) để đọc hoặc lọc tệp. Đọc mã: tool đọc native (`read_file`/`read`); lọc JSON/log: `jq`/`rg`; ai gọi/định nghĩa và quy mô: `cogain-lsp` hoặc `rg -n -w`. Bảng đầy đủ ở AGENTS.md.",
         );
     }
 
@@ -3737,6 +3754,26 @@ mod tests {
             }), &be_opts);
             assert_eq!(d.rule_id.as_deref(), Some("R2-test-write"), "{tool} {path}");
         }
+        let tester_opts = GuardOptions {
+            root: Some(root.clone()),
+            sandbox: true,
+            agent_name: Some("tester".to_string()),
+            check_fs: false,
+            ..Default::default()
+        };
+        assert!(!evaluate_boundary_payload(&json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": "backend/tests/Excel.UnitTests/FooTests.cs", "new_content": "class FooTests {}" }
+        }), &tester_opts).blocked);
+        assert!(!evaluate_boundary_payload(&json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "node .agent/skills/playwright-skill/ui-probe.cjs --url http://localhost:3004" }
+        }), &tester_opts).blocked);
+        assert!(evaluate_boundary_payload(&json!({
+            "tool_name": "Write",
+            "tool_input": { "file_path": "backend/src/Foo.cs", "new_content": "class Foo {}" }
+        }), &tester_opts).blocked);
+
         let ta_opts = GuardOptions { agent_name: Some("test-author".to_string()), ..be_opts.clone() };
         assert!(!evaluate_boundary_payload(&json!({
             "tool_name": "Edit",

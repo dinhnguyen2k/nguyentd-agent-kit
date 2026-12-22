@@ -7,4 +7,4 @@
 
 ## 2. Chống mẫu cần tránh
 - Không sửa chi tiết nội bộ DOM quá mỏng manh; kiểm tra hành vi người dùng nhìn thấy được.
-- Với Cogain local UI gate, luôn dùng `run-ui-gate.cjs` và `drivers/cogain-auth-driver.cjs` (xem `../sub-skills/ui-visual-gate.md`), không ghi file tạm vào cây skill.
+- Với Cogain local UI probe, luôn dùng `ui-probe.cjs` và `drivers/cogain-auth-driver.cjs` (xem `../SKILL.md`), không ghi file tạm vào cây skill.

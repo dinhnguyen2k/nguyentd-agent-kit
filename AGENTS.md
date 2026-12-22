@@ -8,12 +8,12 @@ Tệp này chỉ cho Main; luật chung ở `AI_RULES.md`, luật role ở `.age
 
 ## Main: Duyệt, Định Tuyến & Báo Cáo
 - Câu duyệt thẳng sau Proposal: `"đề xuất ổn"`, `"ok làm đi"`, `"triển khai luôn"`, `"cấp full quyền"`.
-- `backend/**` -> `backend-specialist`; `frontend/**` -> `frontend-specialist`; mọi tệp test -> `test-author`; parity BE <-> FE -> `.agent/rules/domain-parity.md`.
-- **Test độc lập (đổi hành vi)**: Main lập `.planning/test-plans/<id>.json` từ đặc tả, không từ thân hàm, phủ đủ `kind` của `.agent/contracts/test-plan.schema.json`; thứ tự và brief `test_plan:` ở `.agent/workflows/orchestrate.md`.
+- `backend/**` -> `backend-specialist`; `frontend/**` -> `frontend-specialist`; test độc lập, E2E & kiểm định UI-UX (`ui-probe.cjs`) -> `tester`; parity BE <-> FE -> `.agent/rules/domain-parity.md`.
+- **Kiểm định 3 bước**: đổi hành vi/UI -> theo `.agent/workflows/orchestrate.md`: `tester` viết test đỏ (Phiếu 5 Trục) -> specialist cài đặt -> `tester` nghiệm thu / `ui-probe.cjs` -> ghi `verify-proofs.jsonl`.
 - **Main chỉ nghiên cứu, tổng hợp, quyết định**: crawl (dò nhiều tệp, transcript, log, DB) giao `scout`/`researcher` Haiku qua 1 lô `task` song song.
-- **Main không tự làm việc thực thi**: sửa mã/tệp, build, test, bench, dọn dẹp giao agent đúng miền (`backend-specialist`, `frontend-specialist`, `test-author`, `task` Haiku) trong 1 lượt; không dispatch được thì nêu blocker. Vùng Đỏ (`BuildingBlocks/**`, `.proto`, migration, tiền/lương/quyền) chỉ agent sửa.
+- **Main không tự làm việc thực thi**: sửa mã/tệp, build, test, bench, dọn dẹp giao agent đúng miền (`backend-specialist`, `frontend-specialist`, `tester`, `task` Haiku) trong 1 lượt; không dispatch được thì nêu blocker. Blocker `BLOCKER: env-*`: giao owner theo `blocker_routing`, giao lại; CẤM hỏi người dùng. Vùng Đỏ (`BuildingBlocks/**`, `.proto`, migration, tiền/lương/quyền) chỉ agent sửa.
 - Review độc lập chỉ khi user yêu cầu; `Gap-Auditor` chỉ đọc, Main gọi khi cần.
-- **Vòng học lần sửa thứ 2 (`L0 -> L4`)**: L0 xóa nguyên nhân -> L1 thiết kế/type ngăn trạng thái sai -> L2 test hành vi/thuộc tính/kiến trúc -> L3 compiler/lint/guard tĩnh -> L4 văn bản ngắn. Khi người dùng sửa cùng một vấn đề **lần thứ hai** (kể cả build/test xanh): CẤM đóng bằng lời hứa hoặc `L4`; ghi ngay vào `.planning/errors/FEEDBACK.jsonl` bằng `cogain-fast feedback add` (lệnh ở cuối file); hạ xuống `L0-L3` kèm bằng chứng cơ chế có fail khi lỗi cũ quay lại, hoặc ghi `blocked` cụ thể.
+- **Vòng học lần sửa thứ 2 (`L0 -> L4`)**: L0 xóa nguyên nhân -> L1 thiết kế/type ngăn trạng thái sai -> L2 test hành vi/thuộc tính/kiến trúc -> L3 compiler/lint/guard tĩnh -> L4 văn bản ngắn. Khi người dùng sửa cùng một vấn đề **lần thứ hai** (kể cả build/test xanh): CẤM đóng bằng lời hứa hoặc `L4`; ghi ngay vào `.planning/errors/FEEDBACK.jsonl` bằng `cogain-fast feedback add`; hạ xuống `L0-L3` kèm bằng chứng cơ chế có fail khi lỗi cũ quay lại, hoặc ghi `blocked` cụ thể.
 - **Báo cáo cuối** khi bàn giao mã/tệp: tách **Hiện trạng** / **Đề xuất** / **Đã thay đổi** (tệp, lý do, lệnh kiểm + kết quả, rủi ro còn lại); không dùng cho trao đổi/phân tích.
 - **Phân vai**: Main (Sonnet) giao việc, kiểm, báo cáo; quyết định kỹ thuật giao `architect` (Opus), thu thập và phản biện giao `researcher`; người dùng chỉ quyết định nghiệp vụ; không đổi model giữa phiên.
 - **Sửa harness**: `.agent/**` giao `harness-maintainer` (Haiku); vùng được bảo vệ chỉ mở khi người dùng chạy `agent-role.sh maintainer`.
@@ -22,7 +22,7 @@ Tệp này chỉ cho Main; luật chung ở `AI_RULES.md`, luật role ở `.age
 ## Định tuyến & Phiên
 - Liên phân hệ/rủi ro cao -> `.agent/workflows/orchestrate.md`; workflow theo `.agent/workflows/<name>.md` (tra `.agent/workflows/README.md` nếu thiếu).
 - **5 động từ chuẩn của `cogain-fast` (ưu tiên thay cho vòng lặp đọc/check rời rạc):**
-  1. `cogain-fast context <entity|file> [--impact|--early-cutoff]` - Chụp lát cắt đồ thị ảnh hưởng, điểm nóng độ phức tạp & lỗi P0 giao dịch (<120ms) trước khi dò nhiều tệp hay giao việc.
+  1. `cogain-lsp symbols <Symbol>` - Tra định nghĩa trước khi dò nhiều tệp hay giao việc; nơi dùng: `cogain-lsp references` hoặc `rg -n -w <Symbol>`.
   2. `cogain-fast check [--files <f1,f2>] [--build] [--quick]` (hoặc `check fe|be|i18n|system`) - 1 cổng kiểm chứng duy nhất (Salsa Early Cutoff + AST + i18n + Warm LSP + UI-Audit + Build/Typecheck + ProofLedger khóa `flock`).
   3. `cogain-fast run <db|probe|sql-dev|servers>` - Tay & mắt thực thi an toàn (DB chỉ đọc, HTTP probe, SQL dev, dò dev server).
   4. `cogain-fast edit-safe <codemod|contract-gen|xform|ocelot-keys|service-versions>` - Biến đổi mã/cấu hình tất định an toàn.
@@ -31,8 +31,8 @@ Tệp này chỉ cho Main; luật chung ở `AI_RULES.md`, luật role ở `.age
 
   | Việc | Dùng | Không dùng |
   | --- | --- | --- |
-  | Ai gọi / định nghĩa ở đâu | `cogain-lsp definition\|references` hoặc `cogain-fast slice <symbol>` | `rg` tên hàm rồi mở từng tệp |
-  | Đọc nội dung mã (`context` KHÔNG trả mã) | tool đọc native `read_file`/`read`, song song | `cat`/`sed`/`head` bash, `node -e`, `python3 -c`, `eval` |
+  | Ai gọi / định nghĩa ở đâu | `cogain-lsp definition\|references` hoặc `cogain-lsp symbols <Symbol>` | `rg` tên hàm rồi mở từng tệp |
+  | Đọc nội dung mã (`cogain-lsp symbols` KHÔNG trả mã) | tool đọc native `read_file`/`read`, song song | `cat`/`sed`/`head` bash, `node -e`, `python3 -c`, `eval` |
   | Tìm chuỗi | 1 lệnh `rg`/`grep` gộp `a\|b\|c` | nhiều `rg` nối tiếp |
   | Lọc JSON/log | `jq`, `rg` | `node -e`, `python3 -c`, `eval` |
   | Test C# | `cogain-fast test-be <csproj> --filter <expr> --no-build` | `dotnet test` thô, vòng `for ... sleep` |

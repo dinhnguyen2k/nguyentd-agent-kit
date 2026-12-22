@@ -21,9 +21,6 @@ cogain-fast audit-archetype audit --paths frontend/bizdoc/src/routes/_app/foo/ -
 
 # Quét AST UI-UX & khóa token / primitive / chiều ngang UI
 cogain-fast ui-audit --strict frontend/bizdoc/src/routes/_app/foo/
-cogain-fast ui palette --app bizdoc
-cogain-fast ui primitives --category dialog
-cogain-fast ui budget --layout list
 ```
 
 - Khi sửa hàng loạt `loading={*.isFetching}` trên `CustomTable`/`ReportDetailTable` hoặc `meta.sortKey` chết, gọi `[skill:codemod]` thay vì sửa tay.

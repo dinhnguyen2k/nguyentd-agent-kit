@@ -1,6 +1,7 @@
 use crate::common::{resolve_target_root, to_posix_rel, EXIT_OK};
 use crate::dispatch_check::{check_coding_assignment, extract_contract_ref_and_ver};
 use crate::guard::{evaluate_boundary_checks_detailed, GuardOptions};
+use crate::lifecycle::track_subagent_blocker;
 use crate::lifecycle::{
     arm_session_continuation, bind_session_parent, build_changed_lines_map_from_checks,
     check_lsp_circuit, check_subagent_stop_gate, detect_recent_other_sessions,
@@ -54,16 +55,15 @@ fn find_repo_root_from(start: Option<&str>) -> Option<PathBuf> {
 fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
     let n = name.trim().to_ascii_lowercase();
     if !n.is_empty() {
-        if n == "verifier"
+        if n == "tester"
+            || n.starts_with("tester-")
+            || n == "verifier"
             || n.starts_with("verifier-")
             || n.starts_with("ver-")
             || n.starts_with("verify-")
             || (n.starts_with("ver")
                 && n[3..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
-        {
-            return Some("verifier");
-        }
-        if n == "test-author"
+            || n == "test-author"
             || n.starts_with("test-author-")
             || n.starts_with("test-")
             || n.starts_with("tests-")
@@ -72,7 +72,7 @@ fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
             || (n.starts_with("ta")
                 && n[2..].chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-'))
         {
-            return Some("test-author");
+            return Some("tester");
         }
         if n == "researcher"
             || n == "scout"
@@ -120,8 +120,7 @@ fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
         return match &cap[1] {
             "backend-specialist" => Some("backend-specialist"),
             "frontend-specialist" => Some("frontend-specialist"),
-            "test-author" => Some("test-author"),
-            "verifier" => Some("verifier"),
+            "tester" | "test-author" | "verifier" => Some("tester"),
             "researcher" => Some("researcher"),
             "reviewer" | "code-reviewer" => Some("reviewer"),
             _ => None,
@@ -327,7 +326,7 @@ pub(crate) fn infer_subagent_role_from_parent_lines(
                     if tname == "invoke_subagent" && is_known_role(&tn) && !child_cid.is_empty() {
                         let g_content = v.get("content").and_then(|x| x.as_str()).unwrap_or("");
                         if g_content.contains(child_cid) {
-                            return Some(tn);
+                            return Some(canonical_agent_role(&tn).to_string());
                         }
                     }
                 }
@@ -350,16 +349,16 @@ pub(crate) fn infer_subagent_role_from_parent_lines(
         for (tn, pr) in all_invoke_calls.iter().rev() {
             let pr_prefix: String = pr.trim().chars().take(80).collect();
             if pr_prefix == child_prefix {
-                return Some(tn.clone());
+                return Some(canonical_agent_role(tn).to_string());
             }
         }
     }
 
     // Pass 3: nếu đợt invoke_subagent cuối cùng đồng nhất 1 TypeName duy nhất (ví dụ 3 backend-specialist song song)
     if !last_wave_roles.is_empty() {
-        let first = &last_wave_roles[0];
-        if last_wave_roles.iter().all(|r| r == first) {
-            return Some(first.clone());
+        let first = canonical_agent_role(&last_wave_roles[0]);
+        if last_wave_roles.iter().all(|r| canonical_agent_role(r) == first) {
+            return Some(first.to_string());
         }
     }
     None
@@ -439,7 +438,7 @@ fn resolve_agy_conversation_role(root: &Path, conv_id: &str) -> Option<String> {
             if let Some(pcid) = state.get("parentCid").and_then(|v| v.as_str()) {
                 bind_session_parent(root, conv_id, pcid);
             }
-            return Some(cached.to_string());
+            return Some(canonical_agent_role(cached).to_string());
         }
     }
     let home = std::env::var("HOME").ok()?;
@@ -509,14 +508,26 @@ fn record_hook_friction(root: &Path, kind: &str, role: &str, rule_id: &str, targ
 fn is_coding_specialist(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "backend-specialist" | "frontend-specialist" | "test-author" | "harness-maintainer"
+        "backend-specialist"
+            | "frontend-specialist"
+            | "tester"
+            | "test-author"
+            | "harness-maintainer"
     )
+}
+
+fn canonical_agent_role(role: &str) -> &str {
+    match role.to_ascii_lowercase().as_str() {
+        "test-author" | "verifier" => "tester",
+        _ => role,
+    }
 }
 
 fn is_known_role(role: &str) -> bool {
     matches!(
         role.to_ascii_lowercase().as_str(),
         "implementer"
+            | "tester"
             | "test-author"
             | "verifier"
             | "researcher"
@@ -626,6 +637,19 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
         return json!({ "decision": "allow" });
     }
 
+    let conv_id = payload
+        .get("conversationId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let resolve_caller_role = |r: &Path, cid: &str| -> Option<String> {
+        payload
+            .get("agentName")
+            .or_else(|| payload.get("agent_type"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| resolve_agy_conversation_role(r, cid))
+    };
+
     if lower == "invoke_subagent" {
         let ws_mode = args
             .get("workspace")
@@ -645,10 +669,7 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
             .or_else(|| args.get("typeName"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let conv_id = payload
-            .get("conversationId")
-            .and_then(|v| v.as_str())
-            .unwrap_or("default");
+        let conv_id = if conv_id.is_empty() { "default" } else { conv_id };
         let prompt = args
             .get("Prompt")
             .or_else(|| args.get("prompt"))
@@ -670,10 +691,10 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
             .trim();
         if is_known_role(tn)
             && !tn.eq_ignore_ascii_case("architect")
-            && model_arg.eq_ignore_ascii_case("inherit")
+            && !model_arg.to_ascii_lowercase().contains("helium")
         {
             let reason = format!(
-                "Trên AGY, subagent task/gate ('{tn}') phải dùng `Model: \"Gemini Helium (High)\"` (hoặc mức Helium phù hợp) thay vì `\"inherit\"`; chỉ `architect` dùng `\"inherit\"`."
+                "Trên AGY, subagent task/gate ('{tn}') bắt buộc truyền `Model: \"Gemini Helium (High)\"` (hoặc mức Helium phù hợp), không được bỏ trống hay dùng `inherit`/`flash`/`Hydrogen`; chỉ `architect` dùng `\"inherit\"`."
             );
             record_hook_friction(&root, "dispatch-gate-deny", "main", "agy-subagent-helium", tn, &reason);
             return json!({
@@ -769,6 +790,19 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
         return json!({ "decision": "allow" });
     }
 
+    let agent_name = resolve_caller_role(&root, conv_id);
+    let is_architect = agent_name
+        .as_deref()
+        .is_some_and(|r| r.eq_ignore_ascii_case("architect"));
+    if is_architect && matches!(lower.as_str(), "run_command" | "runcommand" | "bash" | "shell" | "exec_command") {
+        let reason = "[architect-no-shell] Role `architect` không được tự chạy lệnh shell (`run_command`) để dò dữ liệu; hãy giao `researcher` qua `invoke_subagent` (kèm `Model: \"Gemini Helium (High)\"`). Tự đọc đoạn mã quyết định bằng `read_file`.".to_string();
+        record_hook_friction(&root, "architect-no-shell-deny", "architect", "R4-architect-no-shell", &tool_name, &reason);
+        return json!({
+            "decision": "deny",
+            "reason": format!("[boundary-guard] {reason}")
+        });
+    }
+
     let base_cwd = cwd_s
         .or(ws_s)
         .map(PathBuf::from)
@@ -777,17 +811,6 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
     if checks.is_empty() {
         return json!({ "decision": "allow" });
     }
-
-    let conv_id = payload
-        .get("conversationId")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let agent_name = payload
-        .get("agentName")
-        .or_else(|| payload.get("agent_type"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .or_else(|| resolve_agy_conversation_role(&root, conv_id));
 
     let opts = GuardOptions {
         root: Some(root),
@@ -860,7 +883,10 @@ fn maybe_record_ui_evidence(root: &Path, session_id: &str, tool_name: &str, args
         .or_else(|| args.get("command"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if !cmd.contains("run-ui-gate.cjs") && !cmd.contains("cogain-browser.cjs") {
+    if !cmd.contains("ui-probe.cjs")
+        && !cmd.contains("run-ui-gate.cjs")
+        && !cmd.contains("cogain-browser.cjs")
+    {
         return;
     }
     let ev_dir = root.join(".agent/reports/ui-evidence");
@@ -870,8 +896,24 @@ fn maybe_record_ui_evidence(root: &Path, session_id: &str, tool_name: &str, args
     let mut paths = Vec::new();
     collect_ui_evidence_json_paths(&ev_dir, 0, &mut paths);
     paths.sort();
-    if !paths.is_empty() {
-        record_session_ui_evidence(root, session_id, &paths);
+    // Ưu tiên telemetry.json nhẹ từ ui-probe.cjs nếu có
+    let telemetry_paths: Vec<String> = paths
+        .iter()
+        .filter(|p| p.ends_with("/telemetry.json") || p.ends_with("\\telemetry.json"))
+        .cloned()
+        .collect();
+    let chosen = if !telemetry_paths.is_empty() {
+        telemetry_paths
+    } else {
+        paths
+    };
+    if !chosen.is_empty() {
+        record_session_ui_evidence(root, session_id, &chosen);
+        if let Ok(proofs) = crate::verification_evidence::validate_ui_probe_evidence(root, &chosen) {
+            for p in proofs {
+                let _ = crate::verification_evidence::append_proof_record(root, &p);
+            }
+        }
     }
 }
 
@@ -1294,6 +1336,33 @@ fn maybe_collect_worktree_wiring_notice(
     }
 }
 
+/// Tên subagent của một lần giao việc (OMP `task` gồm `tasks[]`, AGY `invoke_subagent` dùng `TypeName`, Claude `Task` dùng `subagent_type`).
+fn dispatch_agent_names(tool: &str, args: &Value) -> Vec<String> {
+    if !matches!(tool.to_ascii_lowercase().as_str(), "task" | "invoke_subagent" | "agent") {
+        return Vec::new();
+    }
+    let items: Vec<&Value> = match args.get("tasks").and_then(|v| v.as_array()) {
+        Some(arr) => arr.iter().collect(),
+        None => vec![args],
+    };
+    const KEYS: [&str; 7] = ["agent", "agentType", "agent_type", "subagent_type", "subagentType", "TypeName", "typeName"];
+    items
+        .into_iter()
+        .filter_map(|it| KEYS.iter().find_map(|k| it.get(*k).and_then(|v| v.as_str())))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Notice định tuyến blocker từ kết quả một lần giao subagent; không phải lệnh giao việc thì trả None.
+fn dispatch_blocker_notice(root: &Path, session_id: &str, tool: &str, args: &Value, output: &str) -> Option<String> {
+    let agents = dispatch_agent_names(tool, args);
+    if agents.is_empty() {
+        return None;
+    }
+    track_subagent_blocker(root, session_id, &agents, output)
+}
+
 pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
     let event_name = payload
         .get("hookEventName")
@@ -1337,8 +1406,9 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 {
                     bind_session_parent(&root, child_cid, conv_id);
                     if is_known_role(tn) {
+                        let canonical_tn = canonical_agent_role(&tn.to_ascii_lowercase()).to_string();
                         mutate_agy_conv_state(&root, child_cid, |obj| {
-                            obj.insert("role".to_string(), json!(tn));
+                            obj.insert("role".to_string(), json!(canonical_tn));
                             obj.insert("parentCid".to_string(), json!(conv_id));
                             obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
                         });
@@ -1398,6 +1468,9 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
             }
             maybe_record_ui_evidence(&root, conv_id, &tool_name, &args);
             let mut notices = Vec::new();
+            if let Some(n) = dispatch_blocker_notice(&root, conv_id, &tool_name, &args, &extract_tool_output_text(payload)) {
+                notices.push(n);
+            }
             if matches!(tool_lower.as_str(), "run_command" | "bash" | "schedule") {
                 let tool_out = extract_tool_output_text(payload);
                 let cmd_opt = args
@@ -1678,7 +1751,16 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 .or_else(|| payload.get("stop_hook_active"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            if let Some(reason) = evaluate_main_stop_gate(&root, conv_id, &txt_owned, active) {
+            let reason = if let Some(sub_role) = resolve_agy_conversation_role(&root, conv_id) {
+                if active {
+                    None
+                } else {
+                    check_subagent_stop_gate(&root, &sub_role, conv_id, &txt_owned)
+                }
+            } else {
+                evaluate_main_stop_gate(&root, conv_id, &txt_owned, active)
+            };
+            if let Some(reason) = reason {
                 json!({ "decision": "continue", "reason": reason })
             } else {
                 json!({})
@@ -1811,6 +1893,9 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
             let (tool_name, args) = extract_agy_tool(payload);
             maybe_record_ui_evidence(&root, session_id, &tool_name, &args);
             let mut notices = Vec::new();
+            if let Some(n) = dispatch_blocker_notice(&root, session_id, &tool_name, &args, &extract_tool_output_text(payload)) {
+                notices.push(n);
+            }
             if tool_name.eq_ignore_ascii_case("Bash") {
                 let outcome = determine_claude_check_outcome(payload);
                 if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
@@ -2119,10 +2204,11 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
             }
             json!({ "ok": true })
         }
-        "architect_search_gate" => {
+        "search_pressure_gate" => {
             let agent = payload.get("agentName").and_then(|v| v.as_str()).unwrap_or("");
             let tool = payload.get("toolName").and_then(|v| v.as_str()).unwrap_or("");
-            match crate::lifecycle::architect_search_gate(&root, sid, agent, tool) {
+            let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
+            match crate::lifecycle::search_pressure_gate(&root, sid, agent, tool, &input) {
                 Some(reason) => json!({ "block": true, "reason": reason }),
                 None => json!({}),
             }
@@ -2195,11 +2281,16 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
             let input = payload.get("input").cloned().unwrap_or_else(|| json!({}));
             let outcome = determine_omp_check_outcome(payload);
             let mut notices = Vec::new();
+            if payload.get("isSub").and_then(|v| v.as_bool()) != Some(true) {
+                let out = payload.get("outputText").and_then(|v| v.as_str()).unwrap_or("");
+                if let Some(n) = dispatch_blocker_notice(&root, sid, tool_name, &input, out) {
+                    notices.push(n);
+                }
+            }
             if let Some(hint) = crate::lifecycle::track_omp_raw_search(&root, sid, tool_name, &input) {
                 notices.push(hint);
             }
-            let agent = payload.get("agentName").and_then(|v| v.as_str()).unwrap_or("");
-            if let Some(nudge) = crate::lifecycle::architect_search_nudge(&root, sid, agent, tool_name) {
+            if let Some(nudge) = crate::lifecycle::search_pressure_nudge(&root, sid) {
                 notices.push(nudge);
             }
             if tool_name == "bash" {
@@ -2410,13 +2501,14 @@ mod tests {
 
     #[test]
     fn infer_role_supports_wave_prefixes_and_role_marker() {
-        assert_eq!(infer_role_from_swarm_name("ta1-e2e", ""), Some("test-author"));
-        assert_eq!(infer_role_from_swarm_name("test-e2e", ""), Some("test-author"));
-        assert_eq!(infer_role_from_swarm_name("ver1-check", ""), Some("verifier"));
+        assert_eq!(infer_role_from_swarm_name("ta1-e2e", ""), Some("tester"));
+        assert_eq!(infer_role_from_swarm_name("test-e2e", ""), Some("tester"));
+        assert_eq!(infer_role_from_swarm_name("ver1-check", ""), Some("tester"));
+        assert_eq!(infer_role_from_swarm_name("tester-1", ""), Some("tester"));
         assert_eq!(infer_role_from_swarm_name("be1-seed", ""), Some("backend-specialist"));
         assert_eq!(infer_role_from_swarm_name("fe2-ui", ""), Some("frontend-specialist"));
         let padded_brief = format!("{}[role: test-author]\nallowed_paths: foo", "a".repeat(300));
-        assert_eq!(infer_role_from_swarm_name("custom-worker", &padded_brief), Some("test-author"));
+        assert_eq!(infer_role_from_swarm_name("custom-worker", &padded_brief), Some("tester"));
     }
 
     #[test]
@@ -2435,7 +2527,7 @@ mod tests {
         fs::write(&path, format!("{line1}\n{line2}\n")).unwrap();
         let resolved = resolve_role_from_transcript_path(&path);
         let _ = fs::remove_file(&path);
-        assert_eq!(resolved, Some(("test-author".to_string(), Some("ta1-e2e".to_string()))));
+        assert_eq!(resolved, Some(("tester".to_string(), Some("ta1-e2e".to_string()))));
     }
 
     #[test]
@@ -2563,6 +2655,149 @@ mod tests {
         }));
         let _ = fs::remove_dir_all(&root);
         assert_eq!(blocked_after_done.get("decision").and_then(|v| v.as_str()), Some("continue"));
+    }
+
+    #[test]
+    fn agy_stop_routes_subagent_to_subagent_gate_without_deadlocking_on_main_feedback() {
+        let root = unique_temp_repo("agy-subagent-stop");
+        let conv = "conv-hm-sub";
+        mutate_agy_conv_state(&root, conv, |obj| {
+            obj.insert("role".to_string(), json!("harness-maintainer"));
+        });
+        fs::create_dir_all(root.join(".planning/errors")).unwrap();
+        fs::write(
+            root.join(".planning/errors/FEEDBACK.jsonl"),
+            serde_json::json!({
+                "v": 1,
+                "id": "FB-20261221-02",
+                "at": "2026-12-21T03:00:00Z",
+                "source": "user-correction",
+                "escaped": true,
+                "repeated": true,
+                "recurrence_key": "audit-finding-needs-repro",
+                "scope": { "paths": [".agent/agents/architect.md"], "archetype": null },
+                "symptom": "Open debt on architect.md",
+                "status": "triaged"
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        crate::lifecycle::record_session_edit(&root, conv, ".agent/agents/architect.md");
+
+        let res = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "Stop",
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": true,
+            "continuationActive": false,
+            "lastAssistantMessage": "Goal: sync\nChecks: cargo test -> pass"
+        }));
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            res.as_object().map(|m| m.is_empty()).unwrap_or(false),
+            "subagent unable to write .planning/ must route to subagent_stop_gate and not deadlock on Main FEEDBACK.jsonl: {res}"
+        );
+    }
+
+    #[test]
+    fn env_blocker_detector_matches_env_class_and_legacy_markers_only() {
+        use crate::lifecycle::detect_env_blocker;
+        assert_eq!(detect_env_blocker("BLOCKER: env-build | tried: x | owner: y").as_deref(), Some("env-build"));
+        assert_eq!(detect_env_blocker("Backend chưa sẵn sàng (needs_build)").as_deref(), Some("env-build"));
+        assert_eq!(detect_env_blocker("BLOCKER: data-seed | tried: x").as_deref(), Some("data-seed"));
+        assert_eq!(detect_env_blocker("BLOCKER: business | cần chốt công thức lương"), None);
+        assert_eq!(detect_env_blocker("BLOCKER: red-zone | migration"), None);
+        assert_eq!(detect_env_blocker("```\nneeds_build\n```\nPASS 5/5"), None);
+        assert_eq!(detect_env_blocker("PASS 5/5 không có blocker"), None);
+    }
+
+    #[test]
+    fn omp_env_blocker_blocks_main_stop_until_blocked_agent_is_redispatched() {
+        let root = unique_temp_repo("env-blocker-omp");
+        let sid = "omp-env-blocker";
+        let cwd = root.to_string_lossy().to_string();
+        let report = evaluate_omp_lifecycle(&json!({
+            "op": "tool_result", "cwd": cwd, "sessionId": sid, "isSub": false,
+            "toolName": "task", "input": { "agent": "tester", "task": "ui-probe" },
+            "outputText": "Backend chưa sẵn sàng (needs_build). BLOCKER: env-build | tried: ui-probe --ensure-stack | owner: backend-specialist"
+        }));
+        let notices = report.get("notices").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        assert!(notices.iter().any(|n| n.as_str().is_some_and(|s| s.contains("[BLOCKER-ROUTE]"))), "{report}");
+
+        let hoi = "Hộp thư Quyết định: (1) chạy build (2) bỏ qua";
+        let blocked = evaluate_main_stop_gate(&root, sid, hoi, false);
+        assert!(blocked.as_deref().is_some_and(|r| r.contains("[BLOCKER-ROUTE]")), "{blocked:?}");
+
+        let _ = evaluate_omp_lifecycle(&json!({
+            "op": "tool_result", "cwd": cwd, "sessionId": sid, "isSub": false,
+            "toolName": "task", "input": { "agent": "backend-specialist" }, "outputText": "Build OK"
+        }));
+        assert!(evaluate_main_stop_gate(&root, sid, hoi, false).is_some(), "owner xong nhưng tester chưa giao lại");
+
+        let _ = evaluate_omp_lifecycle(&json!({
+            "op": "tool_result", "cwd": cwd, "sessionId": sid, "isSub": false,
+            "toolName": "task", "input": { "agent": "tester" }, "outputText": "PASS 5/5"
+        }));
+        assert_eq!(evaluate_main_stop_gate(&root, sid, "Đã xong", false), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn env_blocker_stop_gate_is_bounded_and_ignores_business_and_non_dispatch() {
+        let root = unique_temp_repo("env-blocker-bounds");
+        let cwd = root.to_string_lossy().to_string();
+        let _ = evaluate_omp_lifecycle(&json!({
+            "op": "tool_result", "cwd": cwd, "sessionId": "bounded", "isSub": false,
+            "toolName": "task", "input": { "agent": "tester" }, "outputText": "BLOCKER: permission | tried: x"
+        }));
+        for _ in 0..3 {
+            assert!(evaluate_main_stop_gate(&root, "bounded", "x", false).is_some());
+        }
+        assert_eq!(evaluate_main_stop_gate(&root, "bounded", "x", false), None, "phải nhường sau 3 lần chặn");
+
+        let _ = evaluate_omp_lifecycle(&json!({
+            "op": "tool_result", "cwd": cwd, "sessionId": "business", "isSub": false,
+            "toolName": "task", "input": { "agent": "tester" }, "outputText": "BLOCKER: business | công thức lương"
+        }));
+        assert_eq!(evaluate_main_stop_gate(&root, "business", "Hộp thư Quyết định", false), None);
+
+        let _ = evaluate_omp_lifecycle(&json!({
+            "op": "tool_result", "cwd": cwd, "sessionId": "bash-only", "isSub": false,
+            "toolName": "bash", "input": { "command": "echo needs_build" }, "outputText": "needs_build"
+        }));
+        assert_eq!(evaluate_main_stop_gate(&root, "bash-only", "x", false), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn claude_and_agy_env_blocker_block_their_main_stop() {
+        let root = unique_temp_repo("env-blocker-runtimes");
+        let cwd = root.to_string_lossy().to_string();
+        let _ = evaluate_claude_hook(&json!({
+            "hook_event_name": "PostToolUse", "cwd": cwd, "session_id": "claude-env",
+            "tool_name": "Task", "tool_input": { "subagent_type": "tester" },
+            "tool_response": "BLOCKER: env-stack | tried: ui-probe --ensure-stack"
+        }));
+        let claude = evaluate_claude_hook(&json!({
+            "hook_event_name": "Stop", "cwd": cwd, "session_id": "claude-env",
+            "stop_hook_active": false, "last_assistant_message": "Chọn 1 hoặc 2"
+        }));
+        assert_eq!(claude.get("decision").and_then(|v| v.as_str()), Some("block"), "{claude}");
+
+        let _ = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "PostToolUse", "cwd": cwd, "conversationId": "agy-env",
+            "toolCall": { "name": "invoke_subagent", "args": { "TypeName": "tester" } },
+            "tool_result": "Backend chưa sẵn sàng (needs_build)"
+        }));
+        let agy = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "Stop", "cwd": cwd, "conversationId": "agy-env",
+            "terminationReason": "NO_TOOL_CALL", "fullyIdle": true, "continuationActive": false,
+            "lastAssistantMessage": "Chọn 1 hoặc 2"
+        }));
+        assert_eq!(agy.get("decision").and_then(|v| v.as_str()), Some("continue"), "{agy}");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2868,6 +3103,7 @@ mod tests {
                 "name": "invoke_subagent",
                 "args": {
                     "TypeName": "backend-specialist",
+                    "Model": "Gemini Helium (High)",
                     "Role": "HR Builder",
                     "Prompt": "Sửa HR service giúp tôi"
                 }
@@ -2882,6 +3118,7 @@ mod tests {
                 "name": "invoke_subagent",
                 "args": {
                     "TypeName": "backend-specialist",
+                    "Model": "Gemini Helium (High)",
                     "Role": "HR Builder",
                     "Prompt": "allowed_paths: backend/src/Services/HR/**\nacceptance: fast-build HR.API.csproj pass\ntest_plan: none - chỉ đổi log, không đổi hành vi"
                 }
@@ -2902,7 +3139,7 @@ mod tests {
         }));
         assert_eq!(
             resolve_agy_conversation_role(&root, "child-ta-001").as_deref(),
-            Some("test-author")
+            Some("tester")
         );
         crate::lifecycle::record_session_edit(&root, "child-ta-001", "backend/tests/SampleTests.cs");
         let false_warn = crate::lifecycle::detect_recent_other_sessions(&root, "parent-conv", 20 * 60 * 1000, false);
@@ -2929,6 +3166,7 @@ mod tests {
                     "name": "invoke_subagent",
                     "args": {
                         "TypeName": if idx == 1 { "frontend-specialist" } else { "backend-specialist" },
+                        "Model": "Gemini Helium (High)",
                         "Role": "Replay Worker",
                         "Prompt": prompt
                     }
@@ -2970,6 +3208,7 @@ mod tests {
                 "name": "invoke_subagent",
                 "args": {
                     "TypeName": "backend-specialist",
+                    "Model": "Gemini Helium (High)",
                     "Role": "Lazy Worker",
                     "Prompt": "Bất biến cần khóa: giữ nguyên API và chạy bash backend/fast-build.sh HR.API.csproj pass"
                 }
@@ -2985,6 +3224,7 @@ mod tests {
                 "name": "invoke_subagent",
                 "args": {
                     "TypeName": "frontend-specialist",
+                    "Model": "Gemini Helium (High)",
                     "Role": "Lazy Worker",
                     "Prompt": "allowed_paths: frontend/bizdoc/src/App.tsx\nSửa nhanh giao diện giúp tôi nhé"
                 }
@@ -3086,7 +3326,7 @@ mod tests {
         assert_eq!(p2.as_deref(), Some(parent_cid));
         assert_eq!(
             r_ta_inflight.map(|x| x.0).as_deref(),
-            Some("test-author"),
+            Some("tester"),
             "test-author mentioning backend-specialist must NEVER be cross-poisoned"
         );
 
@@ -3097,7 +3337,7 @@ mod tests {
         fs::write(&parent_log, format!("{planner_step}\n{g0}\n{g1}\n{g2}\n")).unwrap();
 
         let (_, r_ta_exact) = resolve_role_and_parent_from_brain(&brain, ta_cid, &ta_log);
-        assert_eq!(r_ta_exact.map(|x| x.0).as_deref(), Some("test-author"));
+        assert_eq!(r_ta_exact.map(|x| x.0).as_deref(), Some("tester"));
 
         assert!(extract_tool_output_text(&json!({
             "tool_result": format!("Created the following subagent: {{\"conversationId\":\"{be_cid}\"}}")
@@ -3272,7 +3512,7 @@ mod tests {
             evaluate_agy_pre(&json!({
                 "cwd": cwd,
                 "conversationId": "agy-audit",
-                "toolCall": { "name": "invoke_subagent", "args": { "TypeName": "reviewer", "Prompt": format!("review {i}") } }
+                "toolCall": { "name": "invoke_subagent", "args": { "TypeName": "reviewer", "Model": "Gemini Helium (High)", "Prompt": format!("review {i}") } }
             }))
         };
         assert_eq!(agy(1)["decision"].as_str(), Some("allow"));
@@ -3360,7 +3600,7 @@ mod tests {
             "conversationId": "c-builtin-1",
             "toolCall": {
                 "name": "invoke_subagent",
-                "args": { "TypeName": "researcher", "Role": "Investigator", "Prompt": "check files" }
+                "args": { "TypeName": "researcher", "Model": "Gemini Helium (High)", "Role": "Investigator", "Prompt": "check files" }
             }
         }));
         assert_eq!(agy_allow["decision"], "allow");
@@ -3410,7 +3650,7 @@ mod tests {
                 "agents": [
                     { "name": "backend-specialist", "write_paths": ["backend/**"], "deny_write_paths": ["backend/**/Migrations/**"] },
                     { "name": "frontend-specialist", "write_paths": ["frontend/**"], "deny_write_paths": ["frontend/**/__tests__/**", "frontend/**/*.test.ts", "frontend/*/e2e/**"] },
-                    { "name": "test-author", "write_paths": ["backend/tests/**", "frontend/**/*.test.ts"], "deny_write_paths": ["backend/src/**"] }
+                    { "name": "tester", "write_paths": ["backend/tests/**", "frontend/**/*.test.ts"], "deny_write_paths": ["backend/src/**"] }
                 ]
             })
             .to_string(),
@@ -3516,28 +3756,8 @@ mod tests {
             "```json\n{\"contract_version\":1,\"task_id\":\"TASK-FE\",\"role\":\"frontend-specialist\",\"scope_files\":[\"frontend/A.tsx\"],\"shared_read_paths\":[],\"allowed_tools\":[\"edit\"],\"expected_checks\":[\"fast-check\"],\"acceptance\":\"ok\",\"verification_mode\":\"verifier-subagent\"}\n```",
         )
         .unwrap();
-        let fe_ok = dispatch(&root, "", "frontend-specialist", "contract_ref: TASK-FE.md\ncontract_version: 1\ntest_plan: none - đổi CSS", None);
+        let fe_ok = dispatch(&root, "", "frontend-specialist", "contract_ref: TASK-FE.md\ncontract_version: 1", None);
         assert!(fe_ok.get("block").is_none(), "{fe_ok}");
-
-        // Người viết code chỉ nhận việc đổi hành vi khi test-author đã khóa test (hoặc pha stub).
-        fs::create_dir_all(root.join(".planning/test-plans")).unwrap();
-        fs::write(
-            root.join(".planning/test-plans/TP-1.json"),
-            r#"{"plan_id":"TP-1","goal":"g","cases":[{"id":"TC-01","kind":"error","given":"a","when":"b","then":"c","then_literals":["c"]}]}"#,
-        )
-        .unwrap();
-        let brief = |extra: &str| format!("# Target\n- backend/src/A.cs\n# Acceptance\n- bash backend/fast-build.sh HR.API.csproj pass\n{extra}");
-        for (extra, needle) in [
-            ("", "thiếu dòng `test_plan:"),
-            ("test_plan: none", "kèm lý do"),
-            ("test_plan: .planning/test-plans/TP-1.json", "Chưa có khóa"),
-            ("test_plan: .planning/test-plans/NONE.json", "Không đọc được plan"),
-        ] {
-            let r = dispatch(&root, "", "backend-specialist", &brief(extra), None);
-            assert!(r["reason"].as_str().unwrap_or("").contains(needle), "{extra} -> {r}");
-        }
-        let stub = dispatch(&root, "", "backend-specialist", &brief("test_plan: .planning/test-plans/TP-1.json\nphase: stub"), None);
-        assert!(stub.get("block").is_none(), "{stub}");
         let owner_mismatch = dispatch(&root, "", "backend-specialist", "contract_ref: TASK-FE.md", None);
         assert!(owner_mismatch["reason"].as_str().unwrap_or("").contains("owner"), "{owner_mismatch}");
         let bad_version = dispatch(&root, "", "frontend-specialist", "contract_ref: TASK-FE.md\ncontract_version: 2", None);
@@ -3554,8 +3774,8 @@ mod tests {
         assert!(cross["reason"].as_str().unwrap_or("").contains("write_paths"), "{cross}");
         let deny = dispatch(&root, "", "backend-specialist", &format!("# Target\n- backend/src/HR/Migrations/**\n{acc}"), None);
         assert!(deny["reason"].as_str().unwrap_or("").contains("deny_write_paths"), "{deny}");
-        let ta = dispatch(&root, "", "test-author", &format!("# Target\n- frontend/bizdoc/src/App.tsx\n{acc}"), None);
-        assert_eq!(ta["block"], true, "test-author không được sửa production: {ta}");
+        let ta = dispatch(&root, "", "tester", &format!("# Target\n- frontend/bizdoc/src/App.tsx\n{acc}"), None);
+        assert_eq!(ta["block"], true, "tester không được sửa production: {ta}");
         let read_ref = dispatch(
             &root,
             "Đọc tham khảo backend/src/Services/Sale/SaleOrderService.cs",
@@ -3581,7 +3801,7 @@ mod tests {
         assert_eq!(fe_test["block"], true, "{fe_test}");
         let brace_cross = dispatch(&root, "", "frontend-specialist", &format!("allowed_paths: {{frontend,backend}}/src/**\n{acc}"), None);
         assert!(brace_cross["reason"].as_str().unwrap_or("").contains("'backend/src/**'"), "{brace_cross}");
-        let deny_glob = dispatch(&root, "", "test-author", &format!("# Target\n- frontend/bizdoc/src/**/*.test.ts\n{acc}"), None);
+        let deny_glob = dispatch(&root, "", "tester", &format!("# Target\n- frontend/bizdoc/src/**/*.test.ts\n{acc}"), None);
         assert!(deny_glob.get("block").is_none(), "{deny_glob}");
         let _ = fs::remove_dir_all(&root);
     }
@@ -3589,23 +3809,47 @@ mod tests {
     #[test]
     fn agy_invoke_subagent_blocks_inherit_on_task_roles_and_allows_helium() {
         let root = unique_temp_repo("agy-helium-model");
-        let denied = evaluate_agy_pre(&json!({
+
+        let missing_model = evaluate_agy_pre(&json!({
             "cwd": root.to_string_lossy(),
             "conversationId": "parent-conv",
             "toolCall": {
                 "name": "invoke_subagent",
                 "args": {
                     "TypeName": "researcher",
-                    "Model": "inherit",
                     "Prompt": "Investigate Foo"
                 }
             }
         }));
-        assert_eq!(denied["decision"].as_str(), Some("deny"), "researcher with inherit must deny: {denied}");
+        assert_eq!(missing_model["decision"].as_str(), Some("deny"), "researcher without Model must deny: {missing_model}");
         assert!(
-            denied["reason"].as_str().unwrap_or("").contains("Gemini Helium (High)"),
-            "deny reason must mention Gemini Helium (High): {denied}"
+            missing_model["reason"].as_str().unwrap_or("").contains("Gemini Helium (High)"),
+            "deny reason must mention Gemini Helium (High): {missing_model}"
         );
+
+        for bad_model in ["", "inherit", "flash", "Gemini Hydrogen (High)"] {
+            let denied = evaluate_agy_pre(&json!({
+                "cwd": root.to_string_lossy(),
+                "conversationId": "parent-conv",
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": "researcher",
+                        "Model": bad_model,
+                        "Prompt": "Investigate Foo"
+                    }
+                }
+            }));
+            assert_eq!(
+                denied["decision"].as_str(),
+                Some("deny"),
+                "researcher with Model={bad_model:?} must deny: {denied}"
+            );
+            assert!(
+                denied["reason"].as_str().unwrap_or("").contains("Gemini Helium (High)"),
+                "deny reason for Model={bad_model:?} must mention Gemini Helium (High): {denied}"
+            );
+        }
 
         let allowed_helium = evaluate_agy_pre(&json!({
             "cwd": root.to_string_lossy(),
@@ -3634,6 +3878,161 @@ mod tests {
             }
         }));
         assert_eq!(allowed_arch["decision"].as_str(), Some("allow"), "architect with inherit must allow: {allowed_arch}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_harness_wiring_does_not_force_flash_or_hydrogen_on_agy_task_roles() {
+        let script_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/install-harness-wiring.sh");
+        let src = fs::read_to_string(&script_path)
+            .expect("install-harness-wiring.sh must be readable from CARGO_MANIFEST_DIR/../..");
+
+        let mut in_model_for = false;
+        let mut agy_task_line = None;
+        for line in src.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("model_for()") {
+                in_model_for = true;
+                continue;
+            }
+            if in_model_for {
+                if trimmed == "}" {
+                    break;
+                }
+                if trimmed.starts_with("agy:research|agy:execute|agy:gate)") {
+                    agy_task_line = Some(trimmed.to_string());
+                }
+            }
+        }
+        let agy_line = agy_task_line.expect("model_for() must contain agy:research|agy:execute|agy:gate branch");
+        let lower = agy_line.to_ascii_lowercase();
+        assert!(
+            !lower.contains("flash") && !lower.contains("hydrogen"),
+            "agy:research|agy:execute|agy:gate must not emit flash or hydrogen: {agy_line}"
+        );
+        assert!(
+            src.contains("if (seen == 2 && m != \"\") print \"model: \" m;"),
+            "with_model() must only print model: line when m != \"\""
+        );
+    }
+
+    #[test]
+    fn agy_pre_blocks_architect_run_command_and_allows_delegation_read_and_design_write() {
+        let root = unique_temp_repo("agy-architect-no-shell");
+        fs::write(
+            root.join(".agent/contracts/agent-registry.json"),
+            serde_json::to_string_pretty(&json!({
+                "version": 3,
+                "agents": [
+                    {
+                        "name": "architect",
+                        "kind": "worker",
+                        "write_paths": [".planning/design/**"],
+                        "deny_write_paths": ["backend/**", "frontend/**"],
+                        "tools": ["Read", "Grep", "Glob", "Bash", "Write", "Task"]
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let conv = "conv-architect-test";
+
+        // 1. architect calling run_command (even first call, or empty command, or bash) -> deny
+        for (tool, args) in [
+            ("run_command", json!({ "CommandLine": "rg foo backend/" })),
+            ("RunCommand", json!({ "CommandLine": "cogain-fast pg-readonly tables --service HR" })),
+            ("bash", json!({ "command": "ls -la" })),
+            ("run_command", json!({})),
+        ] {
+            let res = evaluate_agy_pre(&json!({
+                "cwd": root.to_string_lossy(),
+                "conversationId": conv,
+                "agentName": "architect",
+                "toolCall": { "name": tool, "args": args }
+            }));
+            assert_eq!(
+                res["decision"].as_str(),
+                Some("deny"),
+                "architect calling {tool} must be blocked immediately: {res}"
+            );
+            let reason = res["reason"].as_str().unwrap_or("");
+            assert!(
+                reason.contains("researcher") && reason.contains("invoke_subagent"),
+                "deny reason for {tool} must direct delegation to researcher via invoke_subagent: {reason}"
+            );
+        }
+
+        // 2. architect calling invoke_subagent (researcher with Helium) -> allow
+        let sub_res = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "agentName": "architect",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "researcher",
+                    "Model": "Gemini Helium (High)",
+                    "Prompt": "Thu thập caller cho FooService"
+                }
+            }
+        }));
+        assert_eq!(sub_res["decision"].as_str(), Some("allow"), "architect invoke_subagent researcher must allow: {sub_res}");
+        // Architect không có cổng dò: grep không bị đếm hay chặn (dò giao researcher).
+        for i in 0..20 {
+            let g = evaluate_agy_pre(&json!({
+                "cwd": root.to_string_lossy(),
+                "conversationId": conv,
+                "agentName": "architect",
+                "toolCall": { "name": "grep", "args": { "pattern": "foo" } }
+            }));
+            assert_eq!(g["decision"].as_str(), Some("allow"), "grep #{} must allow: {g}", i + 1);
+        }
+
+        // 3. architect calling read_file -> allow
+        let read_res = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "agentName": "architect",
+            "toolCall": {
+                "name": "read_file",
+                "args": { "Path": root.join("backend/src/Foo.cs").to_string_lossy() }
+            }
+        }));
+        assert_eq!(read_res["decision"].as_str(), Some("allow"), "architect read_file must allow: {read_res}");
+
+        // 4. architect calling write_file in .planning/design/** -> allow
+        let write_design = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "agentName": "architect",
+            "toolCall": {
+                "name": "write_file",
+                "args": {
+                    "Path": root.join(".planning/design/foo-arch.md").to_string_lossy(),
+                    "Content": "# Design\n"
+                }
+            }
+        }));
+        assert_eq!(write_design["decision"].as_str(), Some("allow"), "architect write_file to .planning/design/ must allow: {write_design}");
+
+        // 5. architect calling write_file outside .planning/design/** -> deny
+        let write_code = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": conv,
+            "agentName": "architect",
+            "toolCall": {
+                "name": "write_file",
+                "args": {
+                    "Path": root.join("backend/src/Foo.cs").to_string_lossy(),
+                    "Content": "class Foo {}\n"
+                }
+            }
+        }));
+        assert_eq!(write_code["decision"].as_str(), Some("deny"), "architect write_file to backend/src/ must deny: {write_code}");
+
         let _ = fs::remove_dir_all(&root);
     }
 

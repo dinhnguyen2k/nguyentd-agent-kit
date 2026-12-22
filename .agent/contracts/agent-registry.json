@@ -2,8 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "version": 3,
   "invariants": {
-    "test_authorship_separation": "Creating new test projects/IntegrationTests/E2E specs belongs to `test-author` only (`R2`). Coding specialists (and `task` agents) may run filtered non-DB unit/architecture tests (`dotnet test --filter` on `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 file>`), `Edit` existing in-domain tests broken by the current change, and `Write` narrow regression tests inside existing `*UnitTests` / `Architecture.Tests` / `frontend/<app>/*.test.ts(x)` trees without weakening assertions. Enforced at runtime by `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`, rules R1/R2).",
-    "execution_role_separation": "Agent được phép và nên chạy kiểm tra biên dịch/kiểu/i18n phạm vi hẹp sau khi hoàn tất sửa mã (frontend/fast-check.sh <app> --quick hoặc <app>, cogain-fast check-i18n --baseline HEAD --file ..., backend/fast-build.sh <Svc>.API.csproj, hoặc .agent/scripts/ci-parity.sh cuối đợt). Full test suites/`IntegrationTests`/Playwright vẫn chỉ dành cho verifier/test-author qua luật R1; lệnh DB phá huỷ (R6), ghi DB ngoài dev (R11) và migration thủ công/update-db (R7/R9) vẫn bị chặn."
+    "test_authorship_separation": "Creating new test projects/IntegrationTests/E2E specs belongs to `tester` only (`R2`). Coding specialists (and `task` agents) may run filtered non-DB unit/architecture tests (`dotnet test --filter` on `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 file>`), `Edit` existing in-domain tests broken by the current change, and `Write` narrow regression tests inside existing `*UnitTests` / `Architecture.Tests` / `frontend/<app>/*.test.ts(x)` trees without weakening assertions. Enforced at runtime by `cogain-fast guard` (`.agent/tools/cogain-fast/src/guard.rs`, rules R1/R2).",
+    "execution_role_separation": "Agent được phép và nên chạy kiểm tra biên dịch/kiểu/i18n phạm vi hẹp sau khi hoàn tất sửa mã (frontend/fast-check.sh <app> --quick hoặc <app>, cogain-fast check-i18n --baseline HEAD --file ..., backend/fast-build.sh <Svc>.API.csproj, hoặc .agent/scripts/ci-parity.sh cuối đợt). Full test suites/`IntegrationTests`/Playwright vẫn chỉ dành cho `tester` qua luật R1; lệnh DB phá huỷ (R6), ghi DB ngoài dev (R11) và migration thủ công/update-db (R7/R9) vẫn bị chặn."
   },
   "test_paths": [
     "backend/tests/**",
@@ -34,7 +34,6 @@
     ".agent/harness/codex/hooks.json",
     ".agent/harness/omp/hooks/pre/*.ts",
     ".agent/harness/lsp/*.sh",
-    ".agent/harness/ui-ux/*.sh",
     ".agent/scratch/.runtime/agent-role",
     ".agents/hooks.json",
     ".claude/settings.json",
@@ -104,10 +103,9 @@
           "Bash"
         ],
         "allowed_roles": [
-          "verifier",
-          "test-author"
+          "tester"
         ],
-        "deny_message": "Permission Denied: Running test suites is strictly reserved for 'verifier' and 'test-author'.",
+        "deny_message": "Permission Denied: Running test suites is strictly reserved for 'tester'.",
         "patterns": [
           "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*dotnet\\s+(?:[^;&|\"']+\\s+)?test(?:\\s|[;&|)'\"]|$)",
           "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+|(?:pnpm|npm|yarn)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:exec|dlx)\\s+)?(?:\\./node_modules/\\.bin/)?(?:vitest|jest)(?:\\s|[;&|)'\"]|$)",
@@ -125,7 +123,7 @@
           "Bash"
         ],
         "allowed_roles": [
-          "test-author"
+          "tester"
         ],
         "shell_path_markers": [
           "backend/tests/",
@@ -454,7 +452,7 @@
             ],
             "pattern": "import\\s+\\*\\s+as\\s+\\w+\\s+from\\s+['\"]lucide-react['\"]",
             "message": "Cấm `import * as ... from 'lucide-react'` vì phá tree-shaking Vite; chỉ import đích danh icon cần dùng.",
-            "source_feedback": "ui-review-taxonomy.md §4 & frontend/shared/vite-dev-lucide.ts exemption"
+            "source_feedback": "Phá tree-shaking Vite; frontend/shared/vite-dev-lucide.ts exemption"
           },
           {
             "id": "no-raw-sql-interpolation",
@@ -580,6 +578,14 @@
       }
     }
   },
+  "blocker_routing": {
+    "_doc": "Main định tuyến blocker do subagent báo bằng dòng `BLOCKER: <loại> | tried: ... | owner: ...`. Hook (`[BLOCKER-ROUTE]`, cogain-fast lifecycle) chặn Stop của Main khi chưa giao lại; CẤM hỏi người dùng cho các loại không nằm trong not_automatable.",
+    "env-build": { "owner": ["backend-specialist", "frontend-specialist"], "action": "build dịch vụ/app đúng miền, rồi giao lại agent báo blocker" },
+    "env-stack": { "owner": ["task"], "action": "dựng stack (ví dụ ui-probe --ensure-stack) bằng task Haiku, rồi giao lại agent báo blocker" },
+    "data-seed": { "owner": ["task"], "action": "seed dữ liệu dev theo .agent/rules/dev-data-seed.md, rồi giao lại agent báo blocker" },
+    "permission": { "owner": ["harness-maintainer"], "action": "giao agent có quyền lệnh trong commands.allow; không ai có quyền thì harness-maintainer chỉnh registry" },
+    "not_automatable": ["business", "red-zone"]
+  },
   "command_policy": {
     "note": "Cưỡng chế thật nằm ở enforcement.rules (R1-R7, R9-R11) và permissions trong .claude/settings.json.",
     "build_only": [
@@ -608,11 +614,7 @@
         "Read",
         "Grep",
         "Glob",
-        "Bash",
-        "MCP:ui-ux"
-      ],
-      "skills": [
-        "research"
+        "Bash"
       ],
       "commands": {
         "allow": [
@@ -628,6 +630,7 @@
     },
     {
       "name": "backend-specialist",
+      "omp_tools": ["read", "grep", "glob", "bash", "edit", "write"],
       "profile": ".agent/agents/backend-specialist.md",
       "kind": "worker",
       "write_paths": [
@@ -667,6 +670,7 @@
     },
     {
       "name": "frontend-specialist",
+      "omp_tools": ["read", "grep", "glob", "bash", "edit", "write"],
       "profile": ".agent/agents/frontend-specialist.md",
       "kind": "worker",
       "write_paths": [
@@ -686,8 +690,7 @@
         "Glob",
         "Bash",
         "Edit",
-        "Write",
-        "MCP:ui-ux"
+        "Write"
       ],
       "skills": [
         "frontend-development"
@@ -709,8 +712,9 @@
       "model_tier": "execute"
     },
     {
-      "name": "test-author",
-      "profile": ".agent/agents/test-author.md",
+      "name": "tester",
+      "omp_tools": ["read", "grep", "glob", "bash", "edit", "write"],
+      "profile": ".agent/agents/tester.md",
       "kind": "worker",
       "write_paths": [
         "backend/tests/**",
@@ -733,61 +737,29 @@
         "Write"
       ],
       "skills": [
-        "testing-patterns"
-      ],
-      "commands": {
-        "allow": [
-          "backend/fast-build.sh backend/tests/<Project>",
-          "dotnet test --filter <new tests>",
-          "cogain-fast test-plan lock|check --plan <plan>",
-          "vitest run <file>"
-        ],
-        "deny": [
-          "dotnet test (toàn bộ suite không filter)"
-        ]
-      },
-      "execution_sequencing": "Chỉ được viết/sửa file test song song khi khác đường dẫn; CẤM chạy build/test (fast-build.sh, dotnet test, vitest) đồng thời khi backend-specialist/frontend-specialist đang sửa mã nguồn trên cùng worktree để tránh tranh chấp khóa bin/obj và kết quả test bẩn.",
-      "runtime_registration": "subagent thật: .claude/agents/test-author.md -> ../../.agent/agents/test-author.md",
-      "model_tier": "execute"
-    },
-    {
-      "name": "verifier",
-      "profile": ".agent/agents/verifier.md",
-      "kind": "gate",
-      "write_paths": [],
-      "deny_write_paths": [
-        "backend/**",
-        "frontend/**"
-      ],
-      "tools": [
-        "Read",
-        "Grep",
-        "Glob",
-        "Bash"
-      ],
-      "skills": [
         "testing-patterns",
         "code-reviewer"
       ],
       "commands": {
         "allow": [
+          "backend/fast-build.sh backend/tests/<Project>",
           "dotnet test",
           "dotnet format --verify-no-changes",
           "vitest run",
           "git stash/diff",
-          "node .agent/skills/playwright-skill/run.js (ghi bằng chứng vào .agent/reports/ui-evidence/**, .agent/scratch/**, /tmp/playwright-*)"
+          "node .agent/skills/playwright-skill/ui-probe.cjs (ghi bằng chứng vào .agent/reports/ui-evidence/**, .agent/scratch/**, /tmp/playwright-*)"
         ],
         "deny": [
-          "mọi lệnh ghi vào backend/src/** hoặc frontend/src/**"
+          "mọi lệnh ghi vào backend/src/** hoặc frontend/**/src/** (ngoài tệp test)"
         ]
       },
-      "activation": "A governed task may activate read-only source verification. DO NOT RUN validation commands unless the user explicitly requests the action and scope.",
-      "execution_sequencing": "CẤM gọi song song nhiều verifier chạy ci-parity.sh (đụng ci-parity.lock exit 75) hoặc dotnet test không --no-build (tranh chấp bin/obj). Phải chạy 1 Compile Gate tuần tự trước, sau đó mới fan-out tối đa 2 shard Pure Unit (--no-build --no-restore -nodeReuse:false -- xUnit.MaxParallelThreads=4) và cô lập đúng 1 shard tuần tự cho Testcontainers Postgres (ServiceDesk.IntegrationTests + Excel.UnitTests MasterDataImport, không chạy chồng với tsgo).",
-      "runtime_registration": "subagent thật: .claude/agents/verifier.md -> ../../.agent/agents/verifier.md. Không có Edit/Write ở tầng runtime, đó là ranh giới cứng thật sự.",
+      "execution_sequencing": "CẤM gọi song song nhiều tester chạy ci-parity.sh (đụng ci-parity.lock exit 75) hoặc dotnet test không --no-build (tranh chấp bin/obj). Phải chạy 1 Compile Gate tuần tự trước, sau đó mới fan-out tối đa 2 shard Pure Unit (--no-build --no-restore -nodeReuse:false -- xUnit.MaxParallelThreads=4) và cô lập đúng 1 shard tuần tự cho Testcontainers Postgres (ServiceDesk.IntegrationTests + Excel.UnitTests MasterDataImport, không chạy chồng với tsgo). Không chạy song song với writer trên cùng worktree.",
+      "runtime_registration": "subagent thật: .claude/agents/tester.md -> .agent/agents/tester.md",
       "model_tier": "gate"
     },
     {
       "name": "researcher",
+      "omp_tools": ["read", "grep", "glob", "bash", "web_search", "write"],
       "profile": ".agent/agents/researcher.md",
       "kind": "gate",
       "write_paths": [],
@@ -802,8 +774,7 @@
         "WebSearch",
         "WebFetch",
         "MCP:lsp",
-        "MCP:context7",
-        "MCP:ui-ux"
+        "MCP:context7"
       ],
       "skills": [
         "research"
@@ -821,6 +792,7 @@
     },
     {
       "name": "scout",
+      "omp_tools": ["read", "grep", "glob", "bash", "web_search"],
       "profile": ".agent/agents/scout.md",
       "kind": "gate",
       "write_paths": [],
@@ -835,8 +807,7 @@
         "WebSearch",
         "WebFetch",
         "MCP:lsp",
-        "MCP:context7",
-        "MCP:ui-ux"
+        "MCP:context7"
       ],
       "skills": [
         "research"
@@ -854,6 +825,7 @@
     },
     {
       "name": "reviewer",
+      "omp_tools": ["read", "grep", "glob", "bash"],
       "profile": ".agent/agents/reviewer.md",
       "kind": "gate",
       "write_paths": [],
@@ -865,8 +837,7 @@
         "Read",
         "Grep",
         "Glob",
-        "Bash",
-        "MCP:ui-ux"
+        "Bash"
       ],
       "skills": [
         "code-reviewer"
@@ -884,6 +855,7 @@
     },
     {
       "name": "harness-maintainer",
+      "omp_tools": ["read", "grep", "glob", "bash", "edit", "write"],
       "profile": ".agent/agents/harness-maintainer.md",
       "kind": "worker",
       "write_paths": [
@@ -921,6 +893,7 @@
     },
     {
       "name": "architect",
+      "omp_tools": ["read", "write", "edit", "task", "wait"],
       "profile": ".agent/agents/architect.md",
       "kind": "worker",
       "write_paths": [
@@ -943,13 +916,14 @@
       ],
       "commands": {
         "allow": [
-          "cogain-fast context/slice, rg, git log/show (chỉ đọc)"
+          "OMP: chỉ read/write/edit/task/wait (không bash/grep/glob/eval/web_search/lsp); mọi dò tìm giao researcher qua task"
         ],
         "deny": [
+          "AGY: run_command/shell dò dữ liệu bị PreToolUse chặn ngay từ lệnh đầu (giao researcher qua invoke_subagent)",
           "build, test, sửa mã"
         ]
       },
-      "activation": "Main giao một câu hỏi kỹ thuật/kiến trúc; architect giao researcher thu thập và phản biện, chọn phương án, ghi kết luận vào `.planning/design/<chủ-đề>.md`. Câu hỏi nghiệp vụ trả về Main để hỏi người dùng.",
+      "activation": "Main giao một câu hỏi kỹ thuật/kiến trúc; architect không có công cụ dò dữ liệu (OMP) mà giao researcher thu thập và phản biện qua task/invoke_subagent, chọn phương án, ghi kết luận vào `.planning/design/<chủ-đề>.md`. Câu hỏi nghiệp vụ trả về Main để hỏi người dùng.",
       "model_tier": "deep"
     }
   ]

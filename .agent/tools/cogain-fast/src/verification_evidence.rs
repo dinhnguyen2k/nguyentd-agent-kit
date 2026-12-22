@@ -10,7 +10,7 @@ use std::process::Command;
 const PROOF_SCHEMA_VERSION: u32 = 1;
 const MAX_PROOF_RECORDS: usize = 256;
 
-/// 4 loại bằng chứng kiểm chứng tách biệt hoàn toàn — không bao giờ trộn chung thành 1 cờ `passed: true`.
+/// Các loại bằng chứng kiểm chứng tách biệt hoàn toàn — không bao giờ trộn chung thành 1 cờ `passed: true`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CheckKind {
@@ -22,6 +22,28 @@ pub enum CheckKind {
     Bundle { prod_parity: bool, routes: bool },
     /// Biên dịch target .NET kèm phạm vi dependency.
     BackendCompile,
+    /// Bằng chứng chạy bộ kiểm thử (`dotnet test` / `vitest` / `cargo test` / `playwright test`).
+    TestRun {
+        #[serde(default)]
+        command: String,
+        #[serde(default)]
+        exit_code: i32,
+        #[serde(default)]
+        total_tests: u64,
+        #[serde(default)]
+        test_tree_sha256: String,
+    },
+    /// Bằng chứng kiểm thử giao diện trực quan qua `ui-probe.cjs` (ảnh + `telemetry.json` + `session.webm`).
+    UiProbe {
+        #[serde(default)]
+        exit_code: i32,
+        #[serde(default)]
+        hard_fails: u64,
+        #[serde(default)]
+        telemetry_path: String,
+        #[serde(default)]
+        video_sha256: String,
+    },
 }
 
 /// Trạng thái kết thúc chuẩn hóa — tách biệt hoàn toàn `Task completed` khỏi `Verification passed`.
@@ -99,6 +121,38 @@ pub fn check_kind_satisfies(passed: &CheckKind, required: &CheckKind) -> bool {
             },
         ) => (!*rp || *gp) && (!*rr || *gr),
         (CheckKind::BackendCompile, CheckKind::BackendCompile) => true,
+        (
+            CheckKind::TestRun {
+                exit_code: pe,
+                total_tests: pt,
+                ..
+            },
+            CheckKind::TestRun {
+                exit_code: re,
+                total_tests: rt,
+                ..
+            },
+        ) => *pe == 0 && *pe == *re && *pt >= (*rt).max(1),
+        (
+            CheckKind::UiProbe {
+                exit_code: pe,
+                hard_fails: ph,
+                video_sha256: pv,
+                ..
+            },
+            CheckKind::UiProbe {
+                exit_code: re,
+                hard_fails: rh,
+                video_sha256: rv,
+                ..
+            },
+        ) => {
+            *pe == 0
+                && *pe == *re
+                && *ph <= *rh
+                && !pv.trim().is_empty()
+                && (rv.trim().is_empty() || pv == rv)
+        }
         _ => false,
     }
 }
@@ -376,6 +430,309 @@ pub fn compute_file_hashes(root: &Path, rel_paths: &[String]) -> BTreeMap<String
     map
 }
 
+/// Tính SHA-256 ổn định của các tệp test hiện có (hoặc lệnh test) làm dấu vết `test_tree_sha256`.
+pub fn compute_test_tree_sha256(root: &Path, command: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(command.trim().as_bytes());
+    let mut paths = Vec::new();
+    for sub in ["backend/tests", "frontend"] {
+        let base = root.join(sub);
+        if base.is_dir() {
+            for ent in ignore::WalkBuilder::new(&base)
+                .standard_filters(false)
+                .filter_entry(|e| {
+                    !matches!(
+                        e.file_name().to_str(),
+                        Some("node_modules" | "bin" | "obj" | "dist" | "TestResults" | ".git")
+                    )
+                })
+                .build()
+                .flatten()
+            {
+                let p = ent.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let s = p.to_string_lossy();
+                if sub == "backend/tests"
+                    || s.ends_with(".test.ts")
+                    || s.ends_with(".test.tsx")
+                    || s.ends_with(".spec.ts")
+                    || s.ends_with(".spec.tsx")
+                    || s.contains("/__tests__/")
+                {
+                    if let Ok(rel) = p.strip_prefix(root) {
+                        paths.push(rel.to_string_lossy().replace('\\', "/"));
+                    }
+                }
+            }
+        }
+    }
+    paths.sort();
+    for rel in paths.into_iter().take(500) {
+        hasher.update(b"\n");
+        hasher.update(rel.as_bytes());
+        if let Ok(md) = fs::metadata(root.join(&rel)) {
+            hasher.update(format!(":{}", md.len()).as_bytes());
+        }
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// Ghi nhận bằng chứng `TestRun` vào `verify-proofs.jsonl`.
+pub fn record_test_run_proof(
+    root: &Path,
+    command: &str,
+    exit_code: i32,
+    total_tests: u64,
+    target: &str,
+) -> Result<(), String> {
+    if exit_code != 0 || total_tests == 0 {
+        return Ok(());
+    }
+    let tree_sha = compute_test_tree_sha256(root, command);
+    let rec = ProofRecord::passed(
+        root,
+        CheckKind::TestRun {
+            command: command.trim().to_string(),
+            exit_code,
+            total_tests,
+            test_tree_sha256: tree_sha,
+        },
+        target,
+        "cogain-test-run",
+        BTreeMap::new(),
+        vec![],
+    );
+    append_proof_record(root, &rec)
+}
+
+fn is_valid_png_file(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() < 24 {
+        return false;
+    }
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    bytes.len() >= 24 && bytes[0..8] == [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+}
+
+fn resolve_safe_evidence_asset(
+    root: &Path,
+    base_dir: Option<&Path>,
+    raw_rel: &str,
+) -> Result<std::path::PathBuf, String> {
+    let norm = raw_rel.trim().replace('\\', "/");
+    if norm.is_empty() || norm.starts_with('/') || norm.contains("..") {
+        return Err(format!("Đường dẫn bằng chứng UI không hợp lệ: '{raw_rel}'"));
+    }
+    let cand = if norm.starts_with(".agent/") {
+        root.join(&norm)
+    } else if let Some(b) = base_dir {
+        b.join(&norm)
+    } else {
+        root.join(&norm)
+    };
+    let meta = fs::symlink_metadata(&cand)
+        .map_err(|_| format!("Không tìm thấy tệp bằng chứng UI: '{raw_rel}'"))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("Bằng chứng UI không được là symlink: '{raw_rel}'"));
+    }
+    Ok(cand)
+}
+
+/// Kiểm tra nhanh `telemetry.json` (từ `ui-probe.cjs`) hoặc JSON evidence trong `.agent/reports/ui-evidence/`.
+/// Khi hợp lệ, trả danh sách `ProofRecord` kiểu `UiProbe` tương ứng.
+pub fn validate_ui_probe_evidence(
+    root: &Path,
+    paths: &[String],
+) -> Result<Vec<ProofRecord>, Vec<String>> {
+    if paths.is_empty() {
+        return Err(vec![
+            "Thiếu tệp telemetry.json / bằng chứng UI trong .agent/reports/ui-evidence/."
+                .to_string(),
+        ]);
+    }
+    let mut errors = Vec::new();
+    let mut proofs = Vec::new();
+
+    for raw in paths {
+        let abs = if Path::new(raw).is_absolute() {
+            Path::new(raw).to_path_buf()
+        } else {
+            root.join(raw)
+        };
+        let Ok(txt) = fs::read_to_string(&abs) else {
+            errors.push(format!("Không đọc được tệp bằng chứng UI '{raw}'"));
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
+            errors.push(format!("JSON bằng chứng UI không hợp lệ '{raw}'"));
+            continue;
+        };
+        let Some(obj) = val.as_object() else {
+            errors.push(format!("Bằng chứng UI '{raw}' phải là JSON object"));
+            continue;
+        };
+
+        // Plan file (nếu còn sót) chỉ kiểm tối thiểu, không tính là telemetry đạt
+        if obj.get("kind").and_then(|v| v.as_str()) == Some("plan") {
+            continue;
+        }
+
+        let status = obj
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(status.as_str(), "fail" | "failed" | "error" | "blocked") {
+            errors.push(format!("Bằng chứng UI '{raw}' báo status='{status}'"));
+        }
+
+        let hard_fails = obj
+            .get("hard_fails")
+            .or_else(|| obj.get("hardFails"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if hard_fails > 0 {
+            errors.push(format!("Bằng chứng UI '{raw}' có hard_fails={hard_fails}"));
+        }
+
+        let console_errs = obj
+            .get("console_errors")
+            .or_else(|| val.pointer("/consoleCounts/error"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if console_errs > 0 {
+            errors.push(format!(
+                "Bằng chứng UI '{raw}' có console_errors={console_errs}"
+            ));
+        }
+
+        let page_errs = obj
+            .get("page_errors")
+            .or_else(|| val.pointer("/consoleCounts/pageerror"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if page_errs > 0 {
+            errors.push(format!("Bằng chứng UI '{raw}' có page_errors={page_errs}"));
+        }
+
+        let failed_reqs = obj
+            .get("failed_requests")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if failed_reqs > 0 {
+            errors.push(format!(
+                "Bằng chứng UI '{raw}' có failed_requests={failed_reqs}"
+            ));
+        }
+
+        // Kiểm tra ít nhất 1 ảnh PNG hợp lệ (captures[] hoặc screenshots[])
+        let mut png_ok = false;
+        let base_dir = abs.parent();
+        for arr_key in ["screenshots", "captures"] {
+            if let Some(arr) = obj.get(arr_key).and_then(|v| v.as_array()) {
+                for item in arr {
+                    let spath = item
+                        .as_str()
+                        .or_else(|| item.get("path").and_then(|v| v.as_str()))
+                        .or_else(|| item.get("screenshot").and_then(|v| v.as_str()))
+                        .unwrap_or("");
+                    if spath.is_empty() {
+                        continue;
+                    }
+                    match resolve_safe_evidence_asset(root, base_dir, spath) {
+                        Ok(p) if is_valid_png_file(&p) => png_ok = true,
+                        Ok(_) => errors.push(format!("Ảnh PNG hỏng hoặc không hợp lệ: '{spath}'")),
+                        Err(e) => errors.push(e),
+                    }
+                }
+            }
+        }
+        if !png_ok {
+            errors.push(format!(
+                "Bằng chứng UI '{raw}' chưa có ảnh chụp màn hình PNG hợp lệ"
+            ));
+        }
+
+        // Video đối soát (.webm)
+        let vid_rel = obj
+            .get("video")
+            .and_then(|v| v.as_str())
+            .or_else(|| val.pointer("/video/path").and_then(|v| v.as_str()))
+            .or_else(|| obj.get("video_path").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        let mut vid_sha = obj
+            .get("video_sha256")
+            .and_then(|v| v.as_str())
+            .or_else(|| val.pointer("/video/sha256").and_then(|v| v.as_str()))
+            .unwrap_or("")
+            .to_string();
+        if vid_rel.is_empty() {
+            errors.push(format!(
+                "Bằng chứng UI '{raw}' thiếu video đối soát (.webm)"
+            ));
+        } else {
+            match resolve_safe_evidence_asset(root, base_dir, vid_rel) {
+                Ok(vp) => {
+                    let actual_sha = sha256_file_hex(&vp).unwrap_or_default();
+                    if actual_sha.is_empty() {
+                        errors.push(format!("Video UI rỗng hoặc không đọc được: '{vid_rel}'"));
+                    } else if !vid_sha.is_empty() && vid_sha != actual_sha {
+                        errors.push(format!(
+                            "SHA-256 video UI không khớp cho '{vid_rel}' (expected {vid_sha}, got {actual_sha})"
+                        ));
+                    } else if vid_sha.is_empty() {
+                        vid_sha = actual_sha;
+                    }
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+
+        let rel_telemetry = crate::common::to_posix_rel(root, &abs);
+        let exit_code = obj
+            .get("exit_code")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        if exit_code != 0 {
+            errors.push(format!(
+                "Bằng chứng UI '{raw}' có exit_code={exit_code}"
+            ));
+        }
+        if errors.is_empty() {
+            proofs.push(ProofRecord::passed(
+                root,
+                CheckKind::UiProbe {
+                    exit_code,
+                    hard_fails,
+                    telemetry_path: rel_telemetry.clone(),
+                    video_sha256: vid_sha,
+                },
+                rel_telemetry,
+                "cogain-ui-probe",
+                BTreeMap::new(),
+                vec![],
+            ));
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    if proofs.is_empty() {
+        return Err(vec![
+            "Không tìm thấy bản ghi telemetry.json hợp lệ trong .agent/reports/ui-evidence/."
+                .to_string(),
+        ]);
+    }
+    Ok(proofs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,6 +968,97 @@ mod tests {
         );
         append_proof_record(&tmp, &proj).unwrap();
         assert!(file_verified_by_proof_ledger(&tmp, rel, ts));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn inv_test_run_and_ui_probe_proof_records_and_telemetry_validation() {
+        let tmp = unique_tmp_dir("ui-probe-proof");
+        let ev_dir = tmp.join(".agent/reports/ui-evidence/demo");
+        fs::create_dir_all(&ev_dir).unwrap();
+
+        let png = ev_dir.join("desktop.png");
+        let mut png_bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        png_bytes.extend_from_slice(&[0u8; 32]);
+        fs::write(&png, &png_bytes).unwrap();
+
+        let webm = ev_dir.join("session.webm");
+        fs::write(&webm, b"\x1a\x45\xdf\xa3demo-webm-payload").unwrap();
+        let vid_sha = sha256_file_hex(&webm).unwrap();
+
+        let tel_rel = ".agent/reports/ui-evidence/demo/telemetry.json";
+        fs::write(
+            tmp.join(tel_rel),
+            serde_json::json!({
+                "status": "ok",
+                "exit_code": 0,
+                "hard_fails": 0,
+                "console_errors": 0,
+                "page_errors": 0,
+                "failed_requests": 0,
+                "screenshots": ["desktop.png"],
+                "video": { "path": "session.webm", "sha256": vid_sha }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let proofs = validate_ui_probe_evidence(&tmp, &[tel_rel.to_string()]).unwrap();
+        assert_eq!(proofs.len(), 1);
+        append_proof_record(&tmp, &proofs[0]).unwrap();
+        record_test_run_proof(&tmp, "dotnet test --filter LeaveTests", 0, 12, "HR.UnitTests").unwrap();
+
+        let loaded = load_proof_records(&tmp);
+        assert_eq!(loaded.len(), 2);
+        assert!(check_kind_satisfies(
+            &loaded[0].kind,
+            &CheckKind::UiProbe {
+                exit_code: 0,
+                hard_fails: 0,
+                telemetry_path: tel_rel.to_string(),
+                video_sha256: String::new(),
+            }
+        ));
+        assert!(check_kind_satisfies(
+            &loaded[1].kind,
+            &CheckKind::TestRun {
+                command: String::new(),
+                exit_code: 0,
+                total_tests: 1,
+                test_tree_sha256: String::new(),
+            }
+        ));
+        // 0 tests executed must NOT satisfy TestRun
+        assert!(!check_kind_satisfies(
+            &CheckKind::TestRun {
+                command: "dotnet test".into(),
+                exit_code: 0,
+                total_tests: 0,
+                test_tree_sha256: "abc".into(),
+            },
+            &CheckKind::TestRun {
+                command: "dotnet test".into(),
+                exit_code: 0,
+                total_tests: 1,
+                test_tree_sha256: String::new(),
+            }
+        ));
+
+        // Corrupt hard_fails -> rejected
+        fs::write(
+            tmp.join(tel_rel),
+            serde_json::json!({
+                "status": "ok",
+                "exit_code": 0,
+                "hard_fails": 1,
+                "screenshots": ["desktop.png"],
+                "video": { "path": "session.webm" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(validate_ui_probe_evidence(&tmp, &[tel_rel.to_string()]).is_err());
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

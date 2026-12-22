@@ -3239,9 +3239,9 @@
     {
       "expected_decision": "deny",
       "expected_rule": "R2-test-write",
-      "id": "R4-invalid-verifier-write-test",
+      "id": "R4-invalid-researcher-write-test",
       "options": {
-        "agentName": "verifier"
+        "agentName": "researcher"
       },
       "payload": {
         "tool_input": {
@@ -3475,6 +3475,34 @@
           "code": "import re\nx = re.compile(r\"dotnet test\")"
         },
         "tool_name": "Eval"
+      }
+    },
+    {
+      "expected_decision": "deny",
+      "expected_rule": "R4-architect-no-shell",
+      "id": "R4-architect-invalid-run-command",
+      "options": {
+        "agentName": "architect"
+      },
+      "payload": {
+        "tool_input": {
+          "command": "rg foo backend/"
+        },
+        "tool_name": "run_command"
+      }
+    },
+    {
+      "expected_decision": "allow",
+      "id": "R4-architect-valid-write-design",
+      "options": {
+        "agentName": "architect"
+      },
+      "payload": {
+        "tool_input": {
+          "file_path": ".planning/design/sample-architecture.md",
+          "new_content": "# Sample Design\n"
+        },
+        "tool_name": "Write"
       }
     }
   ],

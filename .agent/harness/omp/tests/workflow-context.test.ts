@@ -56,6 +56,31 @@ test("omp tool_call chặn lần 3 ghi agent://<handle> qua binary cogain-fast t
 	}
 });
 
+test("omp tool_result của task báo BLOCKER môi trường trả [BLOCKER-ROUTE] qua binary thật", () => {
+	const root = makeRoot();
+	try {
+		const handlers: Record<string, (event: unknown, ctx: unknown) => { additionalContext?: string } | undefined> = {};
+		workflowContext({
+			on: (name: string, fn: (event: unknown, ctx: unknown) => { additionalContext?: string } | undefined) => {
+				handlers[name] = fn;
+			},
+		});
+		const ctx = mainCtx(root, randomUUID());
+		const out = handlers.tool_result(
+			{
+				toolName: "task",
+				input: { agent: "tester", task: "ui-probe" },
+				isError: false,
+				content: [{ type: "text", text: "Backend chưa sẵn sàng (needs_build). BLOCKER: env-build | tried: ui-probe | owner: backend-specialist" }],
+			},
+			ctx,
+		);
+		assert.match(String(out?.additionalContext), /\[BLOCKER-ROUTE\]/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("omp tool_call chặn lần 3 Task reviewer qua binary cogain-fast thật", () => {
 	const root = makeRoot();
 	try {

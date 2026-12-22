@@ -711,7 +711,7 @@ fn run_callers(root: &Path, symbol: Option<&str>, path_filter: Option<&str>) -> 
         }),
     };
     let Some(sym) = sym_owned.as_deref().filter(|s| !s.is_empty()) else {
-        eprintln!("✖ --mode callers bắt buộc truyền --symbol <Identifier> (hoặc --target <File|Symbol>; khuyến nghị dùng `cogain-fast slice <Symbol>`).");
+        eprintln!("✖ --mode callers bắt buộc truyền --symbol <Identifier> (hoặc --target <File|Symbol>; khuyến nghị dùng `cogain-lsp symbols <Symbol>`).");
         return EXIT_FAIL;
     };
     let effective_path_filter = if inferred_from_file_filter {

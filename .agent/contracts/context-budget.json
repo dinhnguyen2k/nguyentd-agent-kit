@@ -25,13 +25,8 @@
         ".agent/rules/code-style-concise.md"
       ]
     },
-    "verifier": {
-      "file": ".agent/agents/verifier.md",
-      "domain_rule": null,
-      "auto_glob_rules": []
-    },
-    "test-author": {
-      "file": ".agent/agents/test-author.md",
+    "tester": {
+      "file": ".agent/agents/tester.md",
       "domain_rule": null,
       "auto_glob_rules": [
         ".agent/rules/code-style-concise.md"
@@ -70,7 +65,6 @@
   "required_anchors": {
     "AGENTS.md": [
       "tra `.agent/workflows/README.md` nếu thiếu",
-      "[--impact|--early-cutoff]",
       "Salsa Early Cutoff",
       "check fe|be|i18n|system",
       "HTTP probe",
@@ -84,10 +78,10 @@
     ],
     ".agent/rules/GEMINI.md": [
       "Trước khi mở đọc nhiều tệp hoặc giao việc",
-      "Blast-Radius P0"
+      "cogain-lsp symbols <Query>"
     ],
     ".agent/harness/omp/rules/omp-routing.md": [
-      "Blast-Radius P0",
+      "cogain-lsp symbols <Query>",
       "-nodeReuse:false",
       "giao việc"
     ],
@@ -99,7 +93,7 @@
       "LSP: error/timeout -> fast-check"
     ],
     ".agent/harness/omp/agents/researcher.md": [
-      "cogain-fast slice"
+      "cogain-lsp symbols"
     ],
     ".agent/harness/agy/agents/frontend-specialist.md": [
       ">= 3"

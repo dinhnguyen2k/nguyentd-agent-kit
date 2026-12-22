@@ -1,0 +1,19 @@
+[package]
+name = "ui-ux-flow"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Probe primitive @shared/ui qua CDP cho quy trình UI-UX."
+
+# Crate độc lập, không nhập workspace nào phía trên.
+[workspace]
+
+[dependencies]
+serde_json = "=1.0.154"
+headless_chrome = { version = "=1.0.22", default-features = false }
+# Cùng bản headless_chrome đã kéo theo; không thêm crate mới vào cây phụ thuộc.
+base64 = "=0.22.1"
+
+[profile.release]
+opt-level = 2
+debug = false

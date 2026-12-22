@@ -55,6 +55,7 @@ const EXCLUDED_EXACT_OR_PREFIX: &[&str] = &[
     ".agent/workflows/create-mr.md",
     ".agent/workflows/create-tag.md",
     ".agent/skills/playwright-skill/drivers/cogain-auth-driver.cjs",
+    ".agent/skills/playwright-skill/test-ux-metrics.mjs",
     ".agent/skills/playwright-skill/sub-skills/cogain-authenticated-e2e.md",
     ".agent/skills/playwright-skill/features",
     ".agent/skills/playwright-skill/package-lock.json",
@@ -1620,6 +1621,7 @@ mod tests {
         assert!(is_excluded_rel(".agent/tools/fastmut/runner/bin/Release/net8.0/Runner.dll"));
         assert!(is_excluded_rel(".agent/tools/fastmut/runner/obj/Runner.csproj.nuget.dgspec.json"));
         assert!(!is_excluded_rel(".agent/tools/fastmut/Program.cs"));
+        assert!(is_excluded_rel(".agent/skills/playwright-skill/test-ux-metrics.mjs"));
         assert!(text_ext_re().is_match(".agent/tools/fastmut/Program.cs"));
         assert!(text_ext_re().is_match(".agent/tools/fastmut/fastmut.csproj"));
     }

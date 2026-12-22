@@ -2,15 +2,10 @@ use crate::common::{
     redact_secrets, resolve_target_root, to_posix_rel, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK,
     EXIT_POLICY_DENY, SCHEMA_VERSION,
 };
-use crate::ui_audit::{
-    audit_tsx_ux_with_options, calculate_viewport_budget_pub,
-    catalog_ui_primitives_with_query_pub, inspect_app_palette_pub, validate_ux_blueprint_pub,
-};
 use ignore::WalkBuilder;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -525,57 +520,4 @@ pub fn run_spec(args: &[String]) -> i32 {
         );
     }
     if all_ok { EXIT_OK } else { EXIT_FAIL }
-}
-
-pub fn run_ui_mcp(args: &[String]) -> i32 {
-    if has_help(args) {
-        println!("cogain-fast ui-mcp [--root <dir>]");
-        return EXIT_OK;
-    }
-    let root = resolve_target_root(flag_val(args, "--root"))
-        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let tools = json!([
-        { "name": "inspect_app_palette", "description": "Inspect app CSS theme palette", "inputSchema": { "type": "object", "properties": { "app": { "type": "string" } } } },
-        { "name": "catalog_ui_primitives", "description": "Catalog @shared/ui primitives", "inputSchema": { "type": "object", "properties": { "category": { "type": "string" } } } },
-        { "name": "calculate_viewport_budget", "description": "Calculate viewport budget", "inputSchema": { "type": "object" } },
-        { "name": "audit_tsx_ux", "description": "Static AST UX audit on TSX files", "inputSchema": { "type": "object", "properties": { "files": { "type": "array", "items": { "type": "string" } } } } },
-        { "name": "validate_ux_blueprint", "description": "Validate UX blueprint JSON", "inputSchema": { "type": "object" } }
-    ]);
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    for line in stdin.lock().lines().map_while(Result::ok) {
-        let Ok(req) = serde_json::from_str::<Value>(line.trim()) else { continue };
-        let Some(id) = req.get("id").cloned() else { continue };
-        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
-        let resp = match method {
-            "initialize" => json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": "2024-11-05", "capabilities": { "tools": {} }, "serverInfo": { "name": "cogain-ui-mcp", "version": "2.0.0" } } }),
-            "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
-            "tools/list" => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tools } }),
-            "tools/call" => {
-                let tname = req.pointer("/params/name").and_then(|v| v.as_str()).unwrap_or("");
-                let targs = req.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
-                let val = match tname {
-                    "inspect_app_palette" => inspect_app_palette_pub(targs.get("app").and_then(|v| v.as_str()), &root),
-                    "catalog_ui_primitives" => catalog_ui_primitives_with_query_pub(
-                        targs.get("category").and_then(|v| v.as_str()).unwrap_or("all"),
-                        targs.get("query").and_then(|v| v.as_str()),
-                        &root,
-                    ),
-                    "calculate_viewport_budget" => calculate_viewport_budget_pub(&targs, &root),
-                    "validate_ux_blueprint" => validate_ux_blueprint_pub(Some(&targs), &root),
-                    "audit_tsx_ux" => {
-                        let files: Vec<String> = targs.get("files").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-                        audit_tsx_ux_with_options(&root, &files, None, false, 30)
-                    }
-                    _ => json!({ "error": format!("Unknown tool: {tname}") }),
-                };
-                json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": serde_json::to_string_pretty(&val).unwrap() }], "isError": false } })
-            }
-            _ => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } }),
-        };
-        let _ = writeln!(out, "{}", serde_json::to_string(&resp).unwrap());
-        let _ = out.flush();
-    }
-    EXIT_OK
 }

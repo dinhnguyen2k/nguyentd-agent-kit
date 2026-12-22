@@ -79,5 +79,5 @@ pg_target pg-readonly query --env-pg --json \
 
 - DB preuat (`*_preuat`), uat (`*_uat`), mtuat (`*_mtuat`), staging, production (cụm `pg-uat`, biến `DB_*_UAT`) chỉ được đọc bằng `select`.
 - Cấm mọi câu ghi (`insert`, `update ... set`, `delete`, `truncate`, `drop`, `alter`, `create`, `grant`, `copy ... from`), chạy file SQL (`psql -f`, `\i`), `pg_restore`, `dotnet ef database update`, `update-db` hay EF bundle trên các DB đó; việc này do người dùng tự làm qua pipeline.
-- Cưỡng chế bằng hook: luật `R11-db-nondev-write` trong `.agent/contracts/agent-registry.json` (`enforcement.rules.db_nondev_write`), chạy qua `cogain-fast` cho mọi lệnh shell và mã eval có gọi tiến trình con; không role nào được miễn.
+- Cưỡng chế bằng hook: luật `R11-db-nondev-write` trong `.agent/contracts/agent-registry.json` (`enforcement.rules.db_nondev_write`), chạy qua `cogain-fast` cho lệnh shell và mã eval có gọi tiến trình con (khớp regex, không phải trình phân tích shell đầy đủ); không role nào được miễn.
 - Hook chỉ nhận diện qua tên DB/host xuất hiện trong lệnh; không được lách bằng cách giấu tên DB vào biến dựng động hay file cấu hình riêng.

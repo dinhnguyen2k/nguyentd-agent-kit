@@ -613,6 +613,28 @@ mod common_tests {
     }
 
     #[test]
+    fn lock_second_acquirer_returns_err_within_bound_instead_of_hanging() {
+        let dir = std::env::temp_dir().join(format!("cogain-lock-bound-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let lock_file = dir.join("bound.lock");
+        let held = acquire_file_lock(&lock_file, 300, 10_000).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lp = lock_file.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let r = acquire_file_lock(&lp, 40, 10_000);
+            let _ = tx.send((r.is_err(), started.elapsed()));
+        });
+        let (is_err, elapsed) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("second acquirer hung past its timeout bound");
+        assert!(is_err && elapsed < Duration::from_secs(2), "err={is_err} elapsed={elapsed:?}");
+        drop(held);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn arbitrary_utf8_never_panics_and_locks_reclaim_stale() {
         let sample = "Đơn hàng công trình ệ ă ơ 🚀\nDòng 2: kiểm thử tiếng Việt";
         for offset in 0..=(sample.len() + 8) {

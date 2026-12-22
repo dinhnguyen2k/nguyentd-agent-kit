@@ -84,7 +84,7 @@ Tracked in `.agent/contracts/context-budget.json`; run `cogain-fast report-conte
 | Cross-service / cross-app contract | Domain specialist; `orchestrator` coordinates |
 
 Specialists load one baseline router plus 1-2 decision skills.
-Under `X-Ray Single-Wave` (`research`), Main runs `cogain-fast slice <target>` (or `inventory`) first:
+Under `X-Ray Single-Wave` (`research`), Main runs `cogain-lsp symbols <Query>` (or `inventory`) first:
 - `<= 8` files / `<= 2,500` lines: Main reads directly (`0` subagents).
 - `> 2,500` lines: Main dispatches `2-3` `researcher` workers along `Disjoint Shards` with zero duplicate reads and `<= 4` tool turns per investigator.
 
@@ -121,7 +121,7 @@ New harness profiles take effect only in a new session.
 ## Core Runtime Tooling
 
 - **`cogain-fast`** (`.agent/tools/cogain-fast/`), unified Rust runtime with 5 canonical verbs:
-  - `context`: Blast-Radius P0, X-Ray `slice`, `why`, `inventory`, `--early-cutoff`.
+  - `cogain-lsp symbols`: định nghĩa symbol; `context`: `--early-cutoff`, `graph`, `keys`, `debt`, `why`, `hooks`, `inventory`; `check --files`: lỗi tĩnh tệp đổi.
   - `check`: Salsa Early Cutoff interface hashing, AST ratchets, i18n, Warm LSP, UI-Audit, narrow build/typecheck, `flock`-locked `ProofLedger`.
   - `run`: Read-only DB queries, HTTP probes, dev SQL, dev-server checks.
   - `edit-safe`: Deterministic `codemod`, `contract-gen`, `xform`, `ocelot-keys`, `service-versions`.

@@ -1,6 +1,6 @@
 ---
 name: e2e
-description: Quy trình E2E Playwright tự động trọn vòng đời (Preflight - Build qua verifier nếu cũ - Khởi chạy BE an toàn & FE - Chạy Playwright quay video - Dọn sạch tiến trình tự tạo).
+description: Quy trình E2E Playwright tự động trọn vòng đời (Preflight - Build qua tester nếu cũ - Khởi chạy BE an toàn & FE - Chạy Playwright quay video - Dọn sạch tiến trình tự tạo).
 ---
 
 # /e2e - Quy Trình Chạy E2E Playwright Tự Động Và Sạch
@@ -26,7 +26,7 @@ Không dừng phiên để báo "BE chưa chạy" hoặc "FE chưa chạy" khi c
    - Vẫn giữ nguyên ranh giới R1/R9: không tự chạy test suite không được giao hay `update-db`.
 3. **Bước 3 - Tự khởi chạy stack cục bộ an toàn và chạy Playwright**:
    - Với kiểm tra nhanh hoặc đo hiệu năng (`probe` / `cdp-perf`): truyền `--ensure-stack` cho `cogain-browser.cjs` (tự bật Aspire với `COGAIN_E2E_SAFE_MODE=1` nếu Backend chưa chạy, và tự bật `pnpm dev --strictPort` nếu Frontend chưa chạy).
-   - Với kiểm định giao diện 2 chặng (`UI Visual Gate`): truyền `--ensure-stack` (hoặc `--start` khi dùng `data.mode: "mock"`) cho `run-ui-gate.cjs capture`, sau đó mở ảnh `.png` và video `session.webm` để chạy `review` độc lập rồi đối chiếu bằng `cogain-fast validate-ui-evidence --root "$PWD"`.
+   - Với kiểm định giao diện (`UI-UX Probe` của `tester`): chạy `node .agent/skills/playwright-skill/ui-probe.cjs` thu đủ 2 ảnh viewport (`1440x900` + `1280x720`, đánh số vùng SoM `[1]..[N]`), `session.webm` và `telemetry.json`; `tester` mở đọc trực tiếp các ảnh `.png` để chấm **3-Second Orientation + 7 trục Principal + PURE 1-2-3** kèm luật chống nói suông và `rejected_hypotheses`.
 4. **Bước 4 - Tự dọn dẹp (`Teardown`)**:
    - Runner tự động dừng đúng các tiến trình Frontend và Backend do chính nó khởi tạo (theo PGID và danh tính PID/startTicks) cả khi thành công, thất bại hay nhận tín hiệu ngắt.
    - Mọi thông tin nhạy cảm trong log đều được che tự động trước khi xuất báo cáo.

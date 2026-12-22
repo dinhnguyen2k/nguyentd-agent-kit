@@ -15,7 +15,7 @@ const PANEL_BOUNDARY_GUARD_REL: &str = ".agent/harness/omp/hooks/pre/boundary-gu
 pub(crate) const PANEL_LOCAL_TOOLS_GUIDE: &str = "\
 Môi trường phản biện CHỈ ĐỌC có NGÂN SÁCH TỐI ĐA 4 LƯỢT TOOL (guard R4/R5 đang bật cứng: cấm ghi/build/test, cấm đọc .env hoặc appsettings*.json; quá ngân sách sẽ dừng cứng).
 Tuyệt đối KHÔNG đọc dò tuần tự từng tệp. Ưu tiên kết luận ngay từ ngữ cảnh đã nạp sẵn hoặc chạy đúng 1-2 lệnh tổng hợp:
-- Lát cắt AST đóng: `cogain-fast slice <target>` (<50ms), `git status --short`, `git diff`, `git log -n 10 --oneline`
+- Tìm định nghĩa/nơi dùng: `cogain-lsp symbols <Query>`, `rg -n -w <Symbol> backend frontend`; `git status --short`, `git diff`, `git log -n 10 --oneline`
 - Warm LSP Daemon: `cogain-lsp symbols <Query>`, `cogain-lsp definition|references|hover <file> <line> <col>`, `cogain-lsp check <files...>`
 - Kiểm kê & phân tích tĩnh: `cogain-fast inventory --mode callers --symbol <Sym>`, `cogain-fast arch-graph`, `cogain-fast query-key-graph`, `cogain-fast check-parity`, `cogain-fast ui-audit`
 - Tìm cấu trúc mã nguồn: dùng tool `ast_grep`; đọc đoạn hẹp bằng `read` có line range; tránh đọc lặp.";

@@ -1,6 +1,6 @@
 ---
 name: frontend-specialist
-description: Worker frontend Cogain cho frontend/**. Viết code production; test (kể cả E2E và suite mới) do test-author viết, specialist chỉ chạy test được phép.
+description: Worker frontend Cogain cho frontend/**. Viết code production; test (kể cả E2E và suite mới) do tester viết, specialist chỉ chạy test được phép.
 advisor: true
 spawns: ""
 autoloadSkills: [frontend-development]

@@ -9,8 +9,8 @@ $ARGUMENTS
 
 Protocol chỉ đọc để đề xuất và phản biện phương án kiến trúc (`AI_RULES.md` §2 & §5 có ưu tiên cao nhất; không sửa mã sản phẩm trừ khi user duyệt triển khai).
 
-## 1. Khảo Sát X-Ray Một Bước (`< 120ms`)
-- Chạy `cogain-fast slice <target>` để nạp trọn lát cắt tệp, lỗi tĩnh `ast-ratchets`, `Split-Brain`, `External Callers` và `Query Keys`; nếu chạm UI bố cục mới, chạy thêm `cogain-fast ui palette|primitives|budget` (hoặc `ui-ux` MCP) và đọc `.agent/skills/frontend-development/references/ux-design-brief.md`.
+## 1. Khảo Sát X-Ray Một Bước
+- Chạy `cogain-lsp symbols <Query>` để tra định nghĩa và caller; `cogain-fast check --files <tệp đổi>` cho lỗi tĩnh `ast-ratchets`, `Split-Brain` và `Query Keys` của tệp đổi; nếu chạm UI bố cục mới, chạy thêm `cogain-fast ui-audit` và đọc `.agent/skills/frontend-development/references/ui-ux/README.md`.
 - Chỉ gọi subagent `researcher` (theo `[skill:research]` `X-Ray Single-Wave`, `<= 4` lượt tool/shard) khi lát cắt `> 2,500` dòng; lát cắt nhỏ Main đọc song song trực tiếp.
 
 ## 2. Dựng 2-3 Phương Án Thực Sự Khác Biệt & Cổng 5 Câu Hỏi

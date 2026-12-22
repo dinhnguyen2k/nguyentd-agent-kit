@@ -441,8 +441,7 @@ pub fn check_coding_assignment(
     context: &str,
     task: &str,
 ) -> Result<(), String> {
-    check_assignment_scope(root, local_root, role, context, task)?;
-    test_plan_gate(root, role, &format!("{context}\n{task}"))
+    check_assignment_scope(root, local_root, role, context, task)
 }
 
 fn check_assignment_scope(
@@ -491,36 +490,13 @@ fn check_assignment_scope(
     scope_verdict(root, role, &paths)
 }
 
-/// Người viết code chỉ nhận việc khi test độc lập đã khóa (`test-author` viết trước), hoặc đang ở pha stub,
-/// hoặc khai rõ không đổi hành vi: `test_plan: none - <lý do>`.
-fn test_plan_gate(root: &Path, role: Option<&str>, text: &str) -> Result<(), String> {
-    static PLAN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^[ \t>*-]*test_plan:[ \t]*(.*?)[ \t]*$").unwrap());
-    static STUB_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^[ \t>*-]*phase:[ \t]*stub\b").unwrap());
-    let Some(role) = role.map(str::to_ascii_lowercase) else { return Ok(()) };
-    if !matches!(role.as_str(), "backend-specialist" | "frontend-specialist") {
-        return Ok(());
-    }
-    let Some(cap) = PLAN_RE.captures(text) else {
-        return Err("Brief cho người viết code thiếu dòng `test_plan: .planning/test-plans/<id>.json` (test do `test-author` viết và khóa trước) hoặc `test_plan: none - <lý do không đổi hành vi>`.".to_string());
-    };
-    let rest = cap[1].trim();
-    if let Some(reason) = rest.replace('`', "").trim().strip_prefix("none") {
-        if reason.trim_start_matches([' ', '-', ':', '(']).trim().chars().count() < 5 {
-            return Err("`test_plan: none` phải kèm lý do vì sao không đổi hành vi (vd `none - đổi tên biến`).".to_string());
-        }
-        return Ok(());
-    }
-    // Chỉ token đầu là đường dẫn plan; phần sau là chú thích.
-    let val = rest.split_whitespace().next().unwrap_or("").trim_matches('`');
-    if STUB_RE.is_match(text) {
-        return crate::test_plan::load_plan(root, val).map(|_| ());
-    }
-    crate::test_plan::require_locked(root, val)
-}
-
 fn scope_verdict(root: &Path, role: Option<&str>, paths: &[String]) -> Result<(), String> {
     let Some(role) = role else {
         return Ok(());
+    };
+    let canonical_role = match role {
+        "test-author" | "verifier" => "tester",
+        other => other,
     };
     let paths = existing_repo_paths(root, paths);
     if paths.is_empty() {
@@ -530,15 +506,15 @@ fn scope_verdict(root: &Path, role: Option<&str>, paths: &[String]) -> Result<()
     if registry.get("agents").is_none() {
         return Ok(());
     }
-    let mut issues: Vec<String> = role_scope_issues(&registry, role, &paths, false).into_iter().map(|(_, m)| m).collect();
-    // Khớp guard R2: cây test chỉ thuộc `test-author`, bất kể deny list của role.
-    if role != "test-author" {
+    let mut issues: Vec<String> = role_scope_issues(&registry, canonical_role, &paths, false).into_iter().map(|(_, m)| m).collect();
+    // Khớp guard R2: cây test chỉ thuộc `tester`, bất kể deny list của role.
+    if canonical_role != "tester" {
         let test_globs = str_list(registry.get("test_paths"));
         issues.extend(
             paths
                 .iter()
                 .filter(|p| test_globs.iter().any(|g| crate::guard::glob_matches(g, p)))
-                .map(|p| format!("'{p}' là tệp test, chỉ `test-author` được ghi.")),
+                .map(|p| format!("'{p}' là tệp test, chỉ `tester` được ghi.")),
         );
     }
     if issues.is_empty() {
@@ -931,7 +907,11 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     if let Some(role_name) = &role {
-        for (rule, message) in role_scope_issues(&registry, role_name, &norm_a, true) {
+        let canonical_role = match role_name.as_str() {
+            "test-author" | "verifier" => "tester",
+            other => other,
+        };
+        for (rule, message) in role_scope_issues(&registry, canonical_role, &norm_a, true) {
             issues.push(json!({ "level": "error", "rule": rule, "message": message }));
         }
     }
@@ -1161,21 +1141,5 @@ mod tests {
     fn readonly_brief_needs_no_target_section() {
         assert!(is_explicit_readonly_brief("Chỉ đọc: audit kiến trúc, không sửa file.\n"));
         assert!(!is_explicit_readonly_brief("Chỉ đọc tham khảo.\n# Target\nbackend/src/A/B.cs\n"));
-    }
-
-    #[test]
-    fn test_plan_token_ignores_trailing_note_and_none_reason_is_read() {
-        let root = Path::new("/nonexistent-root");
-        let err = test_plan_gate(
-            root,
-            Some("backend-specialist"),
-            "test_plan: .planning/test-plans/nope.json (ghi chú dài)\n",
-        )
-        .unwrap_err();
-        assert!(err.contains(".planning/test-plans/nope.json"));
-        assert!(!err.contains("ghi chú"));
-        assert!(test_plan_gate(root, Some("backend-specialist"), "test_plan: none - đổi tên biến\n").is_ok());
-        assert!(test_plan_gate(root, Some("backend-specialist"), "test_plan: `none` - đổi tên biến\n").is_ok());
-        assert!(test_plan_gate(root, Some("backend-specialist"), "test_plan: none - ngắn\n").is_err());
     }
 }

@@ -1,6 +1,6 @@
 ---
 name: backend-specialist
-description: Cogain backend worker for backend/** (.NET 8, EF Core, PostgreSQL, gRPC, API). Writes production code; tests belong to test-author, the specialist only runs the permitted ones.
+description: Cogain backend worker for backend/** (.NET 8, EF Core, PostgreSQL, gRPC, API). Writes production code; independent tests belong to tester, the specialist only runs the permitted ones.
 advisor: true
 spawns: ""
 autoloadSkills: [backend-development, postgresql]

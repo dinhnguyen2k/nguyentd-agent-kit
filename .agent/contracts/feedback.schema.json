@@ -30,7 +30,7 @@
       "additionalProperties": false,
       "required": ["type"],
       "properties": {
-        "type": { "enum": ["elimination", "design", "abstraction", "property-test", "architecture-test", "test-case", "r10", "ui-gate", "cleanup", "exemplar", "skill", "opinion", "rule", "none"] },
+        "type": { "enum": ["elimination", "design", "abstraction", "property-test", "architecture-test", "test-case", "r10", "ui-gate", "cleanup", "exemplar", "skill", "opinion", "rule", "none", "blocked-non-automatable"] },
         "ref": { "type": ["string", "null"] },
         "effectiveness_proof": { "type": ["string", "null"] }
       }
@@ -38,7 +38,7 @@
     "acceptance": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "recurrence_key": { "type": ["string", "null"] },
     "repeated": { "type": "boolean" },
-    "status": { "enum": ["open", "triaged", "approved", "done", "wontfix"] },
+    "status": { "enum": ["open", "triaged", "approved", "done", "wontfix", "blocked-non-automatable"] },
     "closed_at": { "type": ["string", "null"] },
     "errors_ref": { "type": ["string", "null"] },
     "event_ref": { "type": ["string", "null"] }

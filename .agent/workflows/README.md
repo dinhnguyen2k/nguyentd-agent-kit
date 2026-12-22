@@ -6,8 +6,8 @@ Mục tiêu: giúp khám phá workflow khi công cụ không có menu `/` native
 
 Tên role trong workflow là phase responsibility, không tự cấp quyền code cho current agent.
 Mặc định Main discovery, chốt giải pháp, giao agent triển khai và nghiệm thu source theo `AGENTS.md`; Main không tự sửa, build hay test (mọi việc làm do agent đúng miền, giao 1 lần đủ việc; không dispatch được thì báo blocker).
-Runtime agents được đăng ký tại `.agent/contracts/agent-registry.json`: `orchestrator`, `backend-specialist`, `frontend-specialist`, `test-author`, `verifier`, `researcher` và `reviewer`.
-`verifier` và `test-author` là vai trò độc lập có ranh giới cứng (điều phối trực tiếp qua `invoke_subagent`/subagent theo `.agent/harness/README.md`; chỉ dùng `swarm` khi user gọi `/swarm`).
+Runtime agents được đăng ký tại `.agent/contracts/agent-registry.json`: `orchestrator`, `backend-specialist`, `frontend-specialist`, `tester`, `researcher`, `scout`, `reviewer` và `architect`.
+`tester` là vai trò kiểm thử & đánh giá UI-UX độc lập có ranh giới cứng (điều phối trực tiếp qua `invoke_subagent`/subagent theo `.agent/harness/README.md`; chỉ dùng `swarm` khi user gọi `/swarm`).
 Code review qua skill `code-reviewer` hoặc role `reviewer`.
 `AI_RULES.md` quyết định routing và luôn có ưu tiên cao hơn workflow.
 
@@ -31,7 +31,7 @@ Tương đương slash command:
 | ----------------- | ----------------------------------------------------------------------------------------------------- |
 | `brainstorm`      | Bí ý tưởng? Dùng cái này để AI gợi ý theo chuẩn Senior.                                               |
 | `debug`           | Gặp lỗi khó sửa? Soi log, tra `ERRORS.md` và truy vết luồng gọi theo bằng chứng.                     |
-| `e2e`             | Chạy E2E Playwright trọn vòng đời (Preflight - Build qua verifier nếu cũ - Khởi chạy BE an toàn & FE - Quay video - Dọn sạch). |
+| `e2e`             | Chạy E2E Playwright trọn vòng đời (Preflight - Build qua tester nếu cũ - Khởi chạy BE an toàn & FE - Quay video - Dọn sạch). |
 | `health`          | Đánh giá chỉ đọc về độ ổn định lâu dài: điểm nóng, nợ kỹ thuật, lỗi lặp, lộ trình trả nợ.           |
 | `merge-gate`      | Kiểm tra trước merge theo yêu cầu rõ ràng (on-demand): review theo rubric D1-D11, 4 câu hỏi cốt lõi và chạy CI parity khi được cấp quyền. |
 | `orchestrate`     | Route task theo AI_RULES sang backend-specialist, frontend-specialist, hoặc dual-domain flow khi cần. |

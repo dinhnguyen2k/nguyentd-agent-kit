@@ -1,11 +1,11 @@
 ---
 name: playwright-skill
-description: 'Use when testing or automating browser behavior with Playwright, including authenticated Cogain screens, forms, screenshots, responsive checks, CDP performance profiling, and UI visual gates.'
+description: 'Use when testing or automating browser behavior with Playwright, including authenticated Cogain screens, forms, screenshots, responsive checks, CDP performance profiling, and unified UI probes.'
 metadata:
-  version: '5.0.0'
+  version: '6.0.0'
 ---
 
-# Playwright Browser & UI Gate
+# Playwright Browser & Unified UI Probe
 
 Prefer the reusable Cogain CLIs over writing ad-hoc temporary scripts.
 
@@ -13,8 +13,8 @@ Prefer the reusable Cogain CLIs over writing ad-hoc temporary scripts.
 
 Every Playwright verification run MUST record a real `.webm` session video for independent inspection. Reporting "tested with Playwright" or `PASS` without a verifiable video artifact + SHA-256 is prohibited.
 
-1. **`cogain-browser.cjs probe`**: automatically records a `.webm` video (custom `--video <file.webm>` or `.agent/scratch/playwright-videos/<app>-<ts>.webm`) and returns `video: { path, sha256, bytes }`. Attach that exact path + SHA-256 in your report.
-2. **`run-ui-gate.cjs capture` / `review`**: automatically records `<out>/session.webm`, embeds `video: { path: "session.webm", sha256, bytes }` into `evidence.json`, and requires `--video <sha256>` when running `review`. Missing/corrupt video fails `validate-ui-evidence`.
+1. **`ui-probe.cjs`** (preferred unified tester): records `<out>/session.webm` (with SHA-256 + bytes), captures `1440x900` + `1280x720` clean & Set-of-Mark (`-som.png`) screenshots, collects 12 deterministic UX metrics (`<200ms`), monitors HTTP `>=400` / slow APIs / runtime errors, runs 7 non-destructive behavioral probes, and writes `<out>/telemetry.json`.
+2. **`cogain-browser.cjs cdp-perf`**: records a `.webm` video and captures Chrome DevTools Protocol metrics + resource waterfall.
 3. **Custom script fallback (`run.js`)**: must pass `recordVideo: { dir: '.agent/scratch/playwright-videos', size: { width: 1440, height: 900 } }` to `browser.newContext(...)`, keep `const video = page.video()`, call `await context.close()` before `await video.path()`, and cite the saved `.webm` path + SHA-256 in the report.
 
 ## 1A. Seed dữ liệu dev để test chức năng thật
@@ -28,37 +28,31 @@ Every Playwright verification run MUST record a real `.webm` session video for i
 
 ## 2. Reusable CLIs (Prefer These First)
 
-### A. Quick Probe, Server Discovery & Chrome DevTools Performance (`scripts/cogain-browser.cjs`)
+### A. Unified UI Probe (`ui-probe.cjs`)
+```bash
+# Full authenticated UI + behavioral probe on a Cogain route (--ensure-stack starts missing safe-mode BE + FE)
+node .agent/skills/playwright-skill/ui-probe.cjs --app bizdoc --url /sales-order --out .agent/scratch/ui-probe/sales-order --ensure-stack
+
+# Probe static/local URL without auth, or selective probes / custom flow
+node .agent/skills/playwright-skill/ui-probe.cjs --url http://127.0.0.1:4173/preview --out /tmp/probe-out --no-auth --probes keyboard,invalid-submit,filter-f5
+```
+
+### B. Server Discovery & Chrome DevTools Performance (`scripts/cogain-browser.cjs`)
 ```bash
 # Detect running frontend (3001-3007) + backend (/health, /health/ready, freshness)
 node .agent/skills/playwright-skill/scripts/cogain-browser.cjs detect-servers --all --json
 
-# Authenticated probe; --ensure-stack starts missing safe-mode BE + FE and cleans up afterward
-node .agent/skills/playwright-skill/scripts/cogain-browser.cjs probe --app bizdoc --route /sales-order --ensure-stack --ready-selector main --out .agent/scratch/probe.png --video .agent/scratch/probe.webm --json
-
 # Chrome DevTools Protocol (CDP) metrics + resource waterfall; --start starts FE only
 node .agent/skills/playwright-skill/scripts/cogain-browser.cjs cdp-perf --app bizdoc --route /sales-order --start --ready-selector main --video .agent/scratch/perf.webm --json
-
-# Generate a schema-valid UI gate plan.json skeleton
-node .agent/skills/playwright-skill/scripts/cogain-browser.cjs draft-plan --app bizdoc --route /sales-order --source frontend/bizdoc/src/routes/_app/sales-order/index.tsx --out .agent/reports/ui-evidence/my-task/plan.json
 ```
 
-`--start` / `--start-backend` / `--ensure-stack` are opt-in: FE starts via `pnpm dev --host localhost --port <port> --strictPort`, and BE starts via Aspire `LocalOrchestrator` in `COGAIN_E2E_SAFE_MODE=1` (disables rate limiting on `ocelot-api-gw` only; background workers such as outbox, scheduled tasks, Redis TTL, codegen registrar and seeders still run against shared DB/Redis) only when no BE host is already listening. The runner never kills user-owned Aspire or Vite servers and cleans up only its own process groups afterward.
-Browser and UI-gate origins use `http://localhost:<port>`; `detect-servers` probes loopback TCP/HTTP health endpoints.
-Use `--ready-selector` for screen checks and benchmarks so a successful result requires the route's actual content to be visible; wrong destinations, HTTP failures, and visible application/authentication errors fail closed.
-
-### B. Formal UI Evidence Gate (`run-ui-gate.cjs`)
-Follow [UI Visual Gate](./sub-skills/ui-visual-gate.md) for formal evidence capture (screenshots + `session.webm` video) and independent review:
-```bash
-node .agent/skills/playwright-skill/run-ui-gate.cjs capture --plan .agent/reports/ui-evidence/<task>/plan.json --out .agent/reports/ui-evidence/<task> --ensure-stack
-node .agent/skills/playwright-skill/run-ui-gate.cjs review --evidence ... --output ... --reviewer <name> --decision PASS --image <sha256> --video <video-sha256> --signal ...
-```
+`--start` / `--start-backend` / `--ensure-stack` are opt-in: FE starts via `pnpm dev --host localhost --port <port> --strictPort`, and BE starts via Aspire `LocalOrchestrator` in `COGAIN_E2E_SAFE_MODE=1`. The runner never kills user-owned Aspire or Vite servers and cleans up only its own process groups afterward.
 
 ### C. Custom Script Fallback (`run.js`)
-Only when `cogain-browser.cjs` and `run-ui-gate.cjs` cannot express a custom multi-step interaction: write to `/tmp/playwright-test-*.js` (with `recordVideo` enabled in `browser.newContext`) and execute via `node .agent/skills/playwright-skill/run.js /tmp/playwright-test-*.js` (runs in `os.tmpdir()` and cleans up automatically; never writes temp files into `.agent/` and never auto-installs packages).
+Only when `ui-probe.cjs` (`--flow`) and `cogain-browser.cjs` cannot express a custom multi-step interaction: write to `/tmp/playwright-test-*.js` (with `recordVideo` enabled in `browser.newContext`) and execute via `node .agent/skills/playwright-skill/run.js /tmp/playwright-test-*.js`.
 
 ## 3. References & Modules
-- Cogain login & monitor details: tệp nội bộ cogain-authenticated-e2e.md (nằm trong thư mục con của kỹ năng này tại repo dự án, không đồng bộ ra kit chung).
-- User-POV Feature Maps (mẫu hành trình kiểm thử theo góc nhìn người dùng): xem thư mục nội bộ `.agent/skills/playwright-skill/features/` tại repo dự án (không đồng bộ ra kit chung).
+- Deterministic UX metrics & 7 behavioral probes: `./lib/ux-metrics.js`
+- Cogain login & monitor details: `./sub-skills/cogain-authenticated-e2e.md`
+- User-POV Feature Maps: `./features/`
 - E2E coverage strategy & anti-patterns: [E2E Strategy](./references/e2e-strategy.md)
-- Visual gate contract: [UI Visual Gate](./sub-skills/ui-visual-gate.md)

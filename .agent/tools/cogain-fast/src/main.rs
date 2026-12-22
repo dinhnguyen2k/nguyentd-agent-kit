@@ -32,10 +32,11 @@ mod service_versions;
 mod shell_accel;
 mod sync_kit;
 mod sys_tools;
-mod test_plan;
 mod transforms;
 mod ui_audit;
-mod ui_evidence;
+mod ui_ux;
+mod ui_ux_color;
+mod ui_ux_contrast;
 mod validate_system;
 mod verification_evidence;
 
@@ -47,8 +48,7 @@ fn print_help(show_all: bool) {
     println!(
         "cogain-fast - Hệ thống 5 động từ chuyển hóa tất định bằng Rust (oxc AST + Salsa Early Cutoff + Blast-Radius)
 
-5 động từ chuẩn cho LLM (chỉ cần nhớ 5 lệnh này):
-  context <target>    Chụp lát cắt đồ thị ảnh hưởng, điểm nóng độ phức tạp & lỗi P0 giao dịch (<120ms) [--impact | --early-cutoff]
+4 động từ chuẩn cho LLM (chỉ cần nhớ 4 lệnh này):
   check [scope]       1 cổng kiểm chứng duy nhất (Early Cutoff InterfaceHash + AST + i18n + Warm LSP + UI-Audit + Build/Typecheck)
   run <op>            Tay & mắt thực thi an toàn (db | probe | sql-dev | servers | office)
   edit-safe <op>      Biến đổi mã & cấu hình tất định an toàn (codemod | contract-gen | xform | ocelot-keys | service-versions)
@@ -62,13 +62,13 @@ Gõ `cogain-fast --help --all` để xem toàn bộ subcommand nội bộ cho sc
     println!(
         "
 Subcommands nội bộ & tương thích ngược:
-  slice (xray), xform, contract-gen, verify, query-key-graph, hook-debt, arch-graph, docs-sync,
+  xform, contract-gen, verify, query-key-graph, hook-debt, arch-graph, docs-sync,
   codemod, check-parity, inspect-hooks, inventory, why, spec, panel, detect-servers, scan-linq,
-  audit-archetype, ui-audit, check-i18n, check-stealth, local-pre-commit, ui, append-error,
+  audit-archetype, ui-audit, ui-ux, check-i18n, check-stealth, local-pre-commit, ui, append-error,
   feedback, friction, rule-propose, runtime-freshness, summarize-friction, report-context,
   pg-readonly, ocelot-keys, service-versions, pg-dev-exec, check-dispatch, api-probe,
-  prune-state, treehouse, gitlab-mr, gitlab-tag, guard, task-contract, test-plan, dispatch-contract, office,
-  ci-evidence, validate-ui-evidence, ui-mcp, lifecycle, hook, lsp-daemon, lsp-cli, lsp-mcp,
+  prune-state, treehouse, gitlab-mr, gitlab-tag, guard, task-contract, dispatch-contract, office,
+  ci-evidence, lifecycle, hook, lsp-daemon, lsp-cli, lsp-mcp,
   validate-system, bench-static, bench-build, session-bench, sync-kit, sh-accel, check-fe, build-be, test-be,
   daily-report"
     );
@@ -100,10 +100,8 @@ fn main() {
         .unwrap_or("");
     let bin_name = bin_name.strip_suffix(".exe").unwrap_or(bin_name);
     match bin_name {
-        "cogain-ui" => process::exit(ui_audit::run_ui(&args)),
         "cogain-lsp" => process::exit(lsp_daemon::run_cli(&args)),
         "cogain-mcp-bridge" => process::exit(lsp_daemon::run_mcp(&args)),
-        "cogain-ui-mcp" => process::exit(lean_ops::run_ui_mcp(&args)),
         "cogain-hook" => {
             let mut hook_args = args;
             if hook_args.is_empty() {
@@ -137,7 +135,6 @@ fn main() {
         "check" => intel_engine::run_check(&args[1..]),
         "run" => intel_engine::run_runtime_verb(&args[1..]),
         "edit-safe" => intel_engine::run_edit_safe(&args[1..]),
-        "slice" | "xray" => transforms::run_slice(&args[1..]),
         "xform" => transforms::run_xform(&args[1..]),
         "contract-gen" => transforms::run_contract_gen(&args[1..]),
         "verify" => transforms::run_verify(&args[1..]),
@@ -158,10 +155,10 @@ fn main() {
         "scan-linq" => lean_ops::run_scan_linq(&args[1..]),
         "audit-archetype" => lean_ops::run_audit_archetype(&args[1..]),
         "ui-audit" => ui_audit::run(&args[1..]),
+        "ui-ux" => ui_ux::run(&args[1..]),
         "check-i18n" => local_commit::run_i18n(&args[1..]),
         "check-stealth" => local_commit::run_stealth(&args[1..]),
         "local-pre-commit" => local_commit::run_hook(&args[1..]),
-        "ui" => ui_audit::run_ui(&args[1..]),
         "append-error" => error_log::run(&args[1..]),
         "feedback" => error_log::run_feedback(&args[1..]),
         "friction" => ops::run_friction(&args[1..]),
@@ -181,11 +178,8 @@ fn main() {
         "gitlab-tag" => gitlab::run_tag(&args[1..]),
         "guard" => guard::run(&args[1..]),
         "task-contract" => contracts::run_task_contract_cli(&args[1..]),
-        "test-plan" => test_plan::run(&args[1..]),
         "dispatch-contract" => contracts::run_dispatch_contract_cli(&args[1..]),
         "ci-evidence" => contracts::run_ci_evidence(&args[1..]),
-        "validate-ui-evidence" => ui_evidence::run(&args[1..]),
-        "ui-mcp" => lean_ops::run_ui_mcp(&args[1..]),
         "lifecycle" => lifecycle::run(&args[1..]),
         "hook" => hook_runner::run(&args[1..]),
         "lsp-daemon" => lsp_daemon::run_daemon(&args[1..]),

@@ -20,4 +20,5 @@ Chạy cho mọi PR/diff có chạm `frontend/**` trước khi kết luận `APP
 ## 3. Thẩm định Công cụ & Evidence
 
 - [ ] `cogain-fast ui-audit --strict --confirmed-only <changed .tsx>` cho `0` lỗi `[confirmed:broken]` và xử lý các cảnh báo thực chất ở dòng mới sửa.
+- [ ] Mỗi finding UI trích ID `UX-*` kèm số đo hoặc lệnh kiểm; mức nghiêm trọng theo [tester-rubric](../../../frontend-development/references/ui-ux/tester-rubric.md).
 - [ ] Khi user yêu cầu kiểm thử trình duyệt (ON-DEMAND ONLY): đã kiểm tra Visual Gate Playwright (`ui-evidence` bundle + video `.webm` + `dom_metrics` không tràn ngang, `nonGilroyFontCount == 0`, `interactiveNestingCount == 0`).

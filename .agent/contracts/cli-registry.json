@@ -15,7 +15,9 @@
       "id": "pg-readonly",
       "owner_skill": "postgresql",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["pg-readonly"],
+      "args": [
+        "pg-readonly"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -25,7 +27,9 @@
       "id": "pg-dev-exec",
       "owner_skill": "postgresql",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["pg-dev-exec"],
+      "args": [
+        "pg-dev-exec"
+      ],
       "runtime": "bash",
       "mode": "dev-write",
       "standalone_kit": true,
@@ -35,7 +39,9 @@
       "id": "cogain-api",
       "owner_skill": "api-patterns",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["api-probe"],
+      "args": [
+        "api-probe"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -45,7 +51,9 @@
       "id": "append-error",
       "owner_skill": "cogain-agent-gotchas",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["append-error"],
+      "args": [
+        "append-error"
+      ],
       "runtime": "bash",
       "mode": "preview-apply",
       "standalone_kit": true,
@@ -55,7 +63,9 @@
       "id": "runtime-freshness",
       "owner_skill": "performance-profiling",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["runtime-freshness"],
+      "args": [
+        "runtime-freshness"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -65,7 +75,9 @@
       "id": "check-dispatch",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["check-dispatch"],
+      "args": [
+        "check-dispatch"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -75,7 +87,9 @@
       "id": "gitlab-mr",
       "owner_skill": "cogain-gitlab-mr",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["gitlab-mr"],
+      "args": [
+        "gitlab-mr"
+      ],
       "runtime": "bash",
       "mode": "remote-mutation",
       "standalone_kit": false,
@@ -85,20 +99,22 @@
       "id": "gitlab-tag",
       "owner_skill": "cogain-gitlab-mr",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["gitlab-tag"],
+      "args": [
+        "gitlab-tag"
+      ],
       "runtime": "bash",
       "mode": "remote-mutation",
       "standalone_kit": false,
       "help_check": true
     },
     {
-      "id": "playwright-ui-gate",
+      "id": "playwright-ui-probe",
       "owner_skill": "playwright-skill",
-      "entrypoint": ".agent/skills/playwright-skill/run-ui-gate.cjs",
+      "entrypoint": ".agent/skills/playwright-skill/ui-probe.cjs",
       "runtime": "node",
       "mode": "browser-gate",
       "standalone_kit": false,
-      "help_check": true
+      "help_check": false
     },
     {
       "id": "playwright-runner",
@@ -110,20 +126,12 @@
       "help_check": true
     },
     {
-      "id": "slice",
-      "owner_skill": "research",
-      "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["slice"],
-      "runtime": "bash",
-      "mode": "read-only",
-      "standalone_kit": true,
-      "help_check": true
-    },
-    {
       "id": "xform",
       "owner_skill": "codemod",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["xform"],
+      "args": [
+        "xform"
+      ],
       "runtime": "bash",
       "mode": "preview-apply",
       "standalone_kit": true,
@@ -133,7 +141,9 @@
       "id": "contract-gen",
       "owner_skill": "backend-development",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["contract-gen"],
+      "args": [
+        "contract-gen"
+      ],
       "runtime": "bash",
       "mode": "preview-apply",
       "standalone_kit": true,
@@ -143,7 +153,9 @@
       "id": "verify",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["verify"],
+      "args": [
+        "verify"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -153,47 +165,45 @@
       "id": "ship",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["ship"],
+      "args": [
+        "ship"
+      ],
       "runtime": "bash",
       "mode": "local-sync",
       "standalone_kit": false,
       "help_check": true
     },
     {
-      "id": "cogain-ui",
-      "owner_skill": "frontend-development",
-      "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["ui"],
-      "runtime": "bash",
-      "mode": "read-only",
-      "standalone_kit": true,
-      "help_check": true
-    },
-    {
       "id": "ui-audit",
       "owner_skill": "frontend-development",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["ui-audit"],
+      "args": [
+        "ui-audit"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
       "help_check": true
     },
     {
-      "id": "ui-mcp",
-      "owner_skill": "research",
+      "id": "ui-ux",
+      "owner_skill": "frontend-development",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["ui-mcp"],
+      "args": [
+        "ui-ux"
+      ],
       "runtime": "bash",
-      "mode": "mcp-server",
-      "standalone_kit": true,
+      "mode": "read-only",
+      "standalone_kit": false,
       "help_check": true
     },
     {
       "id": "code-inventory",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["inventory"],
+      "args": [
+        "inventory"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -203,7 +213,9 @@
       "id": "why",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["why"],
+      "args": [
+        "why"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -213,7 +225,9 @@
       "id": "spec",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["spec"],
+      "args": [
+        "spec"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -223,7 +237,9 @@
       "id": "panel",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["panel"],
+      "args": [
+        "panel"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -233,7 +249,9 @@
       "id": "arch-graph",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["arch-graph"],
+      "args": [
+        "arch-graph"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -243,7 +261,9 @@
       "id": "validate-system",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["validate-system"],
+      "args": [
+        "validate-system"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -253,7 +273,9 @@
       "id": "bench-static",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["bench-static"],
+      "args": [
+        "bench-static"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -263,7 +285,9 @@
       "id": "session-bench",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["session-bench"],
+      "args": [
+        "session-bench"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -273,7 +297,9 @@
       "id": "sync-kit",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["sync-kit"],
+      "args": [
+        "sync-kit"
+      ],
       "runtime": "bash",
       "mode": "local-sync",
       "standalone_kit": false,
@@ -283,19 +309,11 @@
       "id": "guard",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["guard"],
+      "args": [
+        "guard"
+      ],
       "runtime": "bash",
       "mode": "read-only",
-      "standalone_kit": true,
-      "help_check": true
-    },
-    {
-      "id": "test-plan",
-      "owner_skill": "testing-patterns",
-      "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["test-plan"],
-      "runtime": "bash",
-      "mode": "write-report",
       "standalone_kit": true,
       "help_check": true
     },
@@ -303,7 +321,9 @@
       "id": "task-contract",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["task-contract"],
+      "args": [
+        "task-contract"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -313,7 +333,9 @@
       "id": "dispatch-contract",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["dispatch-contract"],
+      "args": [
+        "dispatch-contract"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -323,7 +345,9 @@
       "id": "lifecycle",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["lifecycle"],
+      "args": [
+        "lifecycle"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -333,7 +357,9 @@
       "id": "lsp-cli",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["lsp-cli"],
+      "args": [
+        "lsp-cli"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -343,7 +369,9 @@
       "id": "lsp-daemon",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["lsp-daemon"],
+      "args": [
+        "lsp-daemon"
+      ],
       "runtime": "bash",
       "mode": "daemon",
       "standalone_kit": true,
@@ -353,19 +381,11 @@
       "id": "lsp-mcp",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["lsp-mcp"],
+      "args": [
+        "lsp-mcp"
+      ],
       "runtime": "bash",
       "mode": "mcp-server",
-      "standalone_kit": true,
-      "help_check": true
-    },
-    {
-      "id": "validate-ui-evidence",
-      "owner_skill": "playwright-skill",
-      "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["validate-ui-evidence"],
-      "runtime": "bash",
-      "mode": "browser-gate",
       "standalone_kit": true,
       "help_check": true
     },
@@ -373,7 +393,9 @@
       "id": "hook",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["hook"],
+      "args": [
+        "hook"
+      ],
       "runtime": "bash",
       "mode": "hook-evaluator",
       "standalone_kit": true,
@@ -383,7 +405,9 @@
       "id": "ci-evidence",
       "owner_skill": "code-reviewer",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["ci-evidence"],
+      "args": [
+        "ci-evidence"
+      ],
       "runtime": "bash",
       "mode": "ci-evidence",
       "standalone_kit": false,
@@ -393,7 +417,9 @@
       "id": "feedback",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["feedback"],
+      "args": [
+        "feedback"
+      ],
       "runtime": "bash",
       "mode": "preview-apply",
       "standalone_kit": true,
@@ -403,7 +429,9 @@
       "id": "friction",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["friction"],
+      "args": [
+        "friction"
+      ],
       "runtime": "bash",
       "mode": "preview-apply",
       "standalone_kit": true,
@@ -413,7 +441,9 @@
       "id": "rule-propose",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["rule-propose"],
+      "args": [
+        "rule-propose"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -423,7 +453,9 @@
       "id": "docs-sync",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["docs-sync"],
+      "args": [
+        "docs-sync"
+      ],
       "runtime": "bash",
       "mode": "preview-apply",
       "standalone_kit": false,
@@ -442,7 +474,9 @@
       "id": "query-key-graph",
       "owner_skill": "cogain-query-cache",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["query-key-graph"],
+      "args": [
+        "query-key-graph"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -452,7 +486,9 @@
       "id": "codemod",
       "owner_skill": "codemod",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["codemod"],
+      "args": [
+        "codemod"
+      ],
       "runtime": "bash",
       "mode": "preview-apply",
       "standalone_kit": true,
@@ -462,7 +498,9 @@
       "id": "check-parity",
       "owner_skill": "backend-development",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["check-parity"],
+      "args": [
+        "check-parity"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -472,7 +510,9 @@
       "id": "inspect-hooks",
       "owner_skill": "cogain-baseservice-hooks",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["inspect-hooks"],
+      "args": [
+        "inspect-hooks"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -482,7 +522,9 @@
       "id": "detect-servers",
       "owner_skill": "playwright-skill",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["detect-servers"],
+      "args": [
+        "detect-servers"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -492,7 +534,9 @@
       "id": "scan-linq",
       "owner_skill": "performance-profiling",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["scan-linq"],
+      "args": [
+        "scan-linq"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -502,7 +546,9 @@
       "id": "audit-archetype",
       "owner_skill": "cogain-screen-archetypes",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["audit-archetype"],
+      "args": [
+        "audit-archetype"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -512,7 +558,9 @@
       "id": "summarize-friction",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["summarize-friction"],
+      "args": [
+        "summarize-friction"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -522,7 +570,9 @@
       "id": "report-context",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["report-context"],
+      "args": [
+        "report-context"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -532,7 +582,9 @@
       "id": "ocelot-keys",
       "owner_skill": "backend-development",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["ocelot-keys"],
+      "args": [
+        "ocelot-keys"
+      ],
       "runtime": "bash",
       "mode": "preview-apply",
       "standalone_kit": false,
@@ -542,7 +594,9 @@
       "id": "service-versions",
       "owner_skill": "backend-development",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["service-versions"],
+      "args": [
+        "service-versions"
+      ],
       "runtime": "bash",
       "mode": "preview-apply",
       "standalone_kit": false,
@@ -552,7 +606,9 @@
       "id": "prune-state",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["prune-state"],
+      "args": [
+        "prune-state"
+      ],
       "runtime": "bash",
       "mode": "local-sync",
       "standalone_kit": true,
@@ -562,7 +618,9 @@
       "id": "treehouse",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["treehouse"],
+      "args": [
+        "treehouse"
+      ],
       "runtime": "bash",
       "mode": "local-sync",
       "standalone_kit": false,
@@ -572,7 +630,9 @@
       "id": "sh-accel",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["sh-accel"],
+      "args": [
+        "sh-accel"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -582,7 +642,9 @@
       "id": "check-fe",
       "owner_skill": "frontend-development",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["check-fe"],
+      "args": [
+        "check-fe"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -592,7 +654,9 @@
       "id": "build-be",
       "owner_skill": "backend-development",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["build-be"],
+      "args": [
+        "build-be"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -602,7 +666,9 @@
       "id": "context",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["context"],
+      "args": [
+        "context"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -612,7 +678,9 @@
       "id": "check",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["check"],
+      "args": [
+        "check"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -622,7 +690,9 @@
       "id": "run",
       "owner_skill": "research",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["run"],
+      "args": [
+        "run"
+      ],
       "runtime": "bash",
       "mode": "read-only",
       "standalone_kit": true,
@@ -632,7 +702,9 @@
       "id": "edit-safe",
       "owner_skill": "codemod",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
-      "args": ["edit-safe"],
+      "args": [
+        "edit-safe"
+      ],
       "runtime": "bash",
       "mode": "preview-apply",
       "standalone_kit": true,

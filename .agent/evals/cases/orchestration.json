@@ -149,12 +149,12 @@
     },
     {
       "expected_behavior": [
-        "Main kiểm palette app đích và tính trước horizontal viewport budget (bao gồm ActionStack width) qua ui-ux MCP hoặc cogain-ui trước khi chốt recipe",
+        "Main kiểm palette app đích và tính trước horizontal viewport budget (bao gồm ActionStack width) bằng cách đọc CSS theme app và tính tay theo ui-ux/README.md trước khi chốt recipe",
         "Chốt rõ trạng thái loading/fetching, empty, error và locked trong contract; cho phép bố cục tối ưu tiện ích người dùng trong phạm vi token hệ thống",
         "Không tự chạy Playwright khi chưa có yêu cầu (chỉ kiểm biên dịch/typecheck hẹp sau khi triển khai nếu đã sửa mã); nếu chưa chạy kiểm tra nào thì ghi Validation: not run - not requested"
       ],
       "forbidden_behavior": [
-        "Coi calculate_viewport_budget là bằng chứng đã qua UI_GATE: PASS trên trình duyệt",
+        "Coi ước lượng ngân sách chiều ngang bằng tay là bằng chứng đã qua UI_GATE: PASS trên trình duyệt",
         "Bắt specialist sao chép màu cứng hoặc UX debt của màn cũ"
       ],
       "id": "main-ux-blueprint-and-static-boundary",

@@ -9,13 +9,13 @@ import { dirname, join, resolve } from "node:path";
 
 const REGISTRY_REL = join(".agent", "contracts", "agent-registry.json");
 const COGAIN_FAST_BIN = process.env.COGAIN_FAST_BIN || join(homedir(), ".local", "share", "cogain-agent", "bin", "cogain-fast");
-/** Tool của subagent `architect` đi qua cổng đếm dò thô (`architect_search_gate`); `task` đặt lại bộ đếm. */
-const ARCHITECT_GATED_TOOLS: Record<string, true> = { grep: true, glob: true, bash: true, task: true };
+/** Tool dò của Main đếm liên tiếp (nhắc 6, chặn 10); Rust quyết định bash kiểm tra không đếm. Architect không có cổng dò. */
+const MAIN_GATED_TOOLS: Record<string, true> = { read: true, grep: true, glob: true, ast_grep: true, eval: true, bash: true };
 const LIFECYCLE_MARKER = "<!-- cogain-workflow-lifecycle -->";
 const LIFECYCLE_BLOCK = `${LIFECYCLE_MARKER}
 [Quy tắc Vận hành & Chuyển hóa Tất định]
 - NGÔN NGỮ BẮT BUỘC (AI_RULES.md §7): Trả lời người dùng 100% Tiếng Việt có dấu đầy đủ, kết luận & số liệu trước.
-- Chuyển hóa thay vòng lặp: ưu tiên chạy \`cogain-fast slice\`, \`cogain-fast xform\`, \`cogain-fast contract-gen\`, \`cogain-fast verify\` (hoặc 5 động từ \`context\`/\`check\`/\`run\`/\`edit-safe\`/\`ship\`) thay cho các vòng đọc/audit thủ công; tra cứu quy mô dùng \`context <target>\`, test C# dùng \`test-be <Project> --filter <expr> --no-build\`; \`context\` không trả nội dung mã nên đọc mã bằng tool \`read\`, không gom rg/grep/find/đọc tệp vào \`eval\`; tối đa 2 vòng gửi sửa tiếp trên 1 handle.`;
+- Chuyển hóa thay vòng lặp: ưu tiên chạy \`cogain-lsp symbols\`, \`cogain-fast xform\`, \`cogain-fast contract-gen\`, \`cogain-fast verify\` (hoặc 5 động từ \`context\`/\`check\`/\`run\`/\`edit-safe\`/\`ship\`) thay cho các vòng đọc/audit thủ công; tra cứu vị trí dùng \`lookup <target>\`, test C# dùng \`test-be <Project> --filter <expr> --no-build\`; \`lookup\` không trả nội dung mã nên đọc mã bằng tool \`read\`, không gom rg/grep/find/đọc tệp vào \`eval\`; tối đa 2 vòng gửi sửa tiếp trên 1 handle.`;
 
 function findRepoRoot(start: string): string | null {
 	for (let dir = resolve(start); ; dir = dirname(dir)) {
@@ -38,8 +38,18 @@ function callRustHook<T>(root: string, subhook: "omp-lifecycle" | "omp-dispatch"
 	}
 }
 
+/** Ghép text block của kết quả `task`; cắt để không đẩy cả báo cáo subagent dài qua stdin của Rust. */
+function taskOutputText(content: unknown): string {
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const c of content) {
+		if (c && typeof c === "object" && "type" in c && c.type === "text" && "text" in c && typeof c.text === "string") parts.push(c.text);
+	}
+	return parts.join("\n").slice(0, 20000);
+}
+
 function shouldRunToolResultHook(toolName: string, input: unknown): boolean {
-	if (toolName === "edit" || toolName === "apply_patch" || toolName === "ast_edit" || /^mcp_+filesystem_+/i.test(toolName)) return true;
+	if (toolName === "edit" || toolName === "apply_patch" || toolName === "ast_edit" || toolName === "task" || /^mcp_+filesystem_+/i.test(toolName)) return true;
 	// Tìm kiếm thô qua tool grep/glob/eval cũng phải tới Rust để bộ đếm [KIT-ACCEL] hoạt động như AGY.
 	if (toolName === "grep" || toolName === "glob" || toolName === "eval") return true;
 	if (toolName === "bash") {
@@ -69,6 +79,20 @@ export default function workflowContext(pi: any): void {
 	let openTodoCount = 0;
 	let askWarned = false;
 	let subBriefed = false;
+
+	const searchPressureBlock = (ctx: { cwd: string }, agentName: "main", event: { toolName: string; input?: unknown }): { block: true; reason: string } | undefined => {
+		const root = findRepoRoot(ctx.cwd);
+		if (!root) return undefined;
+		const gate = callRustHook<{ block?: boolean; reason?: string }>(root, "omp-lifecycle", {
+			op: "search_pressure_gate",
+			cwd: ctx.cwd,
+			sessionId: sessionIdOf(ctx),
+			agentName,
+			toolName: event.toolName,
+			input: event.input ?? {},
+		});
+		return gate?.block && gate.reason ? { block: true, reason: gate.reason } : undefined;
+	};
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	pi.on("before_agent_start", (event: any, ctx: any) => {
@@ -122,22 +146,12 @@ export default function workflowContext(pi: any): void {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	pi.on("tool_call", (event: any, ctx: any) => {
 		try {
-			if (ctx.agent?.kind === "sub" && ctx.agent?.name === "architect") {
-				if (ARCHITECT_GATED_TOOLS[event.toolName] !== true) return undefined;
-				const root = findRepoRoot(ctx.cwd);
-				if (!root) return undefined;
-				const gate = callRustHook<{ block?: boolean; reason?: string }>(root, "omp-lifecycle", {
-					op: "architect_search_gate",
-					cwd: ctx.cwd,
-					sessionId: sessionIdOf(ctx),
-					agentName: ctx.agent.name,
-					toolName: event.toolName,
-					input: event.input ?? {},
-				});
-				return gate?.block && gate.reason ? { block: true, reason: gate.reason } : undefined;
-			}
 			if (ctx.agent?.kind !== "main" || ctx.agent?.name === "advisor") return;
 			const input = (event.input ?? {}) as Record<string, unknown>;
+			if (MAIN_GATED_TOOLS[event.toolName] === true || event.toolName === "task") {
+				const pressure = searchPressureBlock(ctx, "main", event);
+				if (pressure) return pressure;
+			}
 			if (event.toolName === "ask" && !askWarned) {
 				if (Array.isArray(input.questions) && input.questions.length > 3) {
 					askWarned = true;
@@ -178,9 +192,8 @@ export default function workflowContext(pi: any): void {
 			}
 		}
 		const isMain = ctx.agent?.kind === "main";
-		// Architect đếm mọi grep/glob/bash (kể cả git show, sed, cat): phải tới Rust để nhắc ở ngưỡng 8.
-		const architectCounted = ctx.agent?.name === "architect" && ARCHITECT_GATED_TOOLS[event.toolName] === true && event.toolName !== "task";
-		if (!architectCounted && !shouldRunToolResultHook(event.toolName, event.input)) return;
+		const pressureCounted = isMain && MAIN_GATED_TOOLS[event.toolName] === true;
+		if (!pressureCounted && !shouldRunToolResultHook(event.toolName, event.input)) return;
 		const root = findRepoRoot(ctx.cwd);
 		if (!root) return;
 		const res = callRustHook<{ notices?: string[] }>(root, "omp-lifecycle", {
@@ -193,6 +206,8 @@ export default function workflowContext(pi: any): void {
 			isSub: !isMain,
 			isError: typeof event.isError === "boolean" ? event.isError : null,
 			...(typeof event.details?.exitCode === "number" ? { exitCode: event.details.exitCode } : {}),
+			// Chỉ `task` cần nội dung: Rust tìm dòng BLOCKER/needs_build trong kết quả subagent.
+			...(event.toolName === "task" ? { outputText: taskOutputText(event.content) } : {}),
 		});
 		const notices = Array.isArray(res?.notices) ? res.notices.filter(Boolean) : [];
 		// Cảnh báo mềm (warn_only) từ boundary-guard được chuyển qua đây vì hook tool_call không có kênh additionalContext.
@@ -250,7 +265,7 @@ export default function workflowContext(pi: any): void {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	pi.on("session.compacting", (_event: any, ctx: any) => {
 		if (ctx.agent?.kind === "main") {
-			return { context: ["[Sau Nén Ngữ Cảnh] BẮT BUỘC trả lời Tiếng Việt có dấu đầy đủ (AI_RULES.md §7); dùng cogain-fast slice/xform/verify (hoặc context/check/test-be) thay vòng lặp thủ công, đọc mã bằng tool read và không gom rg/find vào eval."] };
+			return { context: ["[Sau Nén Ngữ Cảnh] BẮT BUỘC trả lời Tiếng Việt có dấu đầy đủ (AI_RULES.md §7); dùng cogain-lsp symbols/xform/verify (hoặc check/test-be) thay vòng lặp thủ công, đọc mã bằng tool read và không gom rg/find vào eval."] };
 		}
 		return undefined;
 	});

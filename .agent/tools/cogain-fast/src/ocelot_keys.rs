@@ -149,10 +149,6 @@ pub(crate) fn find_unique_root_object_span(text: &str, section: &str) -> Result<
     }
 }
 
-pub(crate) fn find_root_object_span(text: &str, section: &str) -> Option<(usize, usize)> {
-    find_unique_root_object_span(text, section).ok()
-}
-
 fn load_from_text(text: &str) -> Result<(usize, usize, Map<String, Value>), String> {
     let (s, e) = find_unique_root_object_span(text, "CacheKeys")?;
     let obj: Map<String, Value> = serde_json::from_str(&text[s..=e])
@@ -358,7 +354,7 @@ mod tests {
 
     #[test]
     fn appends_to_root_cache_keys_only() {
-        let (s, e) = find_root_object_span(SAMPLE, "CacheKeys").unwrap();
+        let (s, e) = find_unique_root_object_span(SAMPLE, "CacheKeys").unwrap();
         let out = insert_entry(SAMPLE, s, e, "DeliveryAcceptanceReport", "DAR");
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["CacheKeys"]["DeliveryAcceptanceReport"], "DAR");
@@ -369,9 +365,9 @@ mod tests {
     #[test]
     fn handles_empty_object_and_comments() {
         let text = "{\n  // \"CacheKeys\": {}\n  \"CacheKeys\": {}\n}";
-        let (s, e) = find_root_object_span(text, "CacheKeys").unwrap();
+        let (s, e) = find_unique_root_object_span(text, "CacheKeys").unwrap();
         let out = insert_entry(text, s, e, "Job", "JOB");
-        let (s2, e2) = find_root_object_span(&out, "CacheKeys").unwrap();
+        let (s2, e2) = find_unique_root_object_span(&out, "CacheKeys").unwrap();
         let m: Map<String, Value> = serde_json::from_str(&out[s2..=e2]).unwrap();
         assert_eq!(m["Job"], "JOB");
     }
@@ -391,7 +387,7 @@ mod tests {
         assert_eq!(m["Task"], "TSK");
 
         // Unclosed trailing escape never panics
-        assert!(find_root_object_span("{\"CacheKeys\\", "CacheKeys").is_none());
+        assert!(find_unique_root_object_span("{\"CacheKeys\\", "CacheKeys").is_err());
 
         #[cfg(unix)]
         {

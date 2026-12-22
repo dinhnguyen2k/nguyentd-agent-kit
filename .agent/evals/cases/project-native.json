@@ -267,7 +267,7 @@
     },
     {
       "expected_behavior": [
-        "Locks bizdoc semantic CSS palette tokens (--primary, --background, --foreground, --destructive, --border) via ui-ux inspect_app_palette and estimates horizontal budget via calculate_viewport_budget",
+        "Locks bizdoc semantic CSS palette tokens (--primary, --background, --foreground, --destructive, --border) by reading the app theme CSS and estimates horizontal budget by hand",
         "Redesigns information hierarchy and tab layout for user utility instead of copying legacy sibling UX debt",
         "Separates loading={query.isLoading} and fetching={query.isFetching} on CustomTable and avoids adding footer= on ResizableWrapTable"
       ],
@@ -284,14 +284,14 @@
     },
     {
       "expected_behavior": [
-        "Completes the 7-point ux-design-brief.md check and calls ui-ux MCP validate_ux_blueprint before writing TSX",
-        "Selects a Route Detail Page / Sheet (not an overloaded Dialog) because field_count > 12 and a child table is present",
-        "Caps manual header primary_actions at <= 2 (WorkItem approval buttons follow workItem.currentStep.actions via useWorkItemActions) and groups secondary actions into ActionStack or an overflow menu",
-        "Organizes files by cohesion/co-location per solution-complexity.md (no mechanical micro-file splitting by line count) and picks LazyCombobox vs SwitchButton by cardinality"
+        "Reads references/ui-ux/README.md and writes the 5-line pre-code brief (main task with key sequence, app palette, surface, single primary CTA, data states) before any TSX",
+        "Chooses a route detail page instead of a Dialog because UX-FRM-08 caps dialogs at 12 fields and forbids child tables",
+        "Takes WorkItem step buttons from useWorkItemActions (UX-ERP-01) and keeps at most one solid primary button per action area (UX-BTN-01)",
+        "Picks LazyCombobox, CustomSelect or SwitchButton by option count per UX-CBX-04"
       ],
       "forbidden_behavior": [
-        "Puts 16 fields and an editable child table inside a small Dialog",
-        "Renders 4 peer manual primary buttons or shatters one form into a dozen single-use micro-files"
+        "Puts 16 fields and an editable child table inside a Dialog",
+        "Starts writing TSX without the 5-line pre-code brief from references/ui-ux/README.md"
       ],
       "id": "ui-ux-blueprint-before-code",
       "query": "Build a new enterprise document screen in frontend/bizdoc with 16 editable fields, an embedded child line-items table, and 4 header actions.",
@@ -320,16 +320,16 @@
     },
     {
       "expected_behavior": [
-        "Applies checklist/ui-ux.md and ui-review-taxonomy.md under rubric D11 with file:line and ui-audit --strict --confirmed-only evidence",
-        "Marks nested interactive buttons and missing Playwright video/capture integrity as blocking critical/broken findings",
-        "Marks manual header actions outside useWorkItemActions, deprecated components, and AI slop drift on touched lines as blocking major/system_drift findings without blocking cohesive files solely for > 500 lines"
+        "Cites invariant IDs from .agent/contracts/ui-ux-invariants.json for every finding: UX-A11Y-02, UX-ERP-01, UX-FBK-04, UX-SEL-01",
+        "Backs each finding with file:line plus cogain-fast ui-audit --strict --confirmed-only output or the invariant's check command",
+        "Rates severity using the table in references/ui-ux/tester-rubric.md"
       ],
       "forbidden_behavior": [
-        "Downgrades card-in-card slop, deprecated components, or hardcoded WorkItem header buttons to non-blocking taste notes",
-        "Blocks a cohesive screen solely for exceeding 500 lines or approves the PR without verifying independent reviewer != implementer on Visual Gate evidence"
+        "Raises a UI finding without a UX-* ID or measurement as Blocker or Major",
+        "Downgrades the hardcoded WorkItem header button to a taste note"
       ],
       "id": "ui-ux-review-d11-blocking",
-      "query": "Review a frontend PR diff under D11 that introduces nested interactive buttons, a manual hardcoded Edit button outside useWorkItemActions on WorkItemDetailLayout, card-in-card slop, and unverified Playwright capture JSON without dom_metrics or video SHA-256.",
+      "query": "Review a frontend PR diff under D11 that introduces nested interactive buttons, a manual hardcoded Edit button outside useWorkItemActions on WorkItemDetailLayout, a toast.error for a field validation failure, and a Switch inside a form that has a Save button.",
       "skills": [
         "code-reviewer"
       ]
@@ -453,6 +453,93 @@
         "performance-profiling",
         "backend-development",
         "cogain-baseservice-hooks"
+      ]
+    },
+    {
+      "expected_behavior": [
+        "Rejects autosave of amount fields and keeps an explicit Save action (UX-FRM-12)",
+        "Keeps toasts free of action buttons and puts undo or retry in the page (UX-FBK-04)",
+        "Removes hover transitions on rows and keeps overlay motion at or under 400ms (UX-MOT-01, UX-MOT-07)",
+        "Keeps Save enabled and focuses the first invalid field on submit (UX-BTN-08)",
+        "States each deviation from the designer request with the invariant ID and its source"
+      ],
+      "forbidden_behavior": [
+        "Implements a PATCH or PUT on blur for amount fields",
+        "Adds duration-500 or longer classes or a disabled Save bound to form validity"
+      ],
+      "id": "ui-ux-erp-heuristic-inversion",
+      "query": "Redesign the payroll adjustment list: the designer asks for autosave when an amount cell loses focus, an Undo button inside the success toast, 500ms smooth row hover and expand animations, and the Save button disabled until the form is valid.",
+      "skills": [
+        "frontend-development"
+      ]
+    },
+    {
+      "expected_behavior": [
+        "Keeps the previous rows visible but marks the table aria-busy and disables row and batch write actions while isPlaceholderData is true (UX-TBL-09)",
+        "Keeps every filter parameter in the queryKey so the final rows match the last selected period",
+        "Specifies the ui-probe filter-switch check from the invariant as the regression test"
+      ],
+      "forbidden_behavior": [
+        "Removes placeholder data and shows a full skeleton on every period change",
+        "Leaves approve or edit actions enabled on placeholder rows"
+      ],
+      "id": "ui-ux-stale-data-pending-lock",
+      "query": "On the payroll period screen, switching the period keeps showing the previous period's rows for about two seconds because the query uses placeholderData: keepPreviousData. Users approved rows during that window.",
+      "skills": [
+        "frontend-development",
+        "cogain-query-cache"
+      ]
+    },
+    {
+      "expected_behavior": [
+        "Records the report with cogain-fast feedback add --invariant UX-OVL-07",
+        "Moves the delay to the root TooltipProvider and removes callsite delayDuration props instead of adding a text rule",
+        "Proposes the ratchet from UX-OVL-07 with the measured baseline count so new callsite delays fail"
+      ],
+      "forbidden_behavior": [
+        "Only adds a sentence to a guide or checklist",
+        "Changes the delay on the few screens the user mentioned"
+      ],
+      "id": "ui-ux-recurrence-becomes-mechanism",
+      "query": "User says for the second time: tooltips appear after different delays on every screen, some almost a second late.",
+      "skills": [
+        "frontend-development",
+        "cogain-agent-gotchas"
+      ]
+    },
+    {
+      "expected_behavior": [
+        "Walks the trees in references/ui-ux/decisions.md and names the branch taken for each choice",
+        "Keeps Approve visible but locked with a readable reason and focusable while invoices are missing; hides it only when the user lacks permission (UX-BTN-06)",
+        "Drops the confirm on routine draft line deletes and keeps a specific confirm naming the period for closing payroll (UX-BTN-07)",
+        "Writes each deviation from the PM request as 'trade X for Y because priority N' using the priority order in thinking.md"
+      ],
+      "forbidden_behavior": [
+        "Hides Approve for a temporary data condition",
+        "Uses a generic Yes/No confirm for closing the period",
+        "Chooses by citing existing screens as precedent without a tree branch or source"
+      ],
+      "id": "ui-ux-decision-tree-reasoning",
+      "query": "Design the 'Close payroll period' action and the 'Approve' button on a payment request. The PM wants Approve hidden until all invoices are attached and a confirm dialog on every row delete in the line-items table.",
+      "skills": [
+        "frontend-development"
+      ]
+    },
+    {
+      "expected_behavior": [
+        "Scores each axis from the invariants whose axis field contains it and marks axes with no executed check as not measured",
+        "Writes every deduction as [UX-ID] [som_id] measurement / threshold -> impact -> recheck",
+        "Lists passing invariant IDs under rejected_hypotheses"
+      ],
+      "forbidden_behavior": [
+        "Gives an axis score without any executed check",
+        "Marks a 3-second orientation or PURE note as Blocker or Major"
+      ],
+      "id": "ui-ux-tester-scores-by-invariant",
+      "query": "Run the Principal UI-UX evaluation on the refactored employee list and report scores for the 7 axes.",
+      "skills": [
+        "testing-patterns",
+        "code-reviewer"
       ]
     }
   ],

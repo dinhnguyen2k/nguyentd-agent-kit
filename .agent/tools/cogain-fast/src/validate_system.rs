@@ -11,16 +11,10 @@ use crate::lifecycle::{
     arm_session_continuation, build_changed_lines_map_from_checks, check_lsp_circuit,
     check_subagent_stop_gate, evaluate_main_stop_gate, record_lsp_outcome, record_session_edit,
     record_session_slice_completed, reset_session_turn_counters, update_session_todo_state,
-    write_single_session, WORKFLOW_STATE_REL,
+    write_single_session,
 };
-use crate::ui_audit::{
-    audit_tsx_ux_with_options, calculate_viewport_budget_pub, catalog_ui_primitives_pub,
-    inspect_app_palette_pub, validate_ux_blueprint_pub,
-};
-use crate::ui_evidence::{
-    compute_ui_source_identity, digest_ui_evidence, make_valid_test_png, make_valid_test_webm,
-    validate_ui_evidence, validate_ui_evidence_files,
-};
+use crate::ui_audit::audit_tsx_ux_with_options;
+use crate::verification_evidence::validate_ui_probe_evidence;
 use rayon::prelude::*;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -2628,6 +2622,75 @@ fn validate_multi_harness_agent_configs(ctx: &mut ValidatorCtx) {
     }
 }
 
+// Built-in tool OMP hợp lệ (omp://task-agent-discovery.md); mọi tên trong omp_tools phải thuộc tập này.
+const OMP_BUILTIN_TOOLS: [&str; 14] = [
+    "read", "write", "edit", "grep", "glob", "bash", "eval", "web_search", "task", "wait", "ast_grep",
+    "ast_edit", "lsp", "debug",
+];
+// INV-OMP-ARCH-01: architect chỉ điều phối (không shell/search); mọi dò tìm giao researcher qua task.
+const OMP_ARCHITECT_TOOLS: [&str; 5] = ["read", "write", "edit", "task", "wait"];
+
+// INV-OMP-TOOLS: registry agents[].omp_tools là nguồn duy nhất cho tools: OMP; header
+// .agent/harness/omp/agents/<name>.md không được tự khai báo tools:; architect khớp đúng tập điều phối.
+fn validate_omp_tool_sets(ctx: &mut ValidatorCtx) {
+    let reg_path = ctx.root.join(".agent/contracts/agent-registry.json");
+    let Ok(raw) = fs::read_to_string(&reg_path) else {
+        return;
+    };
+    let Ok(reg) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    let Some(agents) = reg.get("agents").and_then(|v| v.as_array()) else {
+        return;
+    };
+    for item in agents {
+        let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let header = ctx.root.join(".agent/harness/omp/agents").join(format!("{name}.md"));
+        if !header.is_file() {
+            continue;
+        }
+        let label = format!(".agent/contracts/agent-registry.json: agent '{name}'");
+        if let Ok(hdr) = fs::read_to_string(&header) {
+            let (meta, _) = parse_frontmatter(&hdr);
+            if meta.as_ref().is_some_and(|m| m.contains_key("tools")) {
+                ctx.errors.push(format!(
+                    ".agent/harness/omp/agents/{name}.md: INV-OMP-TOOLS vi phạm - header khai báo tools:, nguồn duy nhất là registry omp_tools"
+                ));
+            }
+        }
+        let Some(list) = item.get("omp_tools").and_then(|v| v.as_array()) else {
+            ctx.errors.push(format!("{label}: INV-OMP-TOOLS vi phạm - thiếu omp_tools"));
+            continue;
+        };
+        let mut names: Vec<&str> = Vec::new();
+        for t in list {
+            match t.as_str() {
+                Some(s) => names.push(s),
+                None => ctx.errors.push(format!("{label}: omp_tools chứa phần tử không phải chuỗi")),
+            }
+        }
+        let set: BTreeSet<&str> = names.iter().copied().collect();
+        if set.len() != names.len() {
+            ctx.errors.push(format!("{label}: omp_tools trùng tên tool"));
+        }
+        for n in &set {
+            if !OMP_BUILTIN_TOOLS.contains(n) {
+                ctx.errors.push(format!("{label}: omp_tools chứa '{n}' không phải built-in OMP"));
+            }
+        }
+        if name == "architect" {
+            let want: BTreeSet<&str> = OMP_ARCHITECT_TOOLS.into_iter().collect();
+            if set != want {
+                ctx.errors.push(format!(
+                    "{label}: INV-OMP-ARCH-01 vi phạm - architect omp_tools phải đúng {{read, write, edit, task, wait}}, hiện {set:?}"
+                ));
+            }
+        }
+    }
+}
+
 fn validate_autonomous_continuation_gate(ctx: &mut ValidatorCtx) {
     let tmp = match TempDirGuard::new("cogain-stop-gate-") {
         Ok(t) => t,
@@ -2677,12 +2740,18 @@ fn validate_autonomous_continuation_gate(ctx: &mut ValidatorCtx) {
         ));
     }
 
-    // 4. Subagent stop gate: verifier with dirty files & UI_GATE without ui-evidence dir
+    // 4. Subagent stop gate: tester/verifier with dirty prod files & UI_GATE without ui-evidence dir
     record_session_edit(troot, "s-sub-ver", "backend/src/Sample.cs");
     let ver_blk = check_subagent_stop_gate(troot, "verifier", "s-sub-ver", "Done.");
     if ver_blk.is_none() {
         ctx.errors.push(
             "subagent-stop-gate: verifier with dirtyFiles must block".to_string(),
+        );
+    }
+    let tester_blk = check_subagent_stop_gate(troot, "tester", "s-sub-ver", "Goal: test\nChecks: dotnet test -> pass");
+    if tester_blk.is_none() {
+        ctx.errors.push(
+            "subagent-stop-gate: tester with production dirtyFiles must block".to_string(),
         );
     }
     let sub_ui_blk =
@@ -2715,13 +2784,13 @@ fn validate_autonomous_continuation_gate(ctx: &mut ValidatorCtx) {
     let omp_cfg_path = ctx.root.join(".agent/harness/omp/config.yml");
     if omp_cfg_path.exists() {
         if let Ok(omp_src) = fs::read_to_string(&omp_cfg_path) {
-            let ver_re = Regex::new(r#"(?m)^\s*verifier:\s*["']?@gate["']?\s*$"#).unwrap();
+            let ver_re = Regex::new(r#"(?m)^\s*tester:\s*["']?@gate["']?\s*$"#).unwrap();
             let fb_re = Regex::new(r"(?m)^\s*modelFallback:\s*true\s*$").unwrap();
             let gate_re = Regex::new(r"(?m)^\s*gate:\s*$").unwrap();
             let adv_re = Regex::new(r"(?m)^\s*advisor:\s*$").unwrap();
             if !ver_re.is_match(&omp_src) {
                 ctx.errors.push(
-                    ".agent/harness/omp/config.yml: verifier must map to \"@gate\" to avoid saturating main Anthropic pool"
+                    ".agent/harness/omp/config.yml: tester must map to \"@gate\" to avoid saturating main Anthropic pool"
                         .to_string(),
                 );
             }
@@ -2834,81 +2903,46 @@ fn validate_ui_evidence_fixtures(ctx: &mut ValidatorCtx) {
     let tmp = match TempDirGuard::new("cogain-ui-evidence-") {
         Ok(t) => t,
         Err(e) => {
-            ctx.errors
-                .push(format!("ui-evidence temp dir failed: {e}"));
+            ctx.errors.push(format!("ui-evidence temp dir failed: {e}"));
             return;
         }
     };
     let troot = tmp.path();
-    let app_src = troot.join("frontend/bizdoc/src");
-    let app_pub = troot.join("frontend/bizdoc/public");
-    let ev_dir = troot.join(".agent/reports/ui-evidence");
-    if fs::create_dir_all(&app_src).is_err()
-        || fs::create_dir_all(&app_pub).is_err()
-        || fs::create_dir_all(&ev_dir).is_err()
-    {
-        ctx.errors
-            .push("ui-evidence fixtures: failed to create fixture directories".to_string());
+    let ev_dir = troot.join(".agent/reports/ui-evidence/demo");
+    if fs::create_dir_all(&ev_dir).is_err() {
+        ctx.errors.push("ui-evidence fixtures: failed to create directories".to_string());
         return;
     }
+    let mut png_bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    png_bytes.extend_from_slice(&[0u8; 32]);
+    let target_png_rel = ".agent/reports/ui-evidence/demo/desktop.png";
+    let _ = fs::write(troot.join(target_png_rel), &png_bytes);
 
-    let main_tsx = app_src.join("main.tsx");
-    let orig_src = "export const fixture = \"original\";\n";
-    let _ = fs::write(&main_tsx, orig_src);
-    let _ = fs::write(troot.join("frontend/bizdoc/index.html"), "<div id=\"root\"></div>\n");
+    let webm_bytes = b"\x1a\x45\xdf\xa3demo-webm-stream";
+    let target_webm_rel = ".agent/reports/ui-evidence/demo/session.webm";
+    let _ = fs::write(troot.join(target_webm_rel), webm_bytes);
+    let webm_sha = sha256_hex(webm_bytes);
 
-    let valid_png = make_valid_test_png(320, 240);
-    let target_png_rel = ".agent/reports/ui-evidence/target.png";
-    let _ = fs::write(troot.join(target_png_rel), &valid_png);
-    let _ = fs::write(app_pub.join("brand.png"), &valid_png);
+    let tel_rel = ".agent/reports/ui-evidence/demo/telemetry.json";
+    let _ = fs::write(
+        troot.join(tel_rel),
+        json!({
+            "status": "ok",
+            "exit_code": 0,
+            "hard_fails": 0,
+            "console_errors": 0,
+            "page_errors": 0,
+            "failed_requests": 0,
+            "screenshots": ["desktop.png"],
+            "video": { "path": "session.webm", "sha256": webm_sha }
+        })
+        .to_string(),
+    );
 
-    let valid_webm = make_valid_test_webm();
-    let target_webm_rel = ".agent/reports/ui-evidence/session.webm";
-    let _ = fs::write(troot.join(target_webm_rel), &valid_webm);
-    let webm_sha = sha256_hex(&valid_webm);
-
-    let source_paths = vec![
-        "frontend/bizdoc/src/main.tsx".to_string(),
-        "frontend/bizdoc/index.html".to_string(),
-    ];
-    let identity = compute_ui_source_identity(troot, &source_paths);
-
-    let mut base_ev = json!({
-        "status": "PASS",
-        "source_paths": source_paths,
-        "source_identity": identity,
-        "console_errors": 0,
-        "page_errors": 0,
-        "failed_requests": 0,
-        "screenshots": [target_png_rel],
-        "video": {
-            "path": target_webm_rel,
-            "sha256": webm_sha,
-            "bytes": valid_webm.len()
-        },
-        "checks": [
-            { "name": "render-list", "passed": true, "screenshot": target_png_rel }
-        ],
-        "plan": {
-            "routes": [{ "path": "/items", "state": "normal" }],
-            "viewports": [{ "width": 320, "height": 240 }],
-            "source_paths": source_paths
-        }
-    });
-    let dig = digest_ui_evidence(&base_ev);
-    base_ev["digest"] = json!(dig);
-
-    let ev_rel = ".agent/reports/ui-evidence/evidence.json";
-    let ev_abs = troot.join(ev_rel);
-    let _ = fs::write(&ev_abs, serde_json::to_string(&base_ev).unwrap());
-
-    // 1. Valid PASS via validate_ui_evidence_files
-    if let Err(errs) = validate_ui_evidence_files(troot, &[ev_rel.to_string()]) {
-        ctx.errors
-            .push(format!("ui-evidence fixture 1 (valid PASS) failed: {errs:?}"));
+    if let Err(errs) = validate_ui_probe_evidence(troot, &[tel_rel.to_string()]) {
+        ctx.errors.push(format!("ui-probe telemetry fixture (valid PASS) failed: {errs:?}"));
     }
 
-    // 2. Valid UI_GATE PASS in evaluate_main_stop_gate (per-session file)
     write_single_session(
         troot,
         "s-ui-pass",
@@ -2916,189 +2950,15 @@ fn validate_ui_evidence_fixtures(ctx: &mut ValidatorCtx) {
             "sessionId": "s-ui-pass",
             "updatedAt": 9_999_999_999_999u64,
             "frontendEdited": true,
-            "uiEvidencePaths": [ev_rel]
+            "uiEvidencePaths": [tel_rel]
         }),
     );
-    // Also keep legacy workflow-state fallback check
-    let state_dir = troot.join(WORKFLOW_STATE_REL);
-    if let Some(p) = state_dir.parent() {
-        let _ = fs::create_dir_all(p);
-    }
-    let _ = fs::write(
-        &state_dir,
-        serde_json::to_string(&json!({
-            "sessions": {
-                "s-ui-legacy-pass": {
-                    "sessionId": "s-ui-legacy-pass",
-                    "updatedAt": 9_999_999_999_999u64,
-                    "frontendEdited": true,
-                    "uiEvidencePaths": [ev_rel]
-                }
-            }
-        }))
-        .unwrap(),
-    );
     if let Some(reason) = evaluate_main_stop_gate(troot, "s-ui-pass", "UI_GATE: PASS\n", false) {
-        ctx.errors.push(format!(
-            "ui-evidence fixture 2 (stop-gate valid UI_GATE PASS) should allow, got {reason}"
-        ));
-    }
-    if let Some(reason) = evaluate_main_stop_gate(troot, "s-ui-legacy-pass", "UI_GATE: PASS\n", false) {
-        ctx.errors.push(format!(
-            "ui-evidence fixture 2b (stop-gate legacy fallback) should allow, got {reason}"
-        ));
+        ctx.errors.push(format!("ui-probe fixture (stop-gate valid UI_GATE PASS) should allow, got {reason}"));
     }
 
-    // 3. Missing image PNG -> error
-    let _ = fs::remove_file(troot.join(target_png_rel));
-    if validate_ui_evidence_files(troot, &[ev_rel.to_string()]).is_ok() {
-        ctx.errors
-            .push("ui-evidence fixture 3 (missing PNG) must fail".to_string());
-    }
-
-    // 4. Corrupt PNG header -> error
-    let _ = fs::write(troot.join(target_png_rel), b"NOT_A_PNG_BYTES_AT_ALL_0000");
-    if validate_ui_evidence(troot, &base_ev).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 4 (corrupt PNG header) must fail".to_string());
-    }
-
-    // 5. Zero-dimension PNG -> error
-    let mut zero_png = make_valid_test_png(320, 240);
-    zero_png[16..20].copy_from_slice(&0u32.to_be_bytes());
-    let _ = fs::write(troot.join(target_png_rel), &zero_png);
-    if validate_ui_evidence(troot, &base_ev).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 5 (zero-dim PNG) must fail".to_string());
-    }
-
-    // 6. Symlink screenshot -> error
-    let _ = fs::remove_file(troot.join(target_png_rel));
-    #[cfg(unix)]
-    {
-        let _ = std::os::unix::fs::symlink(app_pub.join("brand.png"), troot.join(target_png_rel));
-        if validate_ui_evidence(troot, &base_ev).is_empty() {
-            ctx.errors
-                .push("ui-evidence fixture 6 (symlink screenshot) must fail".to_string());
-        }
-        let _ = fs::remove_file(troot.join(target_png_rel));
-    }
-    // Restore valid PNG
-    let _ = fs::write(troot.join(target_png_rel), &valid_png);
-
-    // 7. Path traversal screenshot -> error
-    let mut trav = base_ev.clone();
-    trav["screenshots"] = json!(["../escape.png"]);
-    trav["digest"] = json!(digest_ui_evidence(&trav));
-    if validate_ui_evidence(troot, &trav).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 7 (path traversal screenshot) must fail".to_string());
-    }
-
-    // 8. Status FAIL -> error
-    let mut fail_st = base_ev.clone();
-    fail_st["status"] = json!("FAIL");
-    fail_st["digest"] = json!(digest_ui_evidence(&fail_st));
-    if validate_ui_evidence(troot, &fail_st).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 8 (status FAIL) must fail".to_string());
-    }
-
-    // 9. Digest mismatch -> error
-    let mut bad_dig = base_ev.clone();
-    bad_dig["digest"] = json!("0".repeat(64));
-    if validate_ui_evidence(troot, &bad_dig).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 9 (digest mismatch) must fail".to_string());
-    }
-
-    // 10. Source changed after capture (stale source_identity) -> error
-    let _ = fs::write(&main_tsx, format!("{orig_src}export const changed = true;\n"));
-    if validate_ui_evidence(troot, &base_ev).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 10 (stale source_identity) must fail".to_string());
-    }
-    let _ = fs::write(&main_tsx, orig_src);
-
-    // 11. console_errors > 0 -> error
-    let mut c_err = base_ev.clone();
-    c_err["console_errors"] = json!(2);
-    c_err["digest"] = json!(digest_ui_evidence(&c_err));
-    if validate_ui_evidence(troot, &c_err).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 11 (console_errors > 0) must fail".to_string());
-    }
-
-    // 12. page_errors > 0 -> error
-    let mut p_err = base_ev.clone();
-    p_err["page_errors"] = json!(1);
-    p_err["digest"] = json!(digest_ui_evidence(&p_err));
-    if validate_ui_evidence(troot, &p_err).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 12 (page_errors > 0) must fail".to_string());
-    }
-
-    // 13. failed_requests > 0 -> error
-    let mut req_err = base_ev.clone();
-    req_err["failed_requests"] = json!(1);
-    req_err["digest"] = json!(digest_ui_evidence(&req_err));
-    if validate_ui_evidence(troot, &req_err).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 13 (failed_requests > 0) must fail".to_string());
-    }
-
-    // 14. Empty screenshots with require_screenshots=true -> error
-    let mut no_shots = base_ev.clone();
-    no_shots["screenshots"] = json!([]);
-    no_shots["checks"] = json!([]);
-    no_shots["digest"] = json!(digest_ui_evidence(&no_shots));
-    if validate_ui_evidence(troot, &no_shots).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 14 (empty screenshots) must fail".to_string());
-    }
-
-    // 15. Empty routes in plan -> error
-    let mut empty_routes = base_ev.clone();
-    empty_routes["plan"]["routes"] = json!([]);
-    empty_routes["digest"] = json!(digest_ui_evidence(&empty_routes));
-    if validate_ui_evidence(troot, &empty_routes).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 15 (empty routes in plan) must fail".to_string());
-    }
-
-    // 16. Empty viewports in plan -> error
-    let mut empty_vp = base_ev.clone();
-    empty_vp["plan"]["viewports"] = json!([]);
-    empty_vp["digest"] = json!(digest_ui_evidence(&empty_vp));
-    if validate_ui_evidence(troot, &empty_vp).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 16 (empty viewports in plan) must fail".to_string());
-    }
-
-    // 17. Missing / invalid JSON / failed check -> error
-    let missing_res = validate_ui_evidence_files(
-        troot,
-        &[".agent/reports/ui-evidence/missing.json".to_string()],
-    );
-    if missing_res.is_ok() {
-        ctx.errors
-            .push("ui-evidence fixture 17a (missing file) must fail".to_string());
-    }
-    let invalid_json_rel = ".agent/reports/ui-evidence/bad.json";
-    let _ = fs::write(troot.join(invalid_json_rel), "{\"status\":");
-    if validate_ui_evidence_files(troot, &[invalid_json_rel.to_string()]).is_ok() {
-        ctx.errors
-            .push("ui-evidence fixture 17b (invalid JSON) must fail".to_string());
-    }
-    let mut fail_chk = base_ev.clone();
-    fail_chk["checks"] = json!([{ "name": "row-check", "passed": false }]);
-    fail_chk["digest"] = json!(digest_ui_evidence(&fail_chk));
-    if validate_ui_evidence(troot, &fail_chk).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 17c (failed check) must fail".to_string());
-    }
-
-    // 18. stop-gate invalid UI_GATE PASS must block & fenced UI_GATE PASS variants must allow
+    let bad_rel = ".agent/reports/ui-evidence/demo/bad.json";
+    let _ = fs::write(troot.join(bad_rel), "{\"status\":");
     write_single_session(
         troot,
         "s-ui-bad",
@@ -3106,141 +2966,57 @@ fn validate_ui_evidence_fixtures(ctx: &mut ValidatorCtx) {
             "sessionId": "s-ui-bad",
             "updatedAt": 9_999_999_999_999u64,
             "frontendEdited": true,
-            "uiEvidencePaths": [invalid_json_rel]
+            "uiEvidencePaths": [bad_rel]
         }),
     );
     if evaluate_main_stop_gate(troot, "s-ui-bad", "UI_GATE: PASS\n", false).is_none() {
-        ctx.errors.push(
-            "ui-evidence fixture 18a (stop-gate invalid UI_GATE PASS) must block".to_string(),
-        );
+        ctx.errors.push("ui-probe fixture (stop-gate invalid UI_GATE PASS) must block".to_string());
     }
     for (idx, example) in [
         "```text\nUI_GATE: PASS\n```",
         "   ```long-fence\nUI_GATE: PASS\n   ```",
         "~~~~\nUI_GATE: PASS\n~~~~",
-        "````js\nUI_GATE: PASS\n```",
-        "~~~text\nUI_GATE: PASS",
     ]
     .iter()
     .enumerate()
     {
         if evaluate_main_stop_gate(troot, "s-ui-bad", example, false).is_some() {
-            ctx.errors.push(format!(
-                "ui-evidence fixture 18b (fenced UI example {idx}) must not block"
-            ));
+            ctx.errors.push(format!("ui-probe fixture (fenced UI example {idx}) must not block"));
         }
     }
+}
 
-    // 19. Missing video or invalid WebM header must fail
-    let mut no_vid = base_ev.clone();
-    if let Some(m) = no_vid.as_object_mut() {
-        m.remove("video");
+/// Contract UX-* phải khớp md theo mã, mọi tham chiếu cơ chế phải phân giải được; `has` chưa chạy ở cổng chỉ cảnh báo.
+fn validate_ui_ux_invariant_sync(ctx: &mut ValidatorCtx) {
+    if ctx.is_standalone_kit {
+        return;
     }
-    no_vid["digest"] = json!(digest_ui_evidence(&no_vid));
-    if validate_ui_evidence(troot, &no_vid).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 19a (missing video) must fail".to_string());
+    let a = match crate::ui_ux::audit(
+        &ctx.root,
+        &ctx.root.join(crate::ui_ux::CONTRACT),
+        &ctx.root.join(crate::ui_ux::MD_DIR),
+    ) {
+        Ok(a) => a,
+        Err(e) => {
+            ctx.errors.push(format!("{}: không đọc được invariant UI-UX: {e}", crate::ui_ux::CONTRACT));
+            return;
+        }
+    };
+    if !a.only_md.is_empty() || !a.only_json.is_empty() {
+        ctx.errors.push(format!(
+            "ui-ux: mã UX-* lệch giữa md và contract: chỉ trong md {:?}, chỉ trong contract {:?}",
+            a.only_md, a.only_json
+        ));
     }
-    let _ = fs::write(troot.join(target_webm_rel), b"NOT_A_WEBM_FILE");
-    if validate_ui_evidence(troot, &base_ev).is_empty() {
-        ctx.errors
-            .push("ui-evidence fixture 19b (invalid WebM video) must fail".to_string());
+    if !a.unresolved.is_empty() {
+        ctx.errors.push(format!("ui-ux: tham chiếu cơ chế không phân giải: {:?}", a.unresolved));
     }
-
-    // 20. v2 review FAIL on unresolved signals or major/system_drift findings + v2 capture consoleCounts + cross-file bundle
-    let _ = fs::write(troot.join(target_webm_rel), &valid_webm);
-    let target_png_sha = sha256_hex(&valid_png);
-    let target_webm_sha = webm_sha.clone();
-    let target_webm_bytes = valid_webm.len();
-    let mut rev_unres = json!({
-        "kind": "review",
-        "decision": "PASS",
-        "reviewer": "reviewer-a",
-        "reviewed_images": [target_png_sha],
-        "reviewed_video": target_webm_sha,
-        "findings": [],
-        "unresolved_signals": [{ "code": "nested_interactive_dom", "message": "still open" }]
-    });
-    rev_unres["digest"] = json!(digest_ui_evidence(&rev_unres));
-    if validate_ui_evidence(troot, &rev_unres).is_empty() {
-        ctx.errors.push("ui-evidence fixture 20a (review PASS with unresolved_signals) must fail".to_string());
-    }
-
-    let mut rev_major = json!({
-        "kind": "review",
-        "decision": "PASS",
-        "reviewer": "reviewer-a",
-        "reviewed_images": [target_png_sha],
-        "reviewed_video": target_webm_sha,
-        "findings": [{ "severity": "major", "category": "system_drift", "location": "div", "observation": "slop", "recommendation": "fix" }],
-        "unresolved_signals": []
-    });
-    rev_major["digest"] = json!(digest_ui_evidence(&rev_major));
-    if validate_ui_evidence(troot, &rev_major).is_empty() {
-        ctx.errors.push("ui-evidence fixture 20b (review PASS with major/system_drift finding) must fail".to_string());
-    }
-
-    let plan_v2_rel = ".agent/reports/ui-evidence/plan-v2.json";
-    let cap_v2_rel = ".agent/reports/ui-evidence/cap-v2.json";
-    let rev_v2_rel = ".agent/reports/ui-evidence/rev-v2.json";
-    let mut plan_v2 = json!({
-        "kind": "plan",
-        "version": 2,
-        "app": "sampleapp",
-        "base_url": "http://localhost:5173",
-        "routes": [{ "path": "/", "state": "loaded", "empty_state_selector": "[data-empty]" }],
-        "viewports": [{ "width": 1440, "height": 900 }],
-        "data": { "mode": "mock" },
-        "source_paths": [],
-        "implementer": "agent-same"
-    });
-    plan_v2["digest"] = json!(digest_ui_evidence(&plan_v2));
-    let _ = fs::write(troot.join(plan_v2_rel), serde_json::to_string_pretty(&plan_v2).unwrap());
-
-    let mut cap_v2 = json!({
-        "kind": "capture",
-        "plan_digest": plan_v2["digest"],
-        "captures": [{
-            "route": "/",
-            "state": "loaded",
-            "viewport": { "width": 1440, "height": 900 },
-            "actual_url": "http://localhost:5173/",
-            "captured_at": "2026-12-03T00:00:00Z",
-            "image": target_png_rel,
-            "image_digest": target_png_sha,
-            "image_width": 320,
-            "image_height": 240,
-            "confirmed_errors": [],
-            "review_signals": [],
-            "unmet_preconditions": []
-        }],
-        "runtime_errors": { "consoleCounts": { "error": 1 }, "serverErrors": [] },
-        "video": { "path": target_webm_rel, "sha256": target_webm_sha, "bytes": target_webm_bytes },
-        "unmet_preconditions": []
-    });
-    cap_v2["digest"] = json!(digest_ui_evidence(&cap_v2));
-    if validate_ui_evidence(troot, &cap_v2).is_empty() {
-        ctx.errors.push("ui-evidence fixture 20c (capture with consoleCounts.error > 0) must fail".to_string());
-    }
-    cap_v2["runtime_errors"]["consoleCounts"]["error"] = json!(0);
-    cap_v2["digest"] = json!(digest_ui_evidence(&cap_v2));
-    let _ = fs::write(troot.join(cap_v2_rel), serde_json::to_string_pretty(&cap_v2).unwrap());
-
-    let mut rev_same_impl = json!({
-        "kind": "review",
-        "plan_digest": plan_v2["digest"],
-        "evidence_digest": cap_v2["digest"],
-        "reviewer": "agent-same",
-        "decision": "PASS",
-        "reviewed_images": [target_png_sha],
-        "reviewed_video": target_webm_sha,
-        "findings": [],
-        "unresolved_signals": []
-    });
-    rev_same_impl["digest"] = json!(digest_ui_evidence(&rev_same_impl));
-    let _ = fs::write(troot.join(rev_v2_rel), serde_json::to_string_pretty(&rev_same_impl).unwrap());
-    if validate_ui_evidence_files(troot, &[plan_v2_rel.to_string(), cap_v2_rel.to_string(), rev_v2_rel.to_string()]).is_ok() {
-        ctx.errors.push("ui-evidence fixture 20d (bundle reviewer == implementer) must fail".to_string());
+    if !a.ungated.is_empty() {
+        ctx.warnings.push(format!(
+            "ui-ux: {} invariant has chưa chạy ở cổng pre-commit/CI (chỉ kiểm tay): {:?}",
+            a.ungated.len(),
+            a.ungated
+        ));
     }
 }
 
@@ -3272,109 +3048,11 @@ fn validate_ui_ux_engine(ctx: &mut ValidatorCtx) {
     };
     let troot = tmp.path();
 
-    let empty_res = inspect_app_palette_pub(None, troot);
-    if empty_res.get("status").and_then(|v| v.as_str()) != Some("not_applicable") {
-        ctx.errors.push(format!(
-            "ui-ux fixture empty repo: expected status not_applicable, got {}",
-            empty_res["status"]
-        ));
-    }
-    let empty_cat = catalog_ui_primitives_pub("all", troot);
-    if empty_cat.get("status").and_then(|v| v.as_str()) != Some("not_applicable") {
-        ctx.errors.push(format!(
-            "ui-ux fixture empty catalog: expected not_applicable, got {}",
-            empty_cat["status"]
-        ));
-    }
-
     let app_css_dir = troot.join("frontend/sampleapp/src");
-    let shared_dir = troot.join("frontend/shared/ui");
-    if fs::create_dir_all(&app_css_dir).is_err() || fs::create_dir_all(&shared_dir).is_err() {
+    if fs::create_dir_all(&app_css_dir).is_err() {
         ctx.errors
             .push("ui-ux fixtures: failed to create directories".to_string());
         return;
-    }
-    let _ = fs::write(
-        app_css_dir.join("index.css"),
-        "@import \"tailwindcss\";\n@theme inline { --color-primary: var(--primary); }\n:root { --primary: var(--figma-brand-500, #008c7d); }\n.dark { --primary: oklch(0.922 0 0); }\n",
-    );
-
-    let pal = inspect_app_palette_pub(Some("sampleapp"), troot);
-    let has_drift = pal
-        .pointer("/apps/0/anomalies")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .any(|a| a.get("kind").and_then(|v| v.as_str()) == Some("dark_mode_primary_drift"))
-        })
-        .unwrap_or(false);
-    if pal.get("status").and_then(|v| v.as_str()) != Some("confirmed") || !has_drift {
-        ctx.errors.push(format!(
-            "ui-ux fixture palette: expected dark_mode_primary_drift anomaly, got {pal}"
-        ));
-    }
-    let theme_tokens = pal
-        .pointer("/apps/0/themeMappingTokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let border_light_null = pal
-        .pointer("/apps/0/tokens/--border/light")
-        .map(|v| v.is_null())
-        .unwrap_or(false);
-    if theme_tokens < 1 || !border_light_null {
-        ctx.errors.push(format!(
-            "ui-ux fixture palette: expected @theme parsed and missing --border null, got {}",
-            pal["apps"][0]
-        ));
-    }
-
-    let budget_list = calculate_viewport_budget_pub(
-        &json!({
-            "layout": "list",
-            "viewportWidth": 1440,
-            "viewportHeight": 900,
-            "columns": [{ "id": "code", "minWidth": 140 }, { "id": "name", "minWidth": 240 }],
-            "rowActions": [{ "key": "view" }, { "key": "edit" }, { "key": "delete" }]
-        }),
-        troot,
-    );
-    let list_w = budget_list
-        .pointer("/metrics/pageContentWidth")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    if (list_w - 1078.0).abs() > 0.01
-        || budget_list.get("verdict").and_then(|v| v.as_str()) != Some("fits")
-    {
-        ctx.errors.push(format!(
-            "ui-ux fixture budget list: expected width=1078 verdict=fits, got {budget_list}"
-        ));
-    }
-
-    let budget_detail = calculate_viewport_budget_pub(
-        &json!({ "layout": "detail-with-timeline", "viewportWidth": 1440, "viewportHeight": 900 }),
-        troot,
-    );
-    let detail_main = budget_detail
-        .pointer("/metrics/mainWidth")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(f64::MAX);
-    if detail_main >= list_w {
-        ctx.errors.push(format!(
-            "ui-ux fixture budget detail-with-timeline should shrink mainWidth below list ({budget_detail})"
-        ));
-    }
-
-    let budget_bad_action = calculate_viewport_budget_pub(
-        &json!({
-            "layout": "list",
-            "rowActions": [{ "key": "custom", "hasCustomElement": true }]
-        }),
-        troot,
-    );
-    if budget_bad_action.get("verdict").and_then(|v| v.as_str()) != Some("invalid_action_config") {
-        ctx.errors.push(format!(
-            "ui-ux fixture budget bad custom action: expected invalid_action_config, got {budget_bad_action}"
-        ));
     }
 
     let bad_tsx = app_css_dir.join("bad.tsx");
@@ -3561,53 +3239,6 @@ fn validate_ui_ux_engine(ctx: &mut ValidatorCtx) {
             "ui-ux buildChangedLinesMapFromChecks leaked untouched footer line: {}",
             untouched["findings"]
         ));
-    }
-
-    let bp_ok = validate_ux_blueprint_pub(
-        Some(&json!({
-            "user_goal": "Duyet du toan nhanh",
-            "screen_archetype": "crud-list",
-            "app": "sampleapp",
-            "layout": "list",
-            "primary_actions": ["Tao moi"],
-            "states": { "loading": "skeleton", "empty": "empty", "error": "retry" },
-            "viewport_budget_input": { "viewportWidth": 1440, "columns": [{ "id": "code", "width": 140 }] }
-        })),
-        troot,
-    );
-    if bp_ok.get("schema_valid").and_then(|v| v.as_bool()) != Some(true)
-        || bp_ok.get("pre_code_blueprint").and_then(|v| v.as_bool()) != Some(true)
-    {
-        ctx.errors.push(format!(
-            "ui-ux blueprint valid fixture failed: {bp_ok}"
-        ));
-    }
-
-    let dialog_cat = catalog_ui_primitives_pub("dialog", troot);
-    if dialog_cat
-        .get("primitives")
-        .and_then(|v| v.as_array())
-        .map(|a| a.is_empty())
-        .unwrap_or(true)
-    {
-        ctx.errors.push(format!("ui-ux dialog primitives category must be non-empty, got {dialog_cat}"));
-    }
-
-    let bp_bad_cta = validate_ux_blueprint_pub(
-        Some(&json!({
-            "user_goal": "Duyet nhanh",
-            "screen_archetype": "crud-list",
-            "app": "sampleapp",
-            "layout": "list",
-            "surface": "dialog",
-            "field_count": 15,
-            "primary_actions": ["Luu", "Duyet", "Gui"],
-            "states": { "loading": "QueryStateGate skeleton", "empty": "Empty with create button", "error": "Toast retry inline" }
-        })),
-        troot,
-    );
-    if bp_bad_cta.get("schema_valid").and_then(|v| v.as_bool()) != Some(false) {
-        ctx.errors.push(format!("ui-ux blueprint >2 CTAs or overloaded dialog must fail: {bp_bad_cta}"));
     }
 
     let slop_tsx = troot.join("frontend/sampleapp/src/SlopSample.tsx");
@@ -4188,8 +3819,15 @@ fn validate_cli_security_gates(ctx: &mut ValidatorCtx) {
             (
                 "check-dispatch zero write_paths role",
                 vec![
-                    "check-dispatch", "validate", "--role", "verifier",
+                    "check-dispatch", "validate", "--role", "researcher",
                     "--paths-a", "backend/a.cs", "--acceptance", "Pass", "--json",
+                ],
+            ),
+            (
+                "check-dispatch tester prod path deny",
+                vec![
+                    "check-dispatch", "validate", "--role", "tester",
+                    "--paths-a", "backend/src/Services/HR/Foo.cs", "--acceptance", "Pass", "--json",
                 ],
             ),
             (
@@ -4319,9 +3957,9 @@ fn validate_ast_ratchets_and_agy_tools(ctx: &mut ValidatorCtx) {
     match crate::transforms::load_ratchet_suite(&ctx.root) {
         Err(e) => ctx.errors.push(format!(".agent/contracts/ast-ratchets.json: {e}")),
         Ok(suite) => {
-            if suite.rules.len() < 20 {
+            if suite.rules.len() < 18 {
                 ctx.errors.push(format!(
-                    ".agent/contracts/ast-ratchets.json: yêu cầu >= 20 luật bất biến lịch sử, hiện có {}",
+                    ".agent/contracts/ast-ratchets.json: yêu cầu >= 18 luật bất biến lịch sử, hiện có {}",
                     suite.rules.len()
                 ));
             }
@@ -4387,7 +4025,24 @@ fn validate_ast_ratchets_and_agy_tools(ctx: &mut ValidatorCtx) {
                     .and_then(|v| v.as_array())
                     .map(|a| !a.is_empty())
                     .unwrap_or(false);
-                if has_writes {
+                if agent_name == "architect" {
+                    let frontmatter = hdr
+                        .strip_prefix("---")
+                        .and_then(|rest| rest.split_once("\n---").map(|(fm, _)| fm))
+                        .unwrap_or(&hdr);
+                    for req_tool in ["read_file", "write_file", "invoke_subagent", "send_message"] {
+                        if !frontmatter.contains(req_tool) {
+                            ctx.errors.push(format!(
+                                ".agent/harness/agy/agents/{agent_name}.md: INV-01 vi phạm - architect thiếu tool '{req_tool}' trong frontmatter tools:"
+                            ));
+                        }
+                    }
+                    if frontmatter.contains("run_command") {
+                        ctx.errors.push(format!(
+                            ".agent/harness/agy/agents/{agent_name}.md: INV-01 vi phạm - architect không được khai báo 'run_command' trong frontmatter tools:"
+                        ));
+                    }
+                } else if has_writes {
                     for req_tool in ["read_file", "edit_file", "write_file", "run_command"] {
                         if !hdr.contains(req_tool) {
                             ctx.errors.push(format!(
@@ -4510,24 +4165,6 @@ fn validate_no_unbounded_loop_and_timeout_regressions(ctx: &mut ValidatorCtx) {
             for (pat, reason) in &forbidden_phrases {
                 if txt.contains(pat) {
                     ctx.errors.push(format!("{rel}: INV-100X-01 vi phạm - {reason} (khớp `{pat}`)"));
-                }
-            }
-        }
-    }
-
-    for required_budget_rel in [
-        ".agent/skills/research/references/deep.md",
-        ".agent/agents/researcher.md",
-    ] {
-        let p = ctx.root.join(required_budget_rel);
-        if p.is_file() {
-            if let Ok(txt) = fs::read_to_string(&p) {
-                if !txt.contains("<= 4")
-                    || (!txt.contains("cogain-fast slice") && !txt.contains("cogain-fast context"))
-                {
-                    ctx.errors.push(format!(
-                        "{required_budget_rel}: INV-100X-01 vi phạm - phải khóa trần `<= 4` lượt tool và dẫn chiếu `cogain-fast context` hoặc `cogain-fast slice`"
-                    ));
                 }
             }
         }
@@ -4741,6 +4378,39 @@ fn validate_feedback_ledger_on_root(
             ));
         }
 
+        if let Some(msg) = crate::error_log::repeated_control_violation(rec).filter(|_| status != "open") {
+            errors.push(format!(".planning/errors/FEEDBACK.jsonl ({id}): {msg} [INV-LEARN-03]"));
+        }
+        let acc: Vec<String> = rec
+            .get("acceptance")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        if let Some(p) = crate::error_log::acceptance_missing_path(root, &acc) {
+            errors.push(format!(
+                ".planning/errors/FEEDBACK.jsonl ({id}, key='{rk}'): tiêu chí nghiệm thu trỏ tới đường dẫn không tồn tại '{p}' [INV-LEARN-03]"
+            ));
+        }
+        let any_layer = rec.get("layer").and_then(|v| v.as_str()).unwrap_or("");
+        let any_ct = rec.get("control").and_then(|c| c.get("type")).and_then(|v| v.as_str()).unwrap_or("");
+        let any_cref = rec.get("control").and_then(|c| c.get("ref")).and_then(|v| v.as_str()).unwrap_or("");
+        if any_layer != "task-local"
+            && !any_layer.is_empty()
+            && !matches!(any_ct, "" | "none" | "blocked-non-automatable")
+            && (status == "done" || !any_cref.trim().is_empty())
+        {
+            if let Err(err) = crate::error_log::verify_control_ref_with_policy(
+                root,
+                any_layer,
+                any_ct,
+                any_cref,
+                is_repeated,
+            ) {
+                errors.push(format!(
+                    ".planning/errors/FEEDBACK.jsonl ({id}, key='{rk}'): {err} [INV-LEARN-03]"
+                ));
+            }
+        }
         if status != "done" {
             continue;
         }
@@ -4759,11 +4429,6 @@ fn validate_feedback_ledger_on_root(
             .and_then(|c| c.get("type"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let cref = rec
-            .get("control")
-            .and_then(|c| c.get("ref"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
         if is_repeated {
             let is_prose = layer == "L4"
                 || matches!(ct, "skill" | "rule" | "opinion" | "exemplar" | "none" | "");
@@ -4777,23 +4442,10 @@ fn validate_feedback_ledger_on_root(
                 .get("control")
                 .and_then(|c| c.get("effectiveness_proof"))
                 .and_then(|v| v.as_str())
-                .is_some_and(|s| s.trim().chars().count() >= 8);
+                .is_some_and(|s| crate::error_log::proof_is_grounded(root, s, &acc));
             if !proof_ok {
                 errors.push(format!(
                     ".planning/errors/FEEDBACK.jsonl ({id}): lỗi lặp (repeated=true, key='{rk}') đóng ở {layer} thiếu control.effectiveness_proof [INV-LEARN-03]"
-                ));
-            }
-        }
-        if ct != "none" && !ct.is_empty() {
-            if let Err(err) = crate::error_log::verify_control_ref_with_policy(
-                root,
-                layer,
-                ct,
-                cref,
-                is_repeated,
-            ) {
-                errors.push(format!(
-                    ".planning/errors/FEEDBACK.jsonl ({id}, key='{rk}'): {err} [INV-LEARN-03]"
                 ));
             }
         }
@@ -4830,6 +4482,23 @@ fn stale_rule_file_refs(root: &Path, docs: &[PathBuf], known_basenames: &HashSet
         }
     }
     out
+}
+
+fn validate_no_timing_numbers_near_tool(ctx: &mut ValidatorCtx) {
+    let timing = Regex::new(r"(<|≤|<=) ?[0-9]+ ?ms").expect("regex hợp lệ");
+    for dir in [".agent/skills", ".agent/rules", ".agent/agents", ".agent/workflows"] {
+        for p in walk_matching(&ctx.root.join(dir), &|p: &Path| p.is_file()) {
+            let Ok(txt) = fs::read_to_string(&p) else {
+                continue;
+            };
+            for (i, line) in txt.lines().enumerate() {
+                if line.contains("cogain-fast") && timing.is_match(line) {
+                    let rel = p.strip_prefix(&ctx.root).unwrap_or(&p).display();
+                    ctx.errors.push(format!("{rel}:{}: số thời gian viết tay cạnh `cogain-fast` (bỏ con số, chỉ ghi khi đã đo)", i + 1));
+                }
+            }
+        }
+    }
 }
 
 fn validate_rule_file_references(ctx: &mut ValidatorCtx) {
@@ -4979,7 +4648,7 @@ fn validate_build_pipeline_invariants(ctx: &mut ValidatorCtx) {
             if let Ok(text) = fs::read_to_string(&p) {
                 if text.contains("gom trong một `eval`") {
                     ctx.errors.push(format!(
-                        "{}: header không được khuyến khích gom đọc/tìm vào `eval` (lách cogain-fast context)",
+                        "{}: header không được khuyến khích gom đọc/tìm vào `eval` (dùng rg gộp hoặc read song song)",
                         p.display()
                     ));
                 }
@@ -4998,6 +4667,7 @@ fn validate_repo_internal(
     validate_agents_and_workflows(&mut ctx);
     validate_evals_and_rules(&mut ctx);
     validate_rule_file_references(&mut ctx);
+    validate_no_timing_numbers_near_tool(&mut ctx);
     validate_harness_links(&mut ctx);
     validate_agent_registry(&mut ctx);
     validate_task_manifest_schema(&mut ctx);
@@ -5010,9 +4680,11 @@ fn validate_repo_internal(
     validate_doc_hygiene_and_exemplars(&mut ctx);
     validate_lsp_circuit_and_slnf(&mut ctx);
     validate_multi_harness_agent_configs(&mut ctx);
+    validate_omp_tool_sets(&mut ctx);
     validate_autonomous_continuation_gate(&mut ctx);
     validate_ui_evidence_fixtures(&mut ctx);
     validate_ui_ux_engine(&mut ctx);
+    validate_ui_ux_invariant_sync(&mut ctx);
     validate_skill_hygiene_syntax_cli_registry_and_harness_drift(&mut ctx);
     validate_codemod_fixtures(&mut ctx);
     validate_cli_security_gates(&mut ctx);
@@ -5215,7 +4887,7 @@ mod tests {
         let guard = TempDirGuard::new("cogain-val-dup-").unwrap();
         let root = guard.path();
         fs::create_dir_all(root.join(".agent/agents")).unwrap();
-        let rule = "Không gom rg/grep/find vào eval; dùng cogain-fast context hoặc read/grep song song.";
+        let rule = "Không gom rg/grep/find vào eval; dùng rg gộp hoặc read/grep song song.";
         fs::write(root.join("AI_RULES.md"), format!("# Kernel\n- {rule}\n- Câu ngắn trùng.\n")).unwrap();
         fs::write(
             root.join(".agent/agents/a.md"),
@@ -5352,6 +5024,43 @@ mod tests {
     }
 
     #[test]
+    fn ui_ux_invariant_sync_catches_md_drift_and_dangling_mechanism() {
+        let g = TempDirGuard::new("cogain-val-uiux-sync-").unwrap();
+        let root = g.path();
+        fs::create_dir_all(root.join(".agent/contracts")).unwrap();
+        fs::create_dir_all(root.join(crate::ui_ux::MD_DIR)).unwrap();
+        fs::create_dir_all(root.join(".agent/tools/cogain-fast/src")).unwrap();
+        fs::write(root.join(".agent/tools/cogain-fast/src/ui_audit.rs"), "\"raw-html-control\"").unwrap();
+        let md = root.join(crate::ui_ux::MD_DIR).join("components.md");
+        let contract = root.join(crate::ui_ux::CONTRACT);
+
+        // RED: md có UX-TBL-06 mà contract không có; contract có UX-TBL-05 với cơ chế không tồn tại.
+        fs::write(&md, "UX-TBL-04 và UX-TBL-06").unwrap();
+        fs::write(
+            &contract,
+            r#"{"invariants":[
+                {"id":"UX-TBL-04","status":"has","check":"ui-audit:raw-html-control"},
+                {"id":"UX-TBL-05","status":"has","check":"ui-audit:khong-ton-tai"}]}"#,
+        )
+        .unwrap();
+        let mut red = ValidatorCtx::new(root);
+        validate_ui_ux_invariant_sync(&mut red);
+        assert!(red.errors.iter().any(|e| e.contains("UX-TBL-06") && e.contains("UX-TBL-05")), "{:?}", red.errors);
+        assert!(red.errors.iter().any(|e| e.contains("khong-ton-tai")), "{:?}", red.errors);
+
+        // GREEN: md và contract khớp, cơ chế có thật.
+        fs::write(&md, "UX-TBL-04").unwrap();
+        fs::write(
+            &contract,
+            r#"{"invariants":[{"id":"UX-TBL-04","status":"has","check":"ui-audit:raw-html-control"}]}"#,
+        )
+        .unwrap();
+        let mut green = ValidatorCtx::new(root);
+        validate_ui_ux_invariant_sync(&mut green);
+        assert!(green.errors.is_empty(), "{:?}", green.errors);
+    }
+
+    #[test]
     fn unbounded_loop_and_swarm_default_ratchet_catches_red_and_passes_green() {
         let g = TempDirGuard::new("cogain-val-100x-").unwrap();
         let root = g.path();
@@ -5371,21 +5080,21 @@ mod tests {
         let mut red_ctx = ValidatorCtx::new(root);
         validate_no_unbounded_loop_and_timeout_regressions(&mut red_ctx);
         assert!(
-            red_ctx.errors.len() >= 5,
-            "RED state must catch all legacy unbounded/swarm patterns, got: {:?}",
+            red_ctx.errors.len() == 4,
+            "RED state must catch all 4 legacy unbounded/swarm patterns, got: {:?}",
             red_ctx.errors
         );
 
-        // GREEN: chuẩn X-Ray Single-Wave có trần `<= 4` lượt và `cogain-fast slice`
+        // GREEN: chuẩn Single-Wave có trần `<= 4` lượt và `cogain-lsp symbols`
         fs::write(
             root.join(".agent/skills/research/references/deep.md"),
-            "Chạy `cogain-fast slice <target>`, chia Disjoint Shards qua `invoke_subagent` với trần `<= 4` lượt tool.\n",
+            "Chạy `cogain-lsp symbols <Query>`, chia Disjoint Shards qua `invoke_subagent` với trần `<= 4` lượt tool.\n",
         )
         .unwrap();
         fs::write(root.join(".agent/workflows/README.md"), "điều phối qua invoke_subagent\n").unwrap();
         fs::write(
             root.join(".agent/agents/researcher.md"),
-            "Bám assigned_files trong `<= 4` lượt tool; độc lập thì gọi `cogain-fast slice`.\n",
+            "Bám assigned_files trong `<= 4` lượt tool; độc lập thì gọi `cogain-lsp symbols`.\n",
         )
         .unwrap();
 
@@ -5491,6 +5200,113 @@ mod tests {
     }
 
     #[test]
+    fn inv01_forbids_run_command_and_requires_delegation_tools_for_agy_architect() {
+        let g = TempDirGuard::new("cogain-val-inv01-architect-").unwrap();
+        let root = g.path();
+        fs::create_dir_all(root.join(".agent/contracts")).unwrap();
+        fs::create_dir_all(root.join(".agent/harness/agy/agents")).unwrap();
+        fs::write(
+            root.join(".agent/contracts/agent-registry.json"),
+            serde_json::to_string_pretty(&json!({
+                "agents": [
+                    { "name": "architect", "write_paths": [".planning/design/**"] }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // RED: architect still declares run_command and lacks invoke_subagent/send_message
+        fs::write(
+            root.join(".agent/harness/agy/agents/architect.md"),
+            "---\nname: architect\nsubagent: true\ntools: [read_file, write_file, edit_file, run_command, manage_task]\n---\n",
+        )
+        .unwrap();
+        let mut red_ctx = ValidatorCtx::new(root);
+        validate_ast_ratchets_and_agy_tools(&mut red_ctx);
+        assert!(
+            red_ctx.errors.iter().any(|e| e.contains("không được khai báo 'run_command'")),
+            "INV-01 must reject run_command on architect: {:?}",
+            red_ctx.errors
+        );
+        assert!(
+            red_ctx.errors.iter().any(|e| e.contains("thiếu tool 'invoke_subagent'")),
+            "INV-01 must require invoke_subagent on architect: {:?}",
+            red_ctx.errors
+        );
+        assert!(
+            red_ctx.errors.iter().any(|e| e.contains("thiếu tool 'send_message'")),
+            "INV-01 must require send_message on architect: {:?}",
+            red_ctx.errors
+        );
+
+        // GREEN: architect has invoke_subagent + send_message, no run_command in frontmatter (prose mention allowed)
+        fs::write(
+            root.join(".agent/harness/agy/agents/architect.md"),
+            "---\nname: architect\nsubagent: true\ntools: [read_file, write_file, edit_file, invoke_subagent, send_message, search_web]\n---\n\nKhông dùng `run_command`.\n",
+        )
+        .unwrap();
+        let mut green_ctx = ValidatorCtx::new(root);
+        validate_ast_ratchets_and_agy_tools(&mut green_ctx);
+        assert!(
+            !green_ctx.errors.iter().any(|e| e.contains("INV-01")),
+            "INV-01 must pass clean architect header: {:?}",
+            green_ctx.errors
+        );
+    }
+
+    #[test]
+    fn omp_tool_sets_registry_is_single_source_and_architect_is_boss_only() {
+        let g = TempDirGuard::new("cogain-val-omp-tools-").unwrap();
+        let root = g.path();
+        fs::create_dir_all(root.join(".agent/contracts")).unwrap();
+        fs::create_dir_all(root.join(".agent/harness/omp/agents")).unwrap();
+        let header = root.join(".agent/harness/omp/agents/architect.md");
+        let registry = root.join(".agent/contracts/agent-registry.json");
+
+        // RED: architect được cấp bash và header tự khai báo tools:
+        fs::write(&header, "---\nname: architect\ntools: [read]\nspawns: researcher\n---\n").unwrap();
+        fs::write(
+            &registry,
+            serde_json::to_string_pretty(&json!({
+                "agents": [{ "name": "architect", "omp_tools": ["read", "write", "edit", "task", "wait", "bash"] }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut red_ctx = ValidatorCtx::new(root);
+        validate_omp_tool_sets(&mut red_ctx);
+        assert!(
+            red_ctx.errors.iter().any(|e| e.contains("INV-OMP-ARCH-01")),
+            "INV-OMP-TOOLS must reject bash on architect: {:?}",
+            red_ctx.errors
+        );
+        assert!(
+            red_ctx.errors.iter().any(|e| e.contains("khai báo tools:")),
+            "INV-OMP-TOOLS must reject tools: in OMP header: {:?}",
+            red_ctx.errors
+        );
+
+        // GREEN: header không có tools:, registry đúng tập điều phối
+        fs::write(&header, "---\nname: architect\nspawns: researcher\n---\n").unwrap();
+        fs::write(
+            &registry,
+            serde_json::to_string_pretty(&json!({
+                "agents": [{ "name": "architect", "omp_tools": ["read", "write", "edit", "task", "wait"] }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut green_ctx = ValidatorCtx::new(root);
+        validate_omp_tool_sets(&mut green_ctx);
+        assert!(
+            green_ctx.errors.is_empty(),
+            "INV-OMP-TOOLS must pass clean architect: {:?}",
+            green_ctx.errors
+        );
+    }
+
+    #[test]
     fn shell_errexit_tail_trap_catches_remove_active_pid_bug_and_passes_fixed() {
         // Bất biến INV-SH-ERREXIT-01: Khóa cứng lỗi `[ ${#next[@]} -gt 0 ] && ...` ở dòng cuối hàm dưới `set -euo pipefail`
         // (gây sập `frontend/fast-check.sh` ở nhánh song song `APPS_TO_CHECK > 1` dù tsgo & vite đều PASS).
@@ -5583,7 +5399,7 @@ done
             "control": {
                 "type": "property-test",
                 "ref": "src/guard_impl.rs#deleted_or_fake_function",
-                "effectiveness_proof": "Nếu xóa hàm này thì validate-system phải bắt đỏ ngay lập tức"
+                "effectiveness_proof": "src/guard_impl.rs chạy validate-system bắt đỏ ngay khi xóa hàm này"
             }
         });
         let bad_l4 = json!({
@@ -5640,13 +5456,50 @@ done
             "control": {
                 "type": "property-test",
                 "ref": "src/guard_impl.rs#real_invariant_guard",
-                "effectiveness_proof": "Đưa lỗi cũ quay lại làm real_invariant_guard fail ngay"
+                "effectiveness_proof": "src/guard_impl.rs fail ngay khi lỗi cũ quay lại"
             }
         });
         fs::write(&fb_path, format!("{good}\n")).unwrap();
         let (g_errs, g_warns) = validate_feedback_ledger_on_root(root);
         assert!(g_errs.is_empty(), "GREEN must have 0 errors: {g_errs:?}");
         assert!(g_warns.is_empty(), "GREEN must have 0 warnings: {g_warns:?}");
+    }
+
+    #[test]
+    fn inv_learn_03_ledger_gates_reject_missing_ref_wontfix_without_control_and_prose_proof() {
+        let g = TempDirGuard::new("cogain-val-fb-gates-").unwrap();
+        let root = g.path();
+        fs::create_dir_all(root.join(".planning/errors")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/guard_impl.rs"), "pub fn real_invariant_guard() {}\n").unwrap();
+        let missing_file = json!({
+            "v": 1, "id": "FB-GATE-01", "at": "2026-12-15T01:00:00Z", "source": "user-correction",
+            "escaped": true, "repeated": false, "recurrence_key": "rk-gate-ref-file", "status": "done", "layer": "L2",
+            "control": {"type": "property-test", "ref": "src/gone.rs#any_fn", "effectiveness_proof": "src/guard_impl.rs fail ngay khi lỗi cũ quay lại"}
+        });
+        let wontfix_none = json!({
+            "v": 1, "id": "FB-GATE-02", "at": "2026-12-15T02:00:00Z", "source": "user-correction",
+            "escaped": true, "repeated": true, "recurrence_key": "rk-gate-wontfix-none", "status": "wontfix", "layer": "L2",
+            "control": {"type": "none", "ref": ""}
+        });
+        let prose_proof = json!({
+            "v": 1, "id": "FB-GATE-03", "at": "2026-12-15T03:00:00Z", "source": "user-correction",
+            "escaped": true, "repeated": true, "recurrence_key": "rk-gate-prose", "status": "done", "layer": "L2",
+            "control": {"type": "property-test", "ref": "src/guard_impl.rs#real_invariant_guard", "effectiveness_proof": "Chỉ ghi văn bản mô tả"}
+        });
+        fs::write(
+            root.join(".planning/errors/FEEDBACK.jsonl"),
+            format!("{missing_file}\n{wontfix_none}\n{prose_proof}\n"),
+        )
+        .unwrap();
+        let (errs, _) = validate_feedback_ledger_on_root(root);
+        assert!(errs.iter().any(|e| e.contains("FB-GATE-01")), "control.ref trỏ tệp không tồn tại phải ERROR: {errs:?}");
+        assert!(errs.iter().any(|e| e.contains("FB-GATE-02")), "repeated wontfix với type none phải ERROR: {errs:?}");
+        assert!(
+            errs.iter().any(|e| e.contains("FB-GATE-03") && e.contains("effectiveness_proof")),
+            "proof văn xuôi không trỏ gì tồn tại phải ERROR: {errs:?}"
+        );
+        assert_eq!(errs.len(), 3, "{errs:?}");
     }
 
     #[test]

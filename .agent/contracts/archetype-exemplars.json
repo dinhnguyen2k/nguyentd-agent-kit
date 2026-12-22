@@ -187,7 +187,7 @@
       ],
       "caution": [
         "LaborOrderService.cs: chỉ học phần `ISnapshotPolicy<HrConfirmSnapshotCommand, TEntity>` + khóa `HrConfirmedDate` khi `EWorkItemStatus.Closed`; KHÔNG copy `ImportListAsync` gọi gRPC trong DB transaction, KHÔNG copy `public override GetById/Create/Update`, và KHÔNG copy hàm báo cáo cũ lọc theo `CreatedDate`.",
-        "FE hr-confirm/labor-order: kiểm tra token `--primary` của app `hrm` qua `inspect_app_palette` và giữ `loading={q.isLoading} fetching={q.isFetching}`; không sao chép màu cứng."
+        "FE hr-confirm/labor-order: kiểm tra token `--primary` của app `hrm` bằng cách đọc theme CSS của app và giữ `loading={q.isLoading} fetching={q.isFetching}`; không sao chép màu cứng."
       ],
       "frontend_exemplars": [
         "frontend/hrm/src/routes/_app/hr-confirm/labor-order/index.tsx",

@@ -74,7 +74,7 @@ fn pct_from_sorted(sorted: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-fn summarize_latencies(mut vals: Vec<f64>) -> Value {
+pub(crate) fn summarize_latencies(mut vals: Vec<f64>) -> Value {
     vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let n = vals.len();
     let mean = if n > 0 {
@@ -247,13 +247,13 @@ fn run_live_fs_matrix(repo_root: &Path) -> (usize, usize, Vec<String>) {
         format!("blocked={} warn={} rule={:?}", d_enum_bad.blocked, d_enum_bad.warn_only, d_enum_bad.rule_id),
     );
 
-    // 3. AGY hook role resolution + verifier swarm dispatch gate exemption
+    // 3. AGY hook role resolution + tester swarm dispatch gate
     let _ = fs::create_dir_all(main_wt.join(".agent/scratch/.runtime/agy-sessions"));
     let _ = fs::write(
         main_wt.join(".agent/scratch/.runtime/agy-sessions/bench-ver-conv.json"),
         serde_json::to_string_pretty(&json!({
-            "role": "verifier",
-            "workerName": "ver-1",
+            "role": "tester",
+            "workerName": "tester-1",
             "usedSwarmNames": [],
             "updatedAt": 9999999999999u64
         }))
@@ -266,7 +266,7 @@ fn run_live_fs_matrix(repo_root: &Path) -> (usize, usize, Vec<String>) {
         "tool_input": { "CommandLine": "bash backend/fast-build.sh backend/tests/HR.Tests.csproj" }
     }));
     check(
-        "live_agy_verifier_role_allow_build",
+        "live_agy_tester_role_allow_build",
         agy_ver_build.get("decision").and_then(|v| v.as_str()) == Some("allow"),
         format!("got {agy_ver_build}"),
     );
@@ -275,10 +275,10 @@ fn run_live_fs_matrix(repo_root: &Path) -> (usize, usize, Vec<String>) {
         "toolName": "swarm",
         "cwd": main_wt.to_string_lossy(),
         "conversationId": "bench-main-conv",
-        "tool_input": { "action": "add", "name": "ver-1", "brief": "Run targeted build and tests." }
+        "tool_input": { "action": "add", "name": "tester-1", "brief": "allowed_paths: backend/tests/**\nacceptance: Run targeted build and tests." }
     }));
     check(
-        "live_agy_swarm_verifier_no_allowed_paths_allow",
+        "live_agy_swarm_tester_valid_brief_allow",
         agy_swarm_ver.get("decision").and_then(|v| v.as_str()) == Some("allow"),
         format!("got {agy_swarm_ver}"),
     );
@@ -951,7 +951,8 @@ fn parse_agy_transcript(path: &Path, tz_offset_secs: i64, date_filter: Option<&s
                             if args_str.contains("gitlab-tag") {
                                 cur_multi_satisfied.insert("tag");
                             }
-                            if args_str.contains("run-ui-gate")
+                            if args_str.contains("ui-probe")
+                                || args_str.contains("run-ui-gate")
                                 || args_str.contains("cogain-browser")
                                 || args_str.contains("dotnet test")
                                 || args_str.contains("vitest")

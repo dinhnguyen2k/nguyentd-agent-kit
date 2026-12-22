@@ -1,7 +1,6 @@
 ---
 name: reviewer
 description: Cogain code reviewer. Reviews a diff or file set against AI_RULES.md, domain rules, and review skills; reports findings with evidence and never edits.
-tools: [read, grep, glob, bash]
 spawns: ""
 autoloadSkills: [code-reviewer]
 output:

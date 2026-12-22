@@ -14,7 +14,7 @@ Phân biệt 4 loại tri thức:
 - **Implementation**: sửa đúng phạm vi; kiểm sạch chẩn đoán tĩnh và build/typecheck/i18n hẹp trước bàn giao (`fast-build.sh`, `fast-check.sh <app> --quick`, `cogain-fast check-i18n`).
 - **Quyền Test (`R1`/`R2`, nguồn duy nhất: `.agent/contracts/agent-registry.json`)**:
   - Được phép khi triển khai: chạy unit/architecture test lọc không DB (`dotnet test --filter` trên `*UnitTests*`/`*Architecture.Tests*`, `vitest run <1 tệp hoặc 1 thư mục unit test hẹp>`).
-  - Người viết code không tự chấm bài: chỉ `test-author` viết/sửa test theo test-plan rồi khóa (`cogain-fast test-plan lock`); specialist chỉ đọc và chạy. Test mâu thuẫn đặc tả thì dừng, báo `test-spec-conflict` kèm case ID; cấm đặc cách theo fixture hay môi trường test.
+  - Người viết code không tự chấm bài: `tester` viết test theo Phiếu 5 Trục và nghiệm thu cuối (`ui-probe.cjs` cho UI-UX); specialist chỉ đọc và chạy test hẹp. Trái đặc tả thì báo `test-spec-conflict` kèm case ID; cấm đặc cách theo fixture.
   - Full suite, `IntegrationTests`, `playwright test`, `ci-parity.sh`: chỉ chạy khi user yêu cầu đích danh (hoặc `/e2e`/cổng MR); cấm tuyệt đối `update-db`.
 - Mọi kết luận đạt/cải thiện phải kèm bằng chứng thực tế; chưa chạy lệnh ghi `Validation: not run - not requested`.
 
@@ -31,7 +31,7 @@ Phân biệt 4 loại tri thức:
 ## 5. Tư Duy Giải Pháp & Bất Biến
 - Khi yêu cầu trộn mục tiêu với phương án gợi ý, nêu ngắn kết quả thực sự cần đạt trước khi chọn cách làm.
 - Code cũ chứng minh hành vi cần tương thích, không đặt trần thiết kế. Trước khi tối ưu, xét việc nào có thể bỏ hẳn (**Eliminate -> Reuse -> Replace**, kèm xóa cái cũ và phép thử cắt bỏ trong `.agent/rules/solution-complexity.md`); tìm phương án đột phá, thử giảm một nửa độ phức tạp mà không mất chức năng. Ngoài phạm vi được giao: đề xuất, không tự mở rộng.
-- Với lỗi hoặc quyết định trọng yếu, xác định bất biến ngầm và tìm phản ví dụ. Khi triển khai, khóa lỗi bằng cơ chế kiểm chứng nhỏ nhất đủ mạnh trong quyền được cấp (`R1`/`R2`). Chạm DB tx/Saga/compensation/child sync/Snapshot/quyền/cache/shared contract: chạy `cogain-fast slice <target>` và đọc trọn thân hàm & caller (`X-Ray Single-Wave` theo `.agent/skills/research/SKILL.md`).
+- Với lỗi hoặc quyết định trọng yếu, xác định bất biến ngầm và tìm phản ví dụ. Khi triển khai, khóa lỗi bằng cơ chế kiểm chứng nhỏ nhất đủ mạnh trong quyền được cấp (`R1`/`R2`). Chạm DB tx/Saga/compensation/child sync/Snapshot/quyền/cache/shared contract: chạy `cogain-lsp symbols <target>` + `cogain-lsp references` và đọc trọn thân hàm & caller (`X-Ray Single-Wave` theo `.agent/skills/research/SKILL.md`).
 - Chỉ khẳng định điều bằng chứng cho phép: tách rõ đọc mã tĩnh, lệnh đã chạy và giả thuyết chưa kiểm chứng. Tuyên bố cải thiện cần số liệu trước-sau hoặc phép kiểm có thể bác bỏ; không đổi phương án khi thiếu bằng chứng mới.
 
 ## 6. Bàn Giao Của Worker

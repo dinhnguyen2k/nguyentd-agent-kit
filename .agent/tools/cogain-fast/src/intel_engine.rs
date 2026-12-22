@@ -1,6 +1,6 @@
 use crate::common::{
-    acquire_file_lock, atomic_write_bytes, collect_files, count_lines_fast, resolve_target_root,
-    sha256_hex, to_posix_rel, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK,
+    acquire_file_lock, atomic_write_bytes, resolve_target_root,
+    sha256_hex, EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK,
 };
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -72,39 +72,6 @@ pub struct EarlyCutoffReport {
     pub interface_changed_files: Vec<String>,
     pub affected_cone_files: Vec<String>,
     pub downstream_saved: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ImpactFinding {
-    pub severity: String,
-    pub code: String,
-    pub file: String,
-    pub line: usize,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct HotspotFile {
-    pub file: String,
-    pub lines: usize,
-    pub public_methods: usize,
-    pub findings: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ImpactAuditReport {
-    pub target: String,
-    pub elapsed_ms: u128,
-    pub matched_files: usize,
-    pub total_lines: usize,
-    pub backend_files: usize,
-    pub frontend_files: usize,
-    pub test_files: Vec<String>,
-    pub hotspots: Vec<HotspotFile>,
-    pub findings: Vec<ImpactFinding>,
-    pub shards: BTreeMap<String, Vec<String>>,
-    pub callers_sample: Vec<String>,
-    pub open_invariants: Vec<String>,
 }
 
 /// Trích xuất chữ ký giao diện công khai (public/exported surface) của tệp TS/TSX bằng AST thật (`oxc_parser`).
@@ -507,7 +474,7 @@ fn resolve_ts_dep_to_rel(from_rel: &str, dep: &str, known: &BTreeMap<String, Fil
 
 /// Thuật toán Salsa Early Cutoff:
 /// - Nếu `body_sha` không đổi -> `Unchanged` (0 việc).
-/// - Nếu `body_sha` đổi nhưng `interface_sha` giữ nguyên -> `EarlyCutoff` (O(1): không lan truyền downstream!).
+/// - Nếu `body_sha` đổi nhưng `interface_sha` giữ nguyên -> `EarlyCutoff` (không lan truyền downstream).
 /// - Nếu `interface_sha` đổi -> duyệt BFS trên đồ thị phụ thuộc ngược trả đúng `Minimal Affected Cone`.
 pub fn evaluate_early_cutoff(
     root: &Path,
@@ -647,443 +614,11 @@ fn collect_git_changed_code_files(root: &Path) -> Vec<String> {
     files
 }
 
-/// Phân tích rủi ro giao dịch, vòng đời WorkItem, khớp khóa Import, múi giờ VN và độ phức tạp
-/// trên 1 tệp mã nguồn (C# hoặc TS/TSX) — chặn đúng lớp lỗi 7 P0 ngày 15/12 trước khi sửa mã.
-pub fn analyze_file_impact_findings(rel: &str, content: &str) -> (usize, Vec<ImpactFinding>) {
-    let mut findings = Vec::new();
-    let lower = rel.to_ascii_lowercase();
-    let mut public_methods = 0usize;
-
-    if lower.ends_with(".cs") {
-        let cleaned = strip_comments_and_string_contents(content);
-        let lines: Vec<&str> = cleaned.lines().collect();
-
-        static RE_PUB_METHOD: OnceLock<Regex> = OnceLock::new();
-        let re_pub = RE_PUB_METHOD.get_or_init(|| {
-            Regex::new(r"^\s*(?:public|protected)\s+(?:virtual\s+|override\s+|async\s+|static\s+|sealed\s+)*[A-Za-z0-9_<>,\.\?\[\]]+\s+[A-Za-z_][A-Za-z0-9_]*\s*\(").unwrap()
-        });
-        static RE_CELL_HARDCODE: OnceLock<Regex> = OnceLock::new();
-        let re_cell = RE_CELL_HARDCODE.get_or_init(|| Regex::new(r"\.Cell\s*\([^,]+,\s*\d+\s*\)").unwrap());
-
-        let has_override_create_or_exec = cleaned.contains("override Task<Result<")
-            && (cleaned.contains("Create(") || cleaned.contains("ExecuteCreateWriteAsync("));
-        let uses_workitem_lifecycle = cleaned.contains("CreateWithWorkItemAsync")
-            || cleaned.contains("CreateWithWorkItemBatchAsync");
-
-        // 1. P0-tx-external-grpc-create: override Create bọc base.Create trong CreateWithWorkItemAsync
-        if let Some(idx) = lines.iter().position(|l| {
-            l.contains("override") && l.contains("Create(") && !l.contains("ExecuteCreateWriteAsync")
-        }) {
-            let window: String = lines[idx..(idx + 35).min(lines.len())].join("\n");
-            if window.contains("CreateWithWorkItemAsync") && window.contains("base.Create(") {
-                findings.push(ImpactFinding {
-                    severity: "P0".into(),
-                    code: "tx-external-grpc-create".into(),
-                    file: rel.into(),
-                    line: idx + 1,
-                    detail: "Override Create() bọc base.Create() trong CreateWithWorkItemAsync -> kéo gRPC snapshot vào trong DB transaction; cần dùng ExecuteCreateWriteAsync.".into(),
-                });
-            }
-        }
-
-        // 2. P0-nested-lifecycle: Service có override ExecuteCreateWriteAsync/Create với WorkItem
-        //    NHƯNG method khác trong cùng file lại gọi base.Create(...) bên trong CreateWithWorkItem(Batch)Async (P0-01 / P0-02 SupplyRequest)
-        if has_override_create_or_exec && uses_workitem_lifecycle {
-            let mut exec_line = None;
-            for (i, l) in lines.iter().enumerate() {
-                if l.contains("override") && l.contains("ExecuteCreateWriteAsync") {
-                    exec_line = Some(i);
-                    break;
-                }
-            }
-            if let Some(el) = exec_line {
-                let exec_end = find_method_end_line(&lines, el);
-                let exec_win: String = lines[el..=exec_end.min(lines.len().saturating_sub(1))].join("\n");
-                if exec_win.contains("CreateWithWorkItem") {
-                    for (i, l) in lines.iter().enumerate() {
-                        if i >= el && i <= exec_end {
-                            continue;
-                        }
-                        if l.contains("CreateWithWorkItemAsync")
-                            || l.contains("CreateWithWorkItemBatchAsync")
-                        {
-                            let win: String = lines[i..(i + 45).min(lines.len())].join("\n");
-                            if win.contains("base.Create(") {
-                                findings.push(ImpactFinding {
-                                    severity: "P0".into(),
-                                    code: "nested-workitem-lifecycle".into(),
-                                    file: rel.into(),
-                                    line: i + 1,
-                                    detail: "Gọi base.Create() bên trong CreateWithWorkItem(Batch)Async trong khi ExecuteCreateWriteAsync đã tự tạo WorkItem -> tạo WorkItem 2 lần, mất liên kết/autoComplete (P0-01/P0-02).".into(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. P0-post-commit-db-write: AfterCreateAsync / AfterUpdateAsync ghi DB hoặc SaveChangesAsync sau commit (P0-03 / P0-04)
-        for (i, l) in lines.iter().enumerate() {
-            if re_pub.is_match(l) {
-                public_methods += 1;
-            }
-            if l.contains("override")
-                && (l.contains("AfterCreateAsync(") || l.contains("AfterUpdateAsync("))
-            {
-                let body = extract_method_body(&lines, i, 80);
-                if body.contains("SaveChangesAsync")
-                    || body.contains(".UpdateAsync(")
-                    || body.contains(".Update(")
-                    || body.contains("ExecuteUpdateAsync")
-                    || body.contains("SyncBalancesAsync")
-                {
-                    findings.push(ImpactFinding {
-                        severity: "P0".into(),
-                        code: "post-commit-db-write".into(),
-                        file: rel.into(),
-                        line: i + 1,
-                        detail: "AfterCreateAsync/AfterUpdateAsync thực hiện ghi DB/SaveChangesAsync sau khi transaction chính đã commit -> rủi ro rách tính nguyên tử (P0-03/P0-04).".into(),
-                    });
-                }
-            }
-
-            // 4. P0-unflushed-update-in-tx: gọi _repository.UpdateAsync trong method import/lifecycle nhưng thiếu SaveChangesAsync (P0-05)
-            if l.contains("_repository.UpdateAsync(") || l.contains("Repository.UpdateAsync(") {
-                let start = i.saturating_sub(20);
-                let end = (i + 60).min(lines.len());
-                let scope = lines[start..end].join("\n");
-                if (scope.contains("UpdateWorkItemAsync") || scope.contains("ExecuteInTransactionAsync"))
-                    && !scope.contains("SaveChangesAsync")
-                    && !scope.contains("SaveTrackedChangesAsync")
-                {
-                    findings.push(ImpactFinding {
-                        severity: "P0".into(),
-                        code: "unflushed-tracker-update".into(),
-                        file: rel.into(),
-                        line: i + 1,
-                        detail: "Gọi _repository.UpdateAsync() trong nhánh WorkItem/transaction nhưng không thấy SaveChangesAsync gần đó -> có thể thành công giả không lưu DB (P0-05).".into(),
-                    });
-                }
-            }
-        }
-
-        // 5. P1-excel-hardcoded-cell & ambiguous fallback FirstOrDefault trong *.Import.cs
-        if lower.contains(".import.cs") || lower.contains("import") {
-            let cell_hits = re_cell.find_iter(&cleaned).count();
-            if cell_hits >= 5 {
-                findings.push(ImpactFinding {
-                    severity: "P1".into(),
-                    code: "excel-hardcoded-cell-index".into(),
-                    file: rel.into(),
-                    line: 1,
-                    detail: format!(
-                        "Chứa {cell_hits} vị trí đọc/ghi chỉ số cột cứng `.Cell(row, N)` -> dễ lệch cột khi thêm/đổi thứ tự cột."
-                    ),
-                });
-            }
-            for (i, l) in lines.iter().enumerate() {
-                if l.contains(".FirstOrDefault(") && (l.contains("== null") || l.contains("IsNullOrEmpty") || l.contains("Compatible")) {
-                    findings.push(ImpactFinding {
-                        severity: "P1".into(),
-                        code: "ambiguous-fallback-firstordefault".into(),
-                        file: rel.into(),
-                        line: i + 1,
-                        detail: "Matcher fallback dùng FirstOrDefault khi khóa phụ null/mơ hồ -> có thể ghi đè nhầm bản ghi lịch sử (P0-06); chỉ cập nhật khi Count == 1.".into(),
-                    });
-                    break;
-                }
-            }
-        }
-
-        // 6. P1-empty-catch / swallow exception
-        for (i, l) in lines.iter().enumerate() {
-            if l.contains("catch") && l.contains("{}") {
-                findings.push(ImpactFinding {
-                    severity: "P1".into(),
-                    code: "empty-catch".into(),
-                    file: rel.into(),
-                    line: i + 1,
-                    detail: "Khối catch rỗng nuốt ngoại lệ.".into(),
-                });
-            }
-        }
-    } else if lower.ends_with(".ts") || lower.ends_with(".tsx") {
-        let lines: Vec<&str> = content.lines().collect();
-        let mut any_count = 0usize;
-        let mut effect_count = 0usize;
-        for (i, l) in lines.iter().enumerate() {
-            if l.contains("export function ") || l.contains("export const ") {
-                public_methods += 1;
-            }
-            if l.contains(".toISOString().slice(") || l.contains(".toISOString().split(") {
-                findings.push(ImpactFinding {
-                    severity: "P0".into(),
-                    code: "vn-timezone-date-slice".into(),
-                    file: rel.into(),
-                    line: i + 1,
-                    detail: "Dùng .toISOString().slice/split trên Date cục bộ gây lệch -1 ngày ở múi giờ Asia/Ho_Chi_Minh; chuyển sang DateKey.".into(),
-                });
-            }
-            if l.contains("<Select ") && l.contains("?? ''") {
-                findings.push(ImpactFinding {
-                    severity: "P1".into(),
-                    code: "radix-select-empty-string".into(),
-                    file: rel.into(),
-                    line: i + 1,
-                    detail: "Truyền value={... ?? ''} vào <Select> gốc dễ gây vòng lặp onValueChange(\"\").".into(),
-                });
-            }
-            if l.contains(" as any") || l.contains(": any") {
-                any_count += 1;
-            }
-            if l.contains("useEffect(") {
-                effect_count += 1;
-            }
-        }
-        if any_count >= 5 {
-            findings.push(ImpactFinding {
-                severity: "P1".into(),
-                code: "explicit-any-debt".into(),
-                file: rel.into(),
-                line: 1,
-                detail: format!("Chứa {any_count} vị trí `any` tắt kiểm tra kiểu TypeScript."),
-            });
-        }
-        if effect_count >= 4 {
-            findings.push(ImpactFinding {
-                severity: "P2".into(),
-                code: "excessive-use-effect".into(),
-                file: rel.into(),
-                line: 1,
-                detail: format!("Chứa {effect_count} `useEffect` -> ứng viên nặng để gom về render derivation / event handler."),
-            });
-        }
-    }
-
-    (public_methods, findings)
-}
-
-fn find_method_end_line(lines: &[&str], start: usize) -> usize {
-    let mut depth = 0i32;
-    let mut saw_brace = false;
-    for (offset, l) in lines.iter().skip(start).take(120).enumerate() {
-        for ch in l.chars() {
-            if ch == '{' {
-                depth += 1;
-                saw_brace = true;
-            } else if ch == '}' {
-                depth -= 1;
-            }
-        }
-        if saw_brace && depth <= 0 {
-            return start + offset;
-        }
-        if !saw_brace && l.trim_end().ends_with(';') {
-            return start + offset;
-        }
-    }
-    (start + 25).min(lines.len().saturating_sub(1))
-}
-
-fn extract_method_body(lines: &[&str], start: usize, max_lines: usize) -> String {
-    let mut out = String::new();
-    let mut depth = 0i32;
-    let mut saw_brace = false;
-    for l in lines.iter().skip(start).take(max_lines) {
-        out.push_str(l);
-        out.push('\n');
-        for ch in l.chars() {
-            if ch == '{' {
-                depth += 1;
-                saw_brace = true;
-            } else if ch == '}' {
-                depth -= 1;
-            }
-        }
-        if saw_brace && depth <= 0 {
-            break;
-        }
-    }
-    out
-}
-
-pub fn run_impact_audit(root: &Path, target: &str) -> ImpactAuditReport {
-    let t0 = Instant::now();
-    let needle = target.trim().to_ascii_lowercase();
-    let needle_kebab = needle.replace('_', "-");
-    let needle_compact = needle.replace(['-', '_', '/', '.'], "");
-
-    let mut candidate_files: Vec<PathBuf> = Vec::new();
-    let direct_path = root.join(target);
-    let direct_exists = direct_path.exists();
-    if direct_path.is_file() {
-        candidate_files.push(direct_path.clone());
-    } else if direct_path.is_dir() {
-        candidate_files.extend(collect_files(&direct_path, &[".cs", ".ts", ".tsx"], true));
-    } else {
-        for base in ["backend/src", "backend/tests", "frontend"] {
-            let p = root.join(base);
-            if p.is_dir() {
-                candidate_files.extend(collect_files(&p, &[".cs", ".ts", ".tsx"], true));
-            }
-        }
-    }
-
-    let matched: Vec<(String, PathBuf)> = candidate_files
-        .into_par_iter()
-        .filter_map(|p| {
-            let rel = to_posix_rel(root, &p);
-            let low = rel.to_ascii_lowercase();
-            // Bỏ qua tệp auto-generated (EF Core Migrations / Designer / Snapshot / routeTree.gen) để không làm nhiễu bảng điểm nóng
-            if low.ends_with(".designer.cs")
-                || low.ends_with("modelsnapshot.cs")
-                || low.contains("/migrations/")
-                || low.ends_with("routetree.gen.ts")
-            {
-                return None;
-            }
-            let low_compact = low.replace(['-', '_', '/'], "");
-            if direct_exists
-                || low.contains(&needle)
-                || low.contains(&needle_kebab)
-                || (!needle_compact.is_empty() && low_compact.contains(&needle_compact))
-            {
-                Some((rel, p))
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    let per_file: Vec<(String, usize, usize, Vec<ImpactFinding>, bool, bool)> = matched
-        .par_iter()
-        .filter_map(|(rel, abs)| {
-            let content = fs::read_to_string(abs).ok()?;
-            let lines = count_lines_fast(content.as_bytes());
-            let is_test = rel.starts_with("backend/tests/")
-                || rel.contains("__tests__/")
-                || rel.ends_with(".test.ts")
-                || rel.ends_with(".test.tsx")
-                || rel.ends_with(".spec.ts")
-                || rel.ends_with(".spec.tsx");
-            let (pub_m, findings) = if is_test {
-                (0, Vec::new())
-            } else {
-                analyze_file_impact_findings(rel, &content)
-            };
-            let is_be = rel.starts_with("backend/");
-            Some((rel.clone(), lines, pub_m, findings, is_test, is_be))
-        })
-        .collect();
-
-    let mut total_lines = 0usize;
-    let mut backend_files = 0usize;
-    let mut frontend_files = 0usize;
-    let mut test_files = Vec::new();
-    let mut hotspots = Vec::new();
-    let mut all_findings = Vec::new();
-    let mut shard_buckets: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
-
-    for (rel, lines, pub_m, findings, is_test, is_be) in per_file {
-        total_lines += lines;
-        if is_test {
-            test_files.push(rel.clone());
-        } else if is_be {
-            backend_files += 1;
-            let low = rel.to_ascii_lowercase();
-            let bucket = if low.contains("import") || low.contains("export") || low.contains("excel") {
-                "backend_import_export"
-            } else {
-                "backend_core"
-            };
-            shard_buckets
-                .entry(bucket.to_string())
-                .or_default()
-                .push((lines, rel.clone()));
-        } else {
-            frontend_files += 1;
-            let bucket = if rel.starts_with("frontend/shared/") {
-                "frontend_shared"
-            } else {
-                "frontend_app"
-            };
-            shard_buckets
-                .entry(bucket.to_string())
-                .or_default()
-                .push((lines, rel.clone()));
-        }
-        let fcount = findings.len();
-        all_findings.extend(findings);
-        if !is_test {
-            hotspots.push(HotspotFile {
-                file: rel,
-                lines,
-                public_methods: pub_m,
-                findings: fcount,
-            });
-        }
-    }
-
-    let mut shards: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (k, mut items) in shard_buckets {
-        items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        shards.insert(k, items.into_iter().map(|(_, f)| f).collect());
-    }
-
-    hotspots.sort_by(|a, b| b.lines.cmp(&a.lines));
-    hotspots.truncate(16);
-    test_files.sort();
-    all_findings.sort_by(|a, b| {
-        a.severity
-            .cmp(&b.severity)
-            .then_with(|| a.file.cmp(&b.file))
-            .then_with(|| a.line.cmp(&b.line))
-    });
-
-    // Tìm nhanh danh sách mở trong FEEDBACK.jsonl liên quan tới target (lọc bỏ escaped-sibling-repair giả)
-    let mut open_invariants = Vec::new();
-    let fb_path = root.join(".planning/errors/FEEDBACK.jsonl");
-    if let Ok((recs, _)) = crate::error_log::read_feedback_records_pub(&fb_path) {
-        for r in recs {
-            if r.get("status").and_then(|v| v.as_str()) != Some("open") {
-                continue;
-            }
-            let key = r.get("recurrence_key").and_then(|v| v.as_str()).unwrap_or("");
-            if key.starts_with("escaped-sibling-repair:") {
-                continue;
-            }
-            let raw_str = r.to_string().to_ascii_lowercase();
-            if raw_str.contains(&needle) || raw_str.contains(&needle_kebab) {
-                let id = r.get("id").and_then(|v| v.as_str()).unwrap_or("?");
-                let sym = r.get("symptom").and_then(|v| v.as_str()).unwrap_or("");
-                open_invariants.push(format!("{id} [{key}]: {sym}"));
-            }
-        }
-    }
-
-    ImpactAuditReport {
-        target: target.to_string(),
-        elapsed_ms: t0.elapsed().as_millis(),
-        matched_files: matched.len(),
-        total_lines,
-        backend_files,
-        frontend_files,
-        test_files: test_files.into_iter().take(15).collect(),
-        hotspots,
-        findings: all_findings.into_iter().take(60).collect(),
-        shards,
-        callers_sample: Vec::new(),
-        open_invariants,
-    }
-}
-
-/// Động từ 1/5: `cogain-fast context <target> [--impact|--deep|--early-cutoff|--json]`
-/// Tự động tích hợp toàn bộ engine tra cứu sẵn có (`slice`, `why`, `query-key-graph`, `hook-debt`, `arch-graph`, `inspect-hooks`, `inventory`, `audit-archetype`).
+/// Nhánh `context`: `--early-cutoff` và các nhánh con dùng engine có sẵn.
 pub fn run_context(args: &[String]) -> i32 {
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast context - Chụp lát cắt đồ thị ảnh hưởng, điểm nóng độ phức tạp & lỗi P0 giao dịch (<120ms)\n\nCách dùng:\n  cogain-fast context <entity|file|dir> [--impact] [--deep] [--json]\n  cogain-fast context --early-cutoff [--update] [--files <f1,f2>] [--json]\n\nNhánh chuyên sâu tích hợp sẵn:\n  cogain-fast context graph <arch-graph args...>\n  cogain-fast context keys <query-key-graph args...>\n  cogain-fast context debt <hook-debt args...>\n  cogain-fast context why <path[:line]>\n  cogain-fast context hooks <inspect-hooks args...>\n  cogain-fast context inventory <inventory args...>"
+            "cogain-fast context - Nhánh chuyên sâu\n\nCách dùng:\n  cogain-fast context --early-cutoff [--update] [--files <f1,f2>] [--json]\n\nNhánh con:\n  cogain-fast context graph <arch-graph args...>\n  cogain-fast context keys <query-key-graph args...>\n  cogain-fast context debt <hook-debt args...>\n  cogain-fast context why <path[:line]>\n  cogain-fast context hooks <inspect-hooks args...>\n  cogain-fast context inventory <inventory args...>"
         );
         return EXIT_OK;
     }
@@ -1100,13 +635,13 @@ pub fn run_context(args: &[String]) -> i32 {
 
     let as_json = args.iter().any(|a| a == "--json");
     let early_cutoff_mode = args.iter().any(|a| a == "--early-cutoff");
-    let impact_only = args.iter().any(|a| a == "--impact");
-    let full_mode = args.iter().any(|a| a == "--full");
-    let deep_mode = args.iter().any(|a| a == "--deep");
+    if !early_cutoff_mode {
+        eprintln!("Subcommand không hợp lệ: context {}. Dùng `cogain-lsp definition|references` hoặc `rg -n -w <Symbol>`.", args[0]);
+        return EXIT_INVALID_ARGS;
+    }
     let update_store = args.iter().any(|a| a == "--update");
     let mut root_arg: Option<String> = None;
     let mut files_arg: Vec<String> = Vec::new();
-    let mut target: Option<String> = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -1124,12 +659,7 @@ pub fn run_context(args: &[String]) -> i32 {
                         .filter(|s| !s.is_empty()),
                 );
             }
-            a if a.starts_with('-') => {}
-            pos => {
-                if target.is_none() {
-                    target = Some(pos.to_string());
-                }
-            }
+            _ => {}
         }
         i += 1;
     }
@@ -1162,7 +692,7 @@ pub fn run_context(args: &[String]) -> i32 {
             );
             if !report.early_cutoff_files.is_empty() {
                 println!(
-                    "  ✓ Early Cutoff O(1) (0 downstream invalidation): {}",
+                    "  ✓ Early Cutoff: {}",
                     report.early_cutoff_files.join(", ")
                 );
             }
@@ -1185,118 +715,6 @@ pub fn run_context(args: &[String]) -> i32 {
             }
         }
         return EXIT_OK;
-    }
-
-    let Some(tgt) = target else {
-        eprintln!("Thiếu <target>. Dùng `cogain-fast context --help`.");
-        return EXIT_INVALID_ARGS;
-    };
-
-    let report = run_impact_audit(&root, &tgt);
-    if as_json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
-        return EXIT_OK;
-    }
-
-    println!(
-        "⚡ COGAIN CONTEXT & BLAST-RADIUS: `{}` ({}ms)",
-        report.target, report.elapsed_ms
-    );
-    println!(
-        "  Quy mô: {} tệp ({} BE, {} FE, {} test) | {} dòng mã",
-        report.matched_files,
-        report.backend_files,
-        report.frontend_files,
-        report.test_files.len(),
-        report.total_lines
-    );
-    let hotspot_cap = if full_mode { 16 } else { 8 };
-    let finding_cap = if full_mode { 60 } else { 15 };
-    let shard_cap = if full_mode { 1000 } else { 6 };
-
-    if !report.hotspots.is_empty() {
-        println!(
-            "  Điểm nóng độ phức tạp (top {}):",
-            report.hotspots.len().min(hotspot_cap)
-        );
-        for h in report.hotspots.iter().take(hotspot_cap) {
-            println!(
-                "    - {} ({} dòng, {} public fn, {} cảnh báo)",
-                h.file, h.lines, h.public_methods, h.findings
-            );
-        }
-    }
-    if !report.findings.is_empty() {
-        println!(
-            "  Rủi ro tiền-kiểm phát hiện tĩnh ({}):",
-            report.findings.len()
-        );
-        for f in report.findings.iter().take(finding_cap) {
-            println!("    - [{}] {}:{} ({}): {}", f.severity, f.file, f.line, f.code, f.detail);
-        }
-        if !full_mode && report.findings.len() > finding_cap {
-            println!(
-                "    (+{} cảnh báo khác — dùng `--full` hoặc `--json` để xem hết)",
-                report.findings.len() - finding_cap
-            );
-        }
-    } else {
-        println!("  Rủi ro tiền-kiểm phát hiện tĩnh: 0 lỗi P0/P1 theo luật hiện tại.");
-    }
-    if !impact_only && !report.shards.is_empty() {
-        println!("  Phân vùng rời nhau sẵn sàng giao `researcher` ({} shards):", report.shards.len());
-        let mut any_truncated = false;
-        for (shard_name, files) in &report.shards {
-            println!("    [{shard_name}] ({} tệp):", files.len());
-            for f in files.iter().take(shard_cap) {
-                println!("      - {f}");
-            }
-            if files.len() > shard_cap {
-                any_truncated = true;
-                println!("      (+{} tệp khác)", files.len() - shard_cap);
-            }
-        }
-        if any_truncated && !full_mode {
-            println!("    -> Mặc định gọn <=110 dòng để không bị cắt output; thêm `--full` hoặc `--json` để lấy 100% danh sách.");
-        }
-    }
-    if !report.test_files.is_empty() {
-        println!(
-            "  Test liên quan ({}): {}",
-            report.test_files.len(),
-            report
-                .test_files
-                .iter()
-                .take(if full_mode { 15 } else { 6 })
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-    if !report.open_invariants.is_empty() {
-        println!("  Bất biến đang mở (FEEDBACK.jsonl):");
-        for inv in &report.open_invariants {
-            println!("    - {inv}");
-        }
-    }
-
-    if full_mode {
-        println!();
-        let _ = crate::transforms::run_slice(std::slice::from_ref(&tgt));
-    }
-    if deep_mode {
-        if let Some(top) = report.hotspots.first() {
-            println!("\n--- [DEEP: git why `{}`] ---", top.file);
-            let _ = crate::lean_ops::run_why(std::slice::from_ref(&top.file));
-        }
-        if report.backend_files > 0 {
-            println!("\n--- [DEEP: BaseService hooks] ---");
-            let _ = crate::lean_ops::run_inspect_hooks(&[]);
-        }
-        if report.frontend_files > 0 {
-            println!("\n--- [DEEP: TanStack Query Keys (`{tgt}`)] ---");
-            let _ = crate::query_key_graph::run(&["--filter".to_string(), tgt.clone()]);
-        }
     }
     EXIT_OK
 }
@@ -1352,7 +770,7 @@ pub fn run_check(args: &[String]) -> i32 {
             let ec = evaluate_early_cutoff(&root, &changed, false);
             if ec.downstream_saved {
                 println!(
-                    "⚡ Early Cutoff O(1) ({}ms): {} tệp chỉ đổi thân hàm (InterfaceHash bất biến -> 0 downstream invalidation).",
+                    "⚡ Early Cutoff ({}ms): {} tệp chỉ đổi thân hàm (InterfaceHash không đổi).",
                     ec.elapsed_ms,
                     ec.early_cutoff_files.len()
                 );
@@ -1389,7 +807,7 @@ pub fn run_check(args: &[String]) -> i32 {
 pub fn run_runtime_verb(args: &[String]) -> i32 {
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast run - Tay & mắt thực thi an toàn (DB chỉ đọc, HTTP probe, SQL dev, dev server, đọc Office, UI audit, phản biện panel)\n\nCách dùng:\n  cogain-fast run db <pg-readonly args...>\n  cogain-fast run probe <api-probe args...>\n  cogain-fast run sql-dev <pg-dev-exec args...>\n  cogain-fast run office <file.xlsx|file.docx> [--sheets | --sheet <tên|số|all> | --headings | --limit <n>]\n  cogain-fast run servers | freshness | panel <args...> | ui <args...> | prune <args...>"
+            "cogain-fast run - Tay & mắt thực thi an toàn (DB chỉ đọc, HTTP probe, SQL dev, dev server, đọc Office, phản biện panel)\n\nCách dùng:\n  cogain-fast run db <pg-readonly args...>\n  cogain-fast run probe <api-probe args...>\n  cogain-fast run sql-dev <pg-dev-exec args...>\n  cogain-fast run office <file.xlsx|file.docx> [--sheets | --sheet <tên|số|all> | --headings | --limit <n>]\n  cogain-fast run servers | freshness | panel <args...> | prune <args...>"
         );
         return EXIT_OK;
     }
@@ -1400,11 +818,10 @@ pub fn run_runtime_verb(args: &[String]) -> i32 {
         "servers" => crate::lean_ops::run_detect_servers(&args[1..]),
         "freshness" => crate::lean_ops::run_runtime_freshness(&args[1..]),
         "panel" => crate::panel::run(&args[1..]),
-        "ui" => crate::ui_audit::run_ui(&args[1..]),
         "prune" => crate::lean_ops::run_prune_state(&args[1..]),
         "office" => crate::office_reader::run(&args[1..]),
         other => {
-            eprintln!("✖ Nhánh `run` không hợp lệ '{other}'. Chọn: db | probe | sql-dev | servers | freshness | panel | ui | prune | office.");
+            eprintln!("✖ Nhánh `run` không hợp lệ '{other}'. Chọn: db | probe | sql-dev | servers | freshness | panel | prune | office.");
             EXIT_INVALID_ARGS
         }
     }
@@ -1846,19 +1263,22 @@ pub fn lint_fe_source_ast(
                         "Dùng `z.guid()` thay cho `.uuid()` để tương thích GUID .NET không chuẩn RFC.",
                     );
                 }
-                // 3. .toISOString().slice(...) / .split(...) (diff-only giống fe-diff-rules.mjs)
-                if matches!(prop, "slice" | "split") {
+                // 3. .toISOString().slice/substring/split(...) và ['toISOString']() (diff-only giống fe-diff-rules.mjs)
+                if matches!(prop, "slice" | "substring" | "split") {
                     if let Expression::CallExpression(inner_call) = &mem.object {
-                        if let Expression::StaticMemberExpression(inner_mem) = &inner_call.callee {
-                            if inner_mem.property.name.as_str() == "toISOString" {
-                                self.push_at(
-                                    it.span.start,
-                                    "fe-utc-date-slice-in-vn-tz",
-                                    &["utc-date-slice"],
-                                    true,
-                                    "Cấm `.toISOString().slice/split` gây lệch -1 ngày ở múi giờ VN (UTC+7); dùng `toVietnamDateKey()` hoặc `// cogain-allow: utc-date-slice`.",
-                                );
-                            }
+                        let iso_callee = match &inner_call.callee {
+                            Expression::StaticMemberExpression(m) => m.property.name.as_str() == "toISOString",
+                            Expression::ComputedMemberExpression(m) => matches!(&m.expression, Expression::StringLiteral(s) if s.value.as_str() == Some("toISOString")),
+                            _ => false,
+                        };
+                        if iso_callee {
+                            self.push_at(
+                                it.span.start,
+                                "fe-utc-date-slice-in-vn-tz",
+                                &["utc-date-slice"],
+                                true,
+                                "Cấm `.toISOString().slice/substring/split` gây lệch -1 ngày ở múi giờ VN (UTC+7); dùng `toVietnamDateKey()` hoặc `// cogain-allow: utc-date-slice`.",
+                            );
                         }
                     }
                 }
@@ -2892,68 +2312,6 @@ public class EmployeeService : BaseService
     }
 
     #[test]
-    fn blast_radius_analyzer_catches_all_p0_patterns_from_dec15_audit() {
-        // P0-01/02: nested WorkItem lifecycle
-        let nested_cs = r#"
-public class SupplyRequestService : BaseService
-{
-    protected override Task<Result<Dto>> ExecuteCreateWriteAsync(Dto dto, Func<Task<Result<Dto>>> write)
-        => _workItemLifecycleService.CreateWithWorkItemAsync(dto, write);
-
-    public async Task CreateFromOrder()
-    {
-        await _workItemLifecycleService.CreateWithWorkItemAsync(dto, () => base.Create(dto));
-    }
-}
-"#;
-        let (_, f1) = analyze_file_impact_findings("SupplyRequestService.cs", nested_cs);
-        assert!(
-            f1.iter().any(|f| f.code == "nested-workitem-lifecycle" && f.severity == "P0"),
-            "Must catch nested WorkItem lifecycle P0: {:?}",
-            f1
-        );
-
-        // P0-03/04: post-commit DB write in AfterCreateAsync
-        let post_commit_cs = r#"
-public class AssetDisposalService : BaseService
-{
-    protected override async Task AfterCreateAsync(AssetDisposal entity)
-    {
-        await _assetRepository.UpdateAsync(unit);
-        await _unitOfWork.SaveChangesAsync();
-    }
-}
-"#;
-        let (_, f2) = analyze_file_impact_findings("AssetDisposalService.cs", post_commit_cs);
-        assert!(
-            f2.iter().any(|f| f.code == "post-commit-db-write" && f.severity == "P0"),
-            "Must catch post-commit DB write P0: {:?}",
-            f2
-        );
-
-        // P0-05: unflushed _repository.UpdateAsync in WorkItem tx
-        let unflushed_cs = r#"
-public class LaborOrderService
-{
-    public async Task Import()
-    {
-        await _unitOfWork.ExecuteInTransactionAsync(async () => {
-            await _repository.UpdateAsync(existing);
-            await _workItemLifecycleService.UpdateWorkItemAsync(existing);
-            return Result.Success();
-        });
-    }
-}
-"#;
-        let (_, f3) = analyze_file_impact_findings("LaborOrderService.Method.cs", unflushed_cs);
-        assert!(
-            f3.iter().any(|f| f.code == "unflushed-tracker-update" && f.severity == "P0"),
-            "Must catch unflushed tracker update P0: {:?}",
-            f3
-        );
-    }
-
-    #[test]
     fn native_rust_lint_gate_matches_develop_fe_and_be_rules_with_allow_directives() {
         // 1. FE AST rules (khớp frontend/.oxlintrc.json trên origin/develop)
         let bad_fe = r#"
@@ -3112,5 +2470,15 @@ public class DemoService
         assert_eq!(added, vec!["scripts/gate/new-rule.mjs".to_string()]);
         assert_eq!(modified, vec!["docs/coding-rules.md".to_string()]);
         assert_eq!(removed, vec!["scripts/gate/old.mjs".to_string()]);
+    }
+
+    #[test]
+    fn fe_utc_date_slice_catches_substring_split_and_computed_callee() {
+        let src = "const a = d.toISOString().substring(0, 10);\nconst b = d.toISOString().split('T')[0];\nconst c = d['toISOString']().slice(0, 10);\nconst ok = d.toVietnamDateKey().slice(0, 10);\n";
+        let v = lint_fe_source_ast("frontend/hrm/src/x.ts", src, None);
+        assert_eq!(
+            v.iter().filter(|x| x.rule == "fe-utc-date-slice-in-vn-tz").count(),
+            3
+        );
     }
 }

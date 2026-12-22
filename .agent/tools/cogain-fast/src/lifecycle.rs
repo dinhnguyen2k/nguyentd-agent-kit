@@ -5,7 +5,9 @@ use crate::common::{
 use crate::guard::evaluate_boundary_checks;
 use crate::guard::GuardOptions;
 use crate::ui_audit::{audit_tsx_ux_with_options, format_findings_compact};
-use crate::ui_evidence::validate_ui_evidence_files;
+use crate::verification_evidence::{
+    append_proof_record, record_test_run_proof, validate_ui_probe_evidence,
+};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -24,11 +26,17 @@ pub const WARM_LSP_CIRCUIT_REL: &str = ".agent/scratch/.runtime/warm-lsp-circuit
 pub const STATE_TTL_MS: u128 = 24 * 60 * 60 * 1000;
 pub const LSP_CIRCUIT_TTL_MS: u128 = 4 * 60 * 1000;
 pub const LSP_PROBE_TIMEOUT_MS: u64 = 2_500;
-/// Subagent `architect`: nhắc giao researcher ở lệnh dò thô thứ NUDGE, chặn từ lệnh thứ BLOCK cho tới khi có `task`.
-pub const ARCHITECT_SEARCH_NUDGE_AT: u64 = 8;
-pub const ARCHITECT_SEARCH_BLOCK_AT: u64 = 16;
-const ARCHITECT_SEARCH_COUNT_KEY: &str = "architectSearchCount";
-const ARCHITECT_NUDGE_PENDING_KEY: &str = "architectNudgePending";
+/// Bộ đếm dò thô của `main`: nhắc ở lượt NUDGE, chặn từ lượt BLOCK cho tới khi có `task`.
+const SEARCH_PRESSURE_COUNT_KEY: &str = "searchPressureCount";
+const SEARCH_PRESSURE_NUDGE_KEY: &str = "searchPressureNudgeAgent";
+
+/// Ngưỡng dò thô (nhắc, chặn) theo vai: chỉ Main 6/10 để giao subagent sớm; architect không có cổng dò (chỉ `read`/`write`/`edit`/`task`/`wait`).
+fn search_pressure_limits(agent_name: &str) -> Option<(u64, u64)> {
+    match agent_name.to_ascii_lowercase().as_str() {
+        "main" => Some((6, 10)),
+        _ => None,
+    }
+}
 
 fn now_ms() -> u128 {
     SystemTime::now()
@@ -1803,7 +1811,7 @@ fn track_raw_search_streak(root: &Path, session_id: &str, command: &str) -> Opti
     });
     if should_warn {
         Some(
-            "[KIT-ACCEL] Đã chạy 4 lệnh tìm kiếm bash thô liên tiếp (rg/find) mà chưa dùng bộ kit. Ưu tiên 1 lệnh `cogain-fast context <target>` (<120ms) hoặc MCP `lsp:find_references` / `find_definition` để giảm số bước và quota."
+            "[KIT-ACCEL] Đã chạy 4 lệnh tìm kiếm bash thô liên tiếp (rg/find) mà chưa dùng bộ kit. Ưu tiên 1 lệnh `cogain-lsp symbols <Query>` hoặc `rg -n -w <Symbol>` hoặc MCP `lsp:find_references` / `find_definition` để giảm số bước và quota."
                 .to_string(),
         )
     } else {
@@ -1839,60 +1847,60 @@ pub fn track_omp_raw_search(
     track_raw_search_streak(root, session_id, "rg <omp-search>")
 }
 
-/// Tool được đếm vào cổng dò thô của architect: mọi `grep`/`glob`/`bash`, không phân loại theo nội dung lệnh. `read`/`write` không tính.
-fn is_architect_counted_tool(tool_name: &str) -> bool {
-    matches!(tool_name, "grep" | "glob" | "bash")
+/// Tool được Main đếm: read/grep/glob/ast_grep/eval và bash không phải lệnh xác minh.
+fn is_search_pressure_tool(tool_name: &str, input: &Value) -> bool {
+    let tool = tool_name.to_ascii_lowercase();
+    match tool.as_str() {
+        "read" | "grep" | "glob" | "ast_grep" | "eval" => true,
+        "bash" => !input
+            .get("command")
+            .and_then(|v| v.as_str())
+            .is_some_and(|c| !classify_check_scopes(c).is_empty()),
+        _ => false,
+    }
 }
 
-/// Gọi ở `tool_call` của architect: đếm mỗi `grep`/`glob`/`bash`; `task` đặt lại về 0 và hủy nhắc đang chờ. Trả lý do chặn khi đã đủ ngưỡng.
-pub fn architect_search_gate(root: &Path, session_id: &str, agent_name: &str, tool_name: &str) -> Option<String> {
-    if agent_name != "architect" {
-        return None;
-    }
-    if tool_name == "task" {
+fn pressure_block_message(n: u64, block_at: u64) -> String {
+    format!(
+        "[main-search-cap] Main đã đọc/dò {n} lần liên tiếp mà chưa giao subagent (ngưỡng chặn {block_at}). Giao ngay 1 lô `task` song song: `scout`/`researcher` để dò rộng, `architect` để quyết định kỹ thuật; Main không tự đọc thêm."
+    )
+}
+
+/// Gọi ở `tool_call`: đếm lệnh dò của `main`; `task`/`invoke_subagent` đặt lại và hủy nhắc đang chờ. Trả lý do chặn khi đủ ngưỡng chặn.
+pub fn search_pressure_gate(root: &Path, session_id: &str, agent_name: &str, tool_name: &str, input: &Value) -> Option<String> {
+    let (nudge_at, block_at) = search_pressure_limits(agent_name)?;
+    if matches!(tool_name.to_ascii_lowercase().as_str(), "task" | "invoke_subagent") {
         mutate_single_session(root, session_id, |sess| {
-            sess.insert(ARCHITECT_SEARCH_COUNT_KEY.to_string(), json!(0));
-            sess.remove(ARCHITECT_NUDGE_PENDING_KEY);
+            sess.remove(SEARCH_PRESSURE_COUNT_KEY);
+            sess.remove(SEARCH_PRESSURE_NUDGE_KEY);
         });
         return None;
     }
-    if !is_architect_counted_tool(tool_name) {
+    if !is_search_pressure_tool(tool_name, input) {
         return None;
     }
+    let agent = agent_name.to_ascii_lowercase();
     let n = mutate_single_session(root, session_id, |sess| {
-        let n = sess
-            .get(ARCHITECT_SEARCH_COUNT_KEY)
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0)
-            + 1;
-        sess.insert(ARCHITECT_SEARCH_COUNT_KEY.to_string(), json!(n));
-        if n == ARCHITECT_SEARCH_NUDGE_AT {
-            sess.insert(ARCHITECT_NUDGE_PENDING_KEY.to_string(), json!(true));
+        let n = sess.get(SEARCH_PRESSURE_COUNT_KEY).and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+        sess.insert(SEARCH_PRESSURE_COUNT_KEY.to_string(), json!(n));
+        if n == nudge_at {
+            sess.insert(SEARCH_PRESSURE_NUDGE_KEY.to_string(), json!(agent));
         }
         n
     });
-    (n >= ARCHITECT_SEARCH_BLOCK_AT).then(|| {
-        format!(
-            "[architect-search-cap] Đã dò tìm thô {n} lần mà chưa giao việc (ngưỡng chặn {ARCHITECT_SEARCH_BLOCK_AT}). Dò rộng phải giao `researcher` qua 1 lô `task` song song; tự đọc đoạn mã quyết định bằng `read`."
-        )
-    })
+    (n >= block_at).then(|| pressure_block_message(n, block_at))
 }
 
-/// Gọi ở `tool_result` của architect: trả nhắc giao researcher đúng một lần, khi gate vừa đặt cờ ở lệnh thứ NUDGE_AT.
-/// Cờ được tiêu thụ trong khóa phiên nên hai hook song song không làm mất nhắc.
-pub fn architect_search_nudge(root: &Path, session_id: &str, agent_name: &str, tool_name: &str) -> Option<String> {
-    if agent_name != "architect" || !is_architect_counted_tool(tool_name) {
-        return None;
-    }
-    if read_single_session(root, session_id).get(ARCHITECT_NUDGE_PENDING_KEY).is_none() {
-        return None;
-    }
+/// Gọi ở `tool_result`: trả nhắc đúng một lần khi gate vừa đặt cờ ở lượt NUDGE. Cờ được tiêu thụ trong khóa phiên nên hook song song không làm mất nhắc.
+pub fn search_pressure_nudge(root: &Path, session_id: &str) -> Option<String> {
+    read_single_session(root, session_id).get(SEARCH_PRESSURE_NUDGE_KEY)?;
     mutate_single_session(root, session_id, |sess| {
-        sess.remove(ARCHITECT_NUDGE_PENDING_KEY).map(|_| {
-            format!(
-                "[architect-search-nudge] Đã dò tìm thô {ARCHITECT_SEARCH_NUDGE_AT} lần mà chưa giao việc. Từ đây giao `researcher` qua 1 lô `task` song song; lệnh dò thô thứ {ARCHITECT_SEARCH_BLOCK_AT} sẽ bị chặn."
-            )
-        })
+        let agent = sess.remove(SEARCH_PRESSURE_NUDGE_KEY)?;
+        let agent = agent.as_str()?.to_string();
+        let (nudge_at, block_at) = search_pressure_limits(&agent)?;
+        Some(format!(
+            "[{agent}-search-nudge] Đã dò tìm thô {nudge_at} lần mà chưa giao subagent. Từ đây giao `scout`/`researcher` (dò rộng) hoặc `architect` (quyết định) qua 1 lô `task`/`invoke_subagent` song song; lượt thứ {block_at} sẽ bị chặn."
+        ))
     })
 }
 
@@ -1941,6 +1949,16 @@ pub fn record_session_check_outcome(
             }
         });
         mark_session_checked_from_command(root, session_id, command);
+        let cmd_low = command.to_ascii_lowercase();
+        let is_test_runner = cmd_low.contains("dotnet test")
+            || cmd_low.contains("vitest")
+            || cmd_low.contains("cargo test")
+            || cmd_low.contains("playwright test")
+            || cmd_low.contains("cogain-fast test-be")
+            || cmd_low.contains("test-be ");
+        if is_test_runner {
+            let _ = record_test_run_proof(root, command, 0, 1, &composite_key);
+        }
         return None;
     }
 
@@ -2422,6 +2440,23 @@ fn extract_prompt_and_session_paths(root: &Path, session_id: &str, prompt: &str)
     out
 }
 
+pub(crate) fn fold_vietnamese_ascii(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ'
+            | 'ấ' | 'ẩ' | 'ẫ' | 'ậ' => 'a',
+            'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ề' | 'ế' | 'ể' | 'ễ' | 'ệ' => 'e',
+            'ì' | 'í' | 'ỉ' | 'ĩ' | 'ị' => 'i',
+            'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ồ' | 'ố' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ờ'
+            | 'ớ' | 'ở' | 'ỡ' | 'ợ' => 'o',
+            'ù' | 'ú' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ừ' | 'ứ' | 'ử' | 'ữ' | 'ự' => 'u',
+            'ỳ' | 'ý' | 'ỷ' | 'ỹ' | 'ỵ' => 'y',
+            'đ' => 'd',
+            _ => c,
+        })
+        .collect()
+}
+
 pub(crate) fn detect_repeated_correction_key(prompt: &str, bound_paths: &[String]) -> Option<String> {
     let stripped = strip_standing_directive_boilerplate(prompt);
     let lower = stripped.to_lowercase();
@@ -2453,19 +2488,55 @@ pub(crate) fn detect_repeated_correction_key(prompt: &str, bound_paths: &[String
     if !triggers.iter().any(|t| lower.contains(t)) {
         return None;
     }
+    // Mã UX-* ghi tường minh trong câu thắng nhánh tên tệp (feedback-hooks.md §2).
+    if let Some(id) = crate::ui_ux::ux_ids(&stripped).into_iter().next() {
+        return Some(id);
+    }
     if let Some(first_path) = bound_paths.first() {
         let stem = slugify_rel_for_invariant(&path_basename(first_path));
         if !stem.is_empty() {
-            return Some(format!("auto-correction:{stem}"));
+            return Some(format!("auto-{stem}"));
         }
     }
-    let slug: String = lower
+    let folded = fold_vietnamese_ascii(&lower);
+    let topic_map: &[(&str, &str)] = &[
+        (".uuid()", "auto-zod4-guid"),
+        ("zod", "auto-zod4-guid"),
+        ("excel", "auto-excel-export"),
+        ("export", "auto-excel-export"),
+        ("autofilter", "auto-autofilter"),
+        ("combobox", "auto-combobox"),
+        ("dialog", "auto-dialog-ux"),
+        ("migration", "auto-migration"),
+        ("fastmut", "auto-fastmut"),
+        ("giao viec", "auto-dispatch"),
+    ];
+    for (needle, canonical) in topic_map {
+        if folded.contains(needle) {
+            return Some((*canonical).to_string());
+        }
+    }
+    // Chủ đề UX đứng trước nhánh `test`, theo bảng feedback-hooks.md §2.
+    if let Some(id) = crate::ui_ux::topic_key(&folded) {
+        return Some(id.to_string());
+    }
+    if folded.contains("test") {
+        return Some("auto-missing-verification".to_string());
+    }
+    const STOP_WORDS: &[&str] = &[
+        "toi", "da", "nhac", "lan", "thu", "hai", "ban", "may", "nhu", "nay", "viec", "van",
+        "con", "khong", "duoc", "cua", "trong", "cho", "phai", "sua", "lai", "lam", "roi",
+        "nhe", "ne", "dau", "hinh", "thi", "chi", "noi", "la", "co", "that", "khac", "dang",
+        "minh", "nha", "de", "no", "nam", "o", "ma", "voi", "mot", "cai", "se", "bi",
+        "ra", "di", "ve", "ta", "em", "cu", "va", "hay", "hoac", "bi", "bi",
+    ];
+    let slug: String = folded
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ' || *c == '-')
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { ' ' })
         .collect::<String>()
         .split_whitespace()
-        .filter(|w| w.len() >= 2)
-        .take(5)
+        .filter(|w| w.len() >= 2 && !STOP_WORDS.contains(w))
+        .take(4)
         .collect::<Vec<_>>()
         .join("-");
     Some(if slug.is_empty() {
@@ -2541,6 +2612,8 @@ pub fn reset_session_turn_counters(root: &Path, session_id: &str, user_prompt: O
         if let Some(p) = user_prompt {
             sess.insert("userPrompt".to_string(), json!(p));
             sess.insert("auditWaves".to_string(), json!(0));
+            sess.remove(SEARCH_PRESSURE_COUNT_KEY);
+            sess.remove(SEARCH_PRESSURE_NUDGE_KEY);
         }
     });
     if let Some(p) = user_prompt {
@@ -2877,12 +2950,89 @@ pub fn record_session_ui_evidence(root: &Path, session_id: &str, paths: &[String
     });
 }
 
+/// Blocker môi trường/điều kiện mà Main phải tự giao owner gỡ, không hỏi người dùng.
+/// Nhận dạng dòng `BLOCKER: <loại>` hoặc dấu hiệu cũ của backend; `business`/`red-zone` không thuộc đây (được phép hỏi người dùng).
+pub fn detect_env_blocker(output: &str) -> Option<String> {
+    static STRUCT_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?i)\bBLOCKER\s*:\s*(env-build|env-stack|data-seed|permission)\b").unwrap()
+    });
+    static LEGACY_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?i)needs_build|backend chưa sẵn sàng|không có quyền build").unwrap()
+    });
+    let text = strip_fenced_blocks(output);
+    if let Some(caps) = STRUCT_RE.captures(&text) {
+        return Some(caps[1].to_ascii_lowercase());
+    }
+    LEGACY_RE.is_match(&text).then(|| "env-build".to_string())
+}
+
+fn blocker_route_notice(class: &str, agent: &str) -> String {
+    format!(
+        "[BLOCKER-ROUTE] `{agent}` báo blocker `{class}`. Main KHÔNG hỏi người dùng: giao owner theo `blocker_routing` trong .agent/contracts/agent-registry.json, rồi giao lại `{agent}` kèm bằng chứng. Chỉ `business`/`red-zone` mới được đưa vào Hộp thư Quyết định."
+    )
+}
+
+/// Ghi blocker mở khi subagent báo blocker; xóa khi chính agent đó được giao lại và báo cáo không còn blocker.
+/// Trả notice định tuyến khi báo cáo vừa có blocker.
+pub fn track_subagent_blocker(
+    root: &Path,
+    session_id: &str,
+    agents: &[String],
+    output: &str,
+) -> Option<String> {
+    if let Some(class) = detect_env_blocker(output) {
+        let agent = agents.first().cloned().unwrap_or_default();
+        let notice = blocker_route_notice(&class, &agent);
+        mutate_single_session(root, session_id, |sess| {
+            sess.insert(
+                "openEnvBlocker".to_string(),
+                json!({ "class": class, "agent": agent, "stopBlocks": 0, "at": now_ms() as u64 }),
+            );
+        });
+        return Some(notice);
+    }
+    let open_agent = read_single_session(root, session_id)
+        .get("openEnvBlocker")?
+        .get("agent")?
+        .as_str()?
+        .to_string();
+    if agents.iter().any(|a| *a == open_agent) {
+        mutate_single_session(root, session_id, |sess| {
+            sess.remove("openEnvBlocker");
+        });
+    }
+    None
+}
+
+/// Chặn Main kết thúc lượt khi blocker môi trường chưa được giao lại; tối đa 3 lần chặn để tránh lặp vô hạn.
+fn env_blocker_stop_reason(root: &Path, session_id: &str) -> Option<String> {
+    const MAX_STOP_BLOCKS: u64 = 3;
+    let open = read_single_session(root, session_id).get("openEnvBlocker")?.clone();
+    let blocks = open.get("stopBlocks").and_then(|v| v.as_u64()).unwrap_or(0);
+    if blocks >= MAX_STOP_BLOCKS {
+        return None;
+    }
+    mutate_single_session(root, session_id, |sess| {
+        if let Some(b) = sess.get_mut("openEnvBlocker").and_then(|v| v.as_object_mut()) {
+            b.insert("stopBlocks".to_string(), json!(blocks + 1));
+        }
+    });
+    let class = open.get("class").and_then(|v| v.as_str()).unwrap_or("env");
+    let agent = open.get("agent").and_then(|v| v.as_str()).unwrap_or("");
+    Some(format!(
+        "[BLOCKER-ROUTE] Chưa kết thúc lượt: blocker `{class}` của `{agent}` chưa được giao lại. Giao owner gỡ rồi giao lại `{agent}`; CẤM trả lời bằng lựa chọn cho người dùng."
+    ))
+}
+
 pub fn evaluate_main_stop_gate(
     root: &Path,
     session_id: &str,
     assistant_text: &str,
     stop_hook_active: bool,
 ) -> Option<String> {
+    if let Some(reason) = env_blocker_stop_reason(root, session_id) {
+        return Some(reason);
+    }
     if stop_hook_active {
         return None;
     }
@@ -2922,15 +3072,22 @@ pub fn evaluate_main_stop_gate(
         }
         if ev_paths.is_empty() {
             return Some(
-                "[stop-gate] Khẳng định `UI_GATE: PASS` nhưng chưa có bằng chứng video/báo cáo trong `.agent/reports/ui-evidence/`."
+                "[stop-gate] Khẳng định `UI_GATE: PASS` nhưng chưa có bằng chứng video/telemetry trong `.agent/reports/ui-evidence/`."
                     .to_string(),
             );
         }
-        if let Err(errs) = validate_ui_evidence_files(root, &ev_paths) {
-            return Some(format!(
-                "[stop-gate] Khẳng định `UI_GATE: PASS` không hợp lệ: {}",
-                errs.join("; ")
-            ));
+        match validate_ui_probe_evidence(root, &ev_paths) {
+            Ok(proofs) => {
+                for p in proofs {
+                    let _ = append_proof_record(root, &p);
+                }
+            }
+            Err(errs) => {
+                return Some(format!(
+                    "[stop-gate] Khẳng định `UI_GATE: PASS` không hợp lệ: {}",
+                    errs.join("; ")
+                ));
+            }
         }
     }
 
@@ -2960,6 +3117,22 @@ pub fn evaluate_main_stop_gate(
         })
         .unwrap_or(false);
     if !has_explicit_blocker && !active_swarm && !has_active_bg_task {
+        let dirty_vec: Vec<String> = sess
+            .get("dirtyFiles")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let repeated_debt = crate::error_log::check_open_repeated_feedback(root, &dirty_vec);
+        if !repeated_debt.is_empty() {
+            return Some(format!(
+                "[stop-gate] Còn lỗi lặp (repeated: true) đang mở/triaged giao với phạm vi vừa sửa: {}. Hãy đóng bằng kiểm tra tự động (L0-L3 `--status done`) hoặc `wontfix` / `blocked-non-automatable`.",
+                repeated_debt.join(" | ")
+            ));
+        }
         if let Some(cf) = sess.get("checkFailures").and_then(|v| v.as_object()) {
             if !cf.is_empty() {
                 let mut failing: Vec<String> = cf.keys().cloned().collect();
@@ -3024,13 +3197,36 @@ pub fn check_subagent_stop_gate(
     output_text: &str,
 ) -> Option<String> {
     let sess = read_single_session(root, session_id);
-    let dirty_len = sess
+    let dirty_list: Vec<String> = sess
         .get("dirtyFiles")
         .and_then(|v| v.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-    if agent_name == "verifier" && dirty_len > 0 {
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    if agent_name == "verifier" && !dirty_list.is_empty() {
         return Some("[subagent-stop-gate] Verifier không được để lại file dirty.".to_string());
+    }
+    if agent_name == "tester" {
+        let non_test_dirty: Vec<&String> = dirty_list
+            .iter()
+            .filter(|rel| {
+                let low = rel.to_ascii_lowercase();
+                !(low.starts_with("backend/tests/")
+                    || low.contains("/__tests__/")
+                    || low.ends_with(".test.ts")
+                    || low.ends_with(".test.tsx")
+                    || low.ends_with(".spec.ts")
+                    || low.ends_with(".spec.tsx")
+                    || low.contains("/e2e/")
+                    || low.starts_with(".agent/reports/")
+                    || low.starts_with(".agent/scratch/"))
+            })
+            .collect();
+        if !non_test_dirty.is_empty() {
+            return Some(format!(
+                "[subagent-stop-gate] Tester không được sửa mã sản phẩm: {:?}",
+                non_test_dirty
+            ));
+        }
     }
     let stripped = strip_fenced_blocks(output_text);
     static SUB_CLAIMS_UI_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
@@ -3045,16 +3241,23 @@ pub fn check_subagent_stop_gate(
                     .to_string(),
             );
         }
-        if let Err(errs) = validate_ui_evidence_files(root, &ev_paths) {
-            return Some(format!(
-                "[subagent-stop-gate] Bằng chứng `UI_GATE: PASS` không hợp lệ: {}",
-                errs.join("; ")
-            ));
+        match validate_ui_probe_evidence(root, &ev_paths) {
+            Ok(proofs) => {
+                for p in proofs {
+                    let _ = append_proof_record(root, &p);
+                }
+            }
+            Err(errs) => {
+                return Some(format!(
+                    "[subagent-stop-gate] Bằng chứng `UI_GATE: PASS` không hợp lệ: {}",
+                    errs.join("; ")
+                ));
+            }
         }
     }
     if matches!(
         agent_name,
-        "frontend-specialist" | "backend-specialist" | "test-author"
+        "frontend-specialist" | "backend-specialist" | "test-author" | "tester"
     ) {
         static SUB_INBOX_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
         static SUB_EXEMPT_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
@@ -3601,6 +3804,10 @@ pub fn evaluate_staged_diff(root: &Path) -> Result<Vec<String>, String> {
                 }
             }
         }
+    }
+    let repeated_debt = crate::error_log::check_open_repeated_feedback(root, &files);
+    for msg in repeated_debt {
+        violations.push(format!("FEEDBACK-REPEATED-OPEN: {msg}"));
     }
     let _ = BTreeSet::<String>::new();
     Ok(violations)
@@ -4469,8 +4676,8 @@ mod tests {
                     .is_none()
             );
         }
-        // Reset via cogain-fast context -> next 3 rg calls still do not trigger
-        assert!(record_session_check_outcome(&root, "s-srch", "cogain-fast context Employee", CheckOutcome::Passed).is_none());
+        // Reset via cogain-fast command -> next 3 rg calls still do not trigger
+        assert!(record_session_check_outcome(&root, "s-srch", "cogain-fast check system", CheckOutcome::Passed).is_none());
         for i in 0..3 {
             assert!(
                 record_session_check_outcome(&root, "s-srch", &format!("find backend/ -name '*Bar{i}*'"), CheckOutcome::Passed)
@@ -4480,92 +4687,24 @@ mod tests {
         // 4th consecutive raw search triggers [KIT-ACCEL] once
         let streak_hint = record_session_check_outcome(&root, "s-srch", "rg Baz frontend/", CheckOutcome::Passed)
             .expect("4th consecutive raw search must emit [KIT-ACCEL]");
-        assert!(streak_hint.contains("[KIT-ACCEL]") && streak_hint.contains("cogain-fast context"));
+        assert!(streak_hint.contains("[KIT-ACCEL]") && streak_hint.contains("cogain-lsp symbols"));
         // 5th does not spam
         assert!(record_session_check_outcome(&root, "s-srch", "rg Qux frontend/", CheckOutcome::Passed).is_none());
 
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Thuộc tính ngưỡng architect: nhắc ở 8, chặn từ 16, `task` đặt lại; mọi `bash`/`grep`/`glob` đều đếm, `read` không đếm; agent khác không bị ảnh hưởng.
-    #[test]
-    fn architect_search_nudges_at_8_blocks_at_16_resets_on_task_ignores_read() {
-        let root = temp_lifecycle_root("architect-search");
-        let sid = "s-architect";
-        // Thứ tự: `git show`, `sed`, `cat`, `grep`, `glob`, `rg`, `git show`. Cổng phân loại theo tên tool, không theo nội dung lệnh bash.
-        let tools = ["bash", "bash", "bash", "grep", "glob", "bash", "bash"];
-        let tool_at = |i: usize| tools[i % tools.len()];
-        let gate = |agent: &str, tool: &str| architect_search_gate(&root, sid, agent, tool);
-        let nudge = |agent: &str, tool: &str| architect_search_nudge(&root, sid, agent, tool);
-
-        // (a) 7 lệnh đủ loại: không nhắc, không chặn
-        for i in 0..7 {
-            assert!(gate("architect", tool_at(i)).is_none(), "lệnh {} không được chặn", i + 1);
-            assert!(nudge("architect", tool_at(i)).is_none(), "lệnh {} chưa được nhắc", i + 1);
-        }
-        // (b) lệnh thứ 8: nhắc đúng một lần
-        assert!(gate("architect", tool_at(7)).is_none());
-        let hint = nudge("architect", tool_at(7)).expect("lệnh thứ 8 phải nhắc");
-        assert!(hint.contains("[architect-search-nudge]") && hint.contains("researcher"));
-        assert!(nudge("architect", tool_at(7)).is_none(), "nhắc đúng một lần");
-        // (c) lệnh thứ 9..15 chưa chặn; lệnh thứ 16 bị chặn và vẫn chặn tiếp
-        for i in 8..15 {
-            assert!(gate("architect", tool_at(i)).is_none(), "lệnh {} chưa bị chặn", i + 1);
-            assert!(nudge("architect", tool_at(i)).is_none());
-        }
-        let block = gate("architect", tool_at(15)).expect("lệnh thứ 16 phải bị chặn");
-        assert!(block.contains("[architect-search-cap]") && block.contains("task"));
-        assert!(gate("architect", tool_at(16)).is_some(), "sau ngưỡng vẫn chặn");
-        // `task` giao việc: không bị chặn và đặt lại bộ đếm về 0
-        assert!(gate("architect", "task").is_none());
-        assert!(gate("architect", "grep").is_none(), "sau task bộ đếm về 0");
-        assert!(nudge("architect", "grep").is_none(), "sau task đếm lại từ 1, chưa nhắc");
-
-        // (e) 20 lệnh read không làm tăng bộ đếm: 6 lệnh grep tiếp theo vẫn không bị chặn
-        for _ in 0..20 {
-            assert!(gate("architect", "read").is_none());
-            assert!(nudge("architect", "read").is_none());
-        }
-        for _ in 2..=7 {
-            assert!(gate("architect", "grep").is_none(), "read không được đếm");
-        }
-        assert!(gate("architect", "grep").is_none());
-        assert!(nudge("architect", "grep").is_some(), "lệnh dò thô thứ 8 sau khi reset phải nhắc");
-
-        // (f) agent khác cùng phiên không bị đếm và không bị chặn
-        for _ in 0..20 {
-            assert!(gate("researcher", "grep").is_none());
-            assert!(nudge("researcher", "grep").is_none());
-            assert!(gate("backend-specialist", "bash").is_none());
-        }
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    /// `task` hủy nhắc ngưỡng 8 chưa kịp gửi: sau task không nhắc lại cho bộ đếm đã reset.
-    #[test]
-    fn architect_search_task_discards_pending_nudge() {
-        let root = temp_lifecycle_root("architect-search-pending");
-        let sid = "s-architect-pending";
-        for _ in 0..8 {
-            assert!(architect_search_gate(&root, sid, "architect", "bash").is_none());
-        }
-        assert!(architect_search_gate(&root, sid, "architect", "task").is_none());
-        assert!(architect_search_nudge(&root, sid, "architect", "bash").is_none());
-        let _ = fs::remove_dir_all(&root);
-    }
-
     /// Đếm nguyên tử: 8 luồng gọi gate song song (mỗi luồng 10 lần) không làm mất lần đếm nào.
     #[test]
-    fn architect_search_count_is_atomic_under_parallel_hooks() {
-        let root = temp_lifecycle_root("architect-search-parallel");
-        let sid = "s-architect-parallel";
+    fn main_search_count_is_atomic_under_parallel_hooks() {
+        let root = temp_lifecycle_root("main-search-parallel");
+        let sid = "s-main-parallel";
         let workers: Vec<_> = (0..8)
             .map(|_| {
                 let root = root.clone();
                 std::thread::spawn(move || {
                     for _ in 0..10 {
-                        architect_search_gate(&root, sid, "architect", "bash");
+                        search_pressure_gate(&root, sid, "main", "grep", &Value::Null);
                     }
                 })
             })
@@ -4573,8 +4712,109 @@ mod tests {
         for w in workers {
             w.join().expect("luồng đếm không được panic");
         }
-        let count = read_single_session(&root, sid).get(ARCHITECT_SEARCH_COUNT_KEY).and_then(|v| v.as_u64());
+        let count = read_single_session(&root, sid).get(SEARCH_PRESSURE_COUNT_KEY).and_then(|v| v.as_u64());
         assert_eq!(count, Some(80), "80 lệnh song song phải được đếm đủ");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Architect không có cổng dò: mọi lệnh dò (kể cả bash/grep) không bị đếm, nhắc hay chặn.
+    #[test]
+    fn architect_has_no_search_pressure_gate() {
+        let root = temp_lifecycle_root("architect-no-search-gate");
+        let sid = "s-architect-no-gate";
+        for tool in ["grep", "glob", "bash", "run_command", "read"] {
+            for _ in 0..20 {
+                assert!(search_pressure_gate(&root, sid, "architect", tool, &Value::Null).is_none());
+            }
+        }
+        assert!(search_pressure_nudge(&root, sid).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn repeated_correction_key_infers_ux_id_before_path_stem() {
+        // Có mã UX-* tường minh: thắng cả tên tệp đang mở.
+        let bound = vec!["frontend/hrm/src/leave-form.tsx".to_string()];
+        assert_eq!(
+            detect_repeated_correction_key("Tôi đã nhắc lại UX-TBL-09 ở bảng con", &bound).as_deref(),
+            Some("UX-TBL-09")
+        );
+        // Không có mã: suy từ chủ đề, không phân biệt dấu.
+        assert_eq!(
+            detect_repeated_correction_key("lại bị nhảy bố cục ở form nghỉ phép, tôi đã nhắc rồi", &[]).as_deref(),
+            Some("UX-FRM-05")
+        );
+        // Chủ đề UX thắng nhánh `test`, nhưng không có chủ đề UX thì vẫn rơi về `test`.
+        assert_eq!(
+            detect_repeated_correction_key("chưa test thật, tooltip lại sai", &[]).as_deref(),
+            Some("UX-OVL-07")
+        );
+        assert_eq!(
+            detect_repeated_correction_key("chưa test thật, lỗi cũ quay lại", &[]).as_deref(),
+            Some("auto-missing-verification")
+        );
+    }
+
+    #[test]
+    fn repeated_correction_key_folds_vietnamese_and_stop_gate_blocks_open_repeated_debt() {
+        let root = temp_lifecycle_root("repeated-debt-gate");
+        let fb_dir = root.join(".planning/errors");
+        fs::create_dir_all(&fb_dir).unwrap();
+        fs::create_dir_all(root.join("frontend/hrm/src")).unwrap();
+        fs::write(root.join("frontend/hrm/src/demo.tsx"), "export const x = 1;\n").unwrap();
+
+        // 1. Key chuẩn hóa: không sinh rác không dấu bị cắt chữ như `ca-h-s`
+        let key_export = detect_repeated_correction_key(
+            "trong export của hồ sơ công nhân viên trước đó tôi đã nói rồi",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(key_export, "auto-excel-export");
+        let key_vi = detect_repeated_correction_key(
+            "Tôi đã nhắc không làm mất dữ liệu bảng con",
+            &[],
+        )
+        .unwrap();
+        assert!(
+            key_vi.starts_with("auto-") && !key_vi.contains("kh-ng") && key_vi.contains("du-lieu"),
+            "must fold Vietnamese cleanly: {key_vi}"
+        );
+
+        // 2. Open repeated feedback giao dirtyFiles -> evaluate_main_stop_gate PHẢI chặn
+        fs::write(
+            fb_dir.join("FEEDBACK.jsonl"),
+            serde_json::json!({
+                "v": 1,
+                "id": "FB-20261221-01",
+                "at": "2026-12-21T01:00:00Z",
+                "source": "user-correction",
+                "escaped": true,
+                "repeated": true,
+                "recurrence_key": "rk-demo-debt",
+                "scope": { "paths": ["frontend/hrm/src/demo.tsx"], "archetype": null },
+                "symptom": "Lặp lỗi cũ",
+                "status": "triaged"
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        record_session_edit(&root, "s-debt", "frontend/hrm/src/demo.tsx");
+        let proof = crate::verification_evidence::ProofRecord::passed(
+            &root,
+            crate::verification_evidence::CheckKind::FileDiagnostics,
+            "hrm",
+            "tc-1",
+            crate::verification_evidence::compute_file_hashes(&root, &["frontend/hrm/src/demo.tsx".into()]),
+            vec!["frontend/hrm/".into()],
+        );
+        crate::verification_evidence::append_proof_record(&root, &proof).unwrap();
+        let blk = evaluate_main_stop_gate(&root, "s-debt", "Xong rồi.", false);
+        assert!(
+            blk.as_deref().is_some_and(|s| s.contains("FB-20261221-01")),
+            "open/triaged repeated feedback overlapping dirty file must block stop gate: {blk:?}"
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }

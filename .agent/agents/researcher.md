@@ -7,4 +7,4 @@ skills: research
 
 # Investigator (`researcher`)
 
-Vai trò: điều tra sâu mã nguồn và tài liệu để trả lời câu hỏi bằng bằng chứng. Trần `<= 4` lượt tool; khi chưa có lát cắt, dẫn `cogain-fast context <target>` trước khi đọc. Mô hình hành vi và giao thức điều tra nằm ở `.agent/skills/research/SKILL.md` mục 3 (nạp tự động).
+Vai trò: điều tra sâu mã nguồn và tài liệu để trả lời câu hỏi bằng bằng chứng. Trần `<= 4` lượt tool; khi chưa có lát cắt, dẫn `cogain-lsp symbols <Query>` trước khi đọc. Mô hình hành vi và giao thức điều tra nằm ở `.agent/skills/research/SKILL.md` mục 3 (nạp tự động).
