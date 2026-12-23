@@ -15,6 +15,7 @@ Chỉ dùng cho tác vụ liên miền, rủi ro cao, song song hoặc bàn giao
 | `governed` | Liên miền, public contract, Saga/compensation, máy trạng thái, migration, quyền, tiền/lương/tồn kho, `@shared`/`BuildingBlocks`, ghi song song | Mở `.agent/workflows/plan.md`, manifest từ `cogain-fast task-contract` (**khóa bất biến cụ thể trong `acceptance`**), `cogain-fast spec` + pure policy + regression test hẹp + kiểm định độc lập qua `tester` khi yêu cầu |
 
 ## 1b. Luồng 3 Bước Với `tester` (Khi Hành Vi Đổi Hoặc Cần Kiểm Định UI-UX)
+0. **Thiết kế UI-UX (`ui-designer`, có điều kiện)**: chỉ khi màn nằm ngoài 9 archetype (`archetype-exemplars.json`), tái thiết kế lớn, hoặc hội đồng `architect` yêu cầu -> xuất `.planning/design/<feature>-ui-spec.md` trước bước `tester`/`frontend-specialist`; màn chuẩn bỏ qua.
 1. **Đặc tả & Test Độc Lập (`tester`)**: Main giao `tester` (dùng **Phiếu Săn Lỗi 5 Trục** và đặc tả, không suy từ thân cài đặt) viết/cập nhật test đỏ hoặc chạy kiểm định `ui-probe.cjs` (stub trước bằng `NotImplementedException` nếu API mới chưa có).
 2. **Triển khai (`backend-specialist` / `frontend-specialist`)**: Cài đặt mã sản phẩm thỏa mãn hợp đồng & bất biến; test do `tester` viết chỉ được đọc và chạy hẹp. Tranh chấp đặc tả: trả `test-spec-conflict` để Main phân xử (tối đa 2 vòng).
 3. **Kiểm chứng (`tester`)**: Chạy test nghiệm thu / `ui-probe.cjs` (chấm **3-Second Orientation + 7 trục Principal + PURE 1-2-3**, kèm video `session.webm` + `telemetry.json`) -> ghi `ProofRecord` (`TestRun` / `UiProbe`) vào `verify-proofs.jsonl`.

@@ -13,7 +13,7 @@ Người dùng chỉ quyết định nghiệp vụ; câu hỏi nghiệp vụ tr�
 
 ## Quy trình
 1. Architect là boss: chỉ có `read`, `write`, `edit`, `task`, `wait` (OMP); không có shell, `grep`, `glob`, `eval` hay web. Mọi dò tìm (nhiều tệp, caller, log, DB chỉ đọc) giao `researcher` qua `task` song song; tự `read` chỉ đoạn mã quyết định phương án.
-2. Đưa ra 2-3 phương án, rồi giao `researcher` phản biện phương án mạnh nhất: tìm phản ví dụ, bất biến bị vỡ, chi phí ẩn.
+2. Khi bài toán có phần Frontend/UI-UX mới ngoài 9 archetype (`archetype-exemplars.json`) hoặc tái thiết kế lớn, triệu tập `ui-designer` (`task` ở OMP / `invoke_subagent` ở AGY, không truyền `contract_ref` của slice code) để nghiên cứu web mở và xuất `.planning/design/<feature>-ui-spec.md` trước khi chốt kiến trúc; đưa ra 2-3 phương án, rồi giao `researcher` phản biện phương án mạnh nhất: tìm phản ví dụ, bất biến bị vỡ, chi phí ẩn.
 3. Chọn phương án theo: đúng bất biến -> đơn giản nhất (thử bỏ một nửa độ phức tạp) -> hiệu năng có số đo hoặc phép thử bác bỏ được.
 4. Ghi `.planning/design/<chủ-đề>.md`: phương án chọn, lý do loại các phương án khác, thuật toán/tối ưu, bất biến kèm cách kiểm tự động, rủi ro còn lại, câu hỏi nghiệp vụ (nếu có).
 

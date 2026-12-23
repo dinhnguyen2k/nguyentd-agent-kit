@@ -560,6 +560,7 @@ pub fn validate_ui_probe_evidence(
     let mut proofs = Vec::new();
 
     for raw in paths {
+        let mut file_errors: Vec<String> = Vec::new();
         let abs = if Path::new(raw).is_absolute() {
             Path::new(raw).to_path_buf()
         } else {
@@ -585,53 +586,79 @@ pub fn validate_ui_probe_evidence(
 
         let status = obj
             .get("status")
+            .or_else(|| obj.get("verdict"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_ascii_lowercase();
         if matches!(status.as_str(), "fail" | "failed" | "error" | "blocked") {
-            errors.push(format!("Bằng chứng UI '{raw}' báo status='{status}'"));
+            file_errors.push(format!("Bằng chứng UI '{raw}' báo status='{status}'"));
         }
 
+        // Support BOTH array form (ui-probe.cjs emits `hardFails: [...]`) and integer form
         let hard_fails = obj
             .get("hard_fails")
             .or_else(|| obj.get("hardFails"))
-            .and_then(|v| v.as_u64())
+            .map(|v| {
+                if let Some(arr) = v.as_array() {
+                    arr.len() as u64
+                } else {
+                    v.as_u64().unwrap_or(0)
+                }
+            })
             .unwrap_or(0);
         if hard_fails > 0 {
-            errors.push(format!("Bằng chứng UI '{raw}' có hard_fails={hard_fails}"));
+            file_errors.push(format!("Bằng chứng UI '{raw}' có hard_fails={hard_fails}"));
         }
 
-        let console_errs = obj
-            .get("console_errors")
-            .or_else(|| val.pointer("/consoleCounts/error"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+        let count_field = |v: Option<&serde_json::Value>| -> u64 {
+            match v {
+                Some(x) => {
+                    if let Some(a) = x.as_array() {
+                        a.len() as u64
+                    } else {
+                        x.as_u64().unwrap_or(0)
+                    }
+                }
+                None => 0,
+            }
+        };
+
+        let console_errs = count_field(
+            obj.get("console_errors")
+                .or_else(|| val.pointer("/consoleCounts/error"))
+                .or_else(|| val.pointer("/runtime/consoleErrors")),
+        );
         if console_errs > 0 {
-            errors.push(format!(
+            file_errors.push(format!(
                 "Bằng chứng UI '{raw}' có console_errors={console_errs}"
             ));
         }
 
-        let page_errs = obj
-            .get("page_errors")
-            .or_else(|| val.pointer("/consoleCounts/pageerror"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+        let page_errs = count_field(
+            obj.get("page_errors")
+                .or_else(|| val.pointer("/consoleCounts/pageerror"))
+                .or_else(|| val.pointer("/runtime/pageErrors")),
+        );
         if page_errs > 0 {
-            errors.push(format!("Bằng chứng UI '{raw}' có page_errors={page_errs}"));
+            file_errors.push(format!("Bằng chứng UI '{raw}' có page_errors={page_errs}"));
         }
 
-        let failed_reqs = obj
-            .get("failed_requests")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
+        let http_errs = count_field(val.pointer("/runtime/httpErrors"));
+        if http_errs > 0 {
+            file_errors.push(format!("Bằng chứng UI '{raw}' có http_errors={http_errs}"));
+        }
+
+        let failed_reqs = count_field(
+            obj.get("failed_requests")
+                .or_else(|| val.pointer("/runtime/requestFailures")),
+        );
         if failed_reqs > 0 {
-            errors.push(format!(
+            file_errors.push(format!(
                 "Bằng chứng UI '{raw}' có failed_requests={failed_reqs}"
             ));
         }
 
-        // Kiểm tra ít nhất 1 ảnh PNG hợp lệ (captures[] hoặc screenshots[])
+        // Kiểm tra ít nhất 1 ảnh PNG hợp lệ (captures[], screenshots[], hoặc viewports.*.screenshot)
         let mut png_ok = false;
         let base_dir = abs.parent();
         for arr_key in ["screenshots", "captures"] {
@@ -647,14 +674,27 @@ pub fn validate_ui_probe_evidence(
                     }
                     match resolve_safe_evidence_asset(root, base_dir, spath) {
                         Ok(p) if is_valid_png_file(&p) => png_ok = true,
-                        Ok(_) => errors.push(format!("Ảnh PNG hỏng hoặc không hợp lệ: '{spath}'")),
-                        Err(e) => errors.push(e),
+                        Ok(_) => file_errors.push(format!("Ảnh PNG hỏng hoặc không hợp lệ: '{spath}'")),
+                        Err(e) => file_errors.push(e),
                     }
                 }
             }
         }
         if !png_ok {
-            errors.push(format!(
+            if let Some(vps) = obj.get("viewports").and_then(|v| v.as_object()) {
+                for vp in vps.values() {
+                    if let Some(spath) = vp.get("screenshot").and_then(|v| v.as_str()) {
+                        match resolve_safe_evidence_asset(root, base_dir, spath) {
+                            Ok(p) if is_valid_png_file(&p) => png_ok = true,
+                            Ok(_) => file_errors.push(format!("Ảnh PNG hỏng hoặc không hợp lệ: '{spath}'")),
+                            Err(e) => file_errors.push(e),
+                        }
+                    }
+                }
+            }
+        }
+        if !png_ok {
+            file_errors.push(format!(
                 "Bằng chứng UI '{raw}' chưa có ảnh chụp màn hình PNG hợp lệ"
             ));
         }
@@ -673,7 +713,7 @@ pub fn validate_ui_probe_evidence(
             .unwrap_or("")
             .to_string();
         if vid_rel.is_empty() {
-            errors.push(format!(
+            file_errors.push(format!(
                 "Bằng chứng UI '{raw}' thiếu video đối soát (.webm)"
             ));
         } else {
@@ -681,16 +721,16 @@ pub fn validate_ui_probe_evidence(
                 Ok(vp) => {
                     let actual_sha = sha256_file_hex(&vp).unwrap_or_default();
                     if actual_sha.is_empty() {
-                        errors.push(format!("Video UI rỗng hoặc không đọc được: '{vid_rel}'"));
+                        file_errors.push(format!("Video UI rỗng hoặc không đọc được: '{vid_rel}'"));
                     } else if !vid_sha.is_empty() && vid_sha != actual_sha {
-                        errors.push(format!(
+                        file_errors.push(format!(
                             "SHA-256 video UI không khớp cho '{vid_rel}' (expected {vid_sha}, got {actual_sha})"
                         ));
                     } else if vid_sha.is_empty() {
                         vid_sha = actual_sha;
                     }
                 }
-                Err(e) => errors.push(e),
+                Err(e) => file_errors.push(e),
             }
         }
 
@@ -700,11 +740,11 @@ pub fn validate_ui_probe_evidence(
             .and_then(|v| v.as_i64())
             .unwrap_or(0) as i32;
         if exit_code != 0 {
-            errors.push(format!(
+            file_errors.push(format!(
                 "Bằng chứng UI '{raw}' có exit_code={exit_code}"
             ));
         }
-        if errors.is_empty() {
+        if file_errors.is_empty() {
             proofs.push(ProofRecord::passed(
                 root,
                 CheckKind::UiProbe {
@@ -718,6 +758,8 @@ pub fn validate_ui_probe_evidence(
                 BTreeMap::new(),
                 vec![],
             ));
+        } else {
+            errors.extend(file_errors);
         }
     }
 
@@ -1058,6 +1100,44 @@ mod tests {
         )
         .unwrap();
         assert!(validate_ui_probe_evidence(&tmp, &[tel_rel.to_string()]).is_err());
+
+        // Array-form `hardFails` (actual ui-probe.cjs schema) with 1 entry -> MUST reject
+        fs::write(
+            tmp.join(tel_rel),
+            serde_json::json!({
+                "verdict": "PASS",
+                "exit_code": 0,
+                "hardFails": [{ "code": "contrast_fail" }],
+                "screenshots": ["desktop.png"],
+                "video": { "path": "session.webm" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let arr_err = validate_ui_probe_evidence(&tmp, &[tel_rel.to_string()]);
+        assert!(arr_err.is_err(), "non-empty hardFails array must reject");
+        assert!(arr_err.unwrap_err().iter().any(|e| e.contains("hard_fails=1")));
+
+        // 1 bad file + 1 valid file: valid file still isolates its own error check without leaking into bad file
+        let bad_rel = ".agent/reports/ui-evidence/bad-telemetry.json";
+        fs::write(tmp.join(bad_rel), "{not-json").unwrap();
+        fs::write(
+            tmp.join(tel_rel),
+            serde_json::json!({
+                "verdict": "PASS",
+                "exit_code": 0,
+                "hardFails": [],
+                "viewports": { "1440x900": { "screenshot": "desktop.png" } },
+                "video": { "path": "session.webm" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mixed = validate_ui_probe_evidence(&tmp, &[bad_rel.to_string(), tel_rel.to_string()]);
+        assert!(mixed.is_err());
+        let mixed_errs = mixed.unwrap_err();
+        assert_eq!(mixed_errs.len(), 1, "only the broken file should error, got: {mixed_errs:?}");
+        assert!(mixed_errs[0].contains("bad-telemetry.json"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

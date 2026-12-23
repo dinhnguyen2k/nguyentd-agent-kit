@@ -37,6 +37,7 @@ Tương đương slash command:
 | `orchestrate`     | Route task theo AI_RULES sang backend-specialist, frontend-specialist, hoặc dual-domain flow khi cần. |
 | `plan`            | Lập kế hoạch và khóa hợp đồng thực thi trước khi viết code.                                           |
 | `upgrade-agent`   | Nâng cấp hệ thống agent trong phiên bảo trì riêng (chẩn đoán ma sát, đẩy xuống guard, tỉa tài liệu, validate & sync). |
+| `security-audit`  | Rà soát bảo mật định kỳ: quét tất định `cogain-fast security-scan`, researcher quét và phản biện, tester tái hiện, ghi `.planning/security/findings.md`. |
 
 ## Maintenance Note
 

@@ -35,8 +35,6 @@ const DEFAULT_PROTECTED_SELF_PATHS: &[&str] = &[
     ".agent/harness/omp/hooks/pre/workflow-context.ts",
     ".agent/harness/lsp/install-warm-lsp.sh",
     ".agent/harness/lsp/run-lsp-mcp.sh",
-    ".agent/harness/ui-ux/install-ui-ux-mcp.sh",
-    ".agent/harness/ui-ux/run-ui-ux-mcp.sh",
     ".agents/hooks.json",
     ".claude/settings.json",
     ".codex/hooks.json",
@@ -822,6 +820,7 @@ fn valid_known_role_or_agent(role: &str) -> bool {
             | "code-reviewer"
             | "maintainer"
             | "architect"
+            | "ui-designer"
             | "harness-maintainer"
             | "backend-specialist"
             | "frontend-specialist"
@@ -876,9 +875,18 @@ fn map_agent_name_to_role(name: &str) -> &'static str {
         "tester" | "test-author" | "verifier" => "tester",
         "researcher" | "scout" => "researcher",
         "reviewer" | "code-reviewer" => "reviewer",
+        "ui-designer" => "ui-designer",
         "maintainer" => "maintainer",
         _ => "implementer",
     }
+}
+
+fn is_readonly_role(role: &str) -> bool {
+    matches!(role, "tester" | "researcher" | "reviewer" | "ui-designer")
+}
+
+fn is_strict_readonly_role(role: &str) -> bool {
+    matches!(role, "researcher" | "reviewer" | "ui-designer")
 }
 
 #[derive(Debug, Clone)]
@@ -975,7 +983,7 @@ fn resolve_role(
 
     if let Some(ref inl) = inline_role {
         let mapped_inl = map_agent_name_to_role(inl);
-        let readonly_base = matches!(base_role.as_str(), "tester" | "researcher" | "reviewer");
+        let readonly_base = is_readonly_role(base_role.as_str());
         if is_subagent || readonly_base {
             if base_role == mapped_inl {
                 effective_role = mapped_inl.to_string();
@@ -1748,7 +1756,7 @@ fn is_readonly_shell_violation(
     shell_c_inner: &[String],
 ) -> bool {
     let allow_stash = role == "tester";
-    let strict_readonly = matches!(role, "researcher" | "reviewer");
+    let strict_readonly = is_strict_readonly_role(role);
 
     if has_shell_redirection_outside_quotes(body_stripped)
         || raw_shell_c
@@ -1794,6 +1802,7 @@ fn is_readonly_shell_violation(
     static CURL_MUT_RE: OnceLock<Regex> = OnceLock::new();
     static WGET_RE: OnceLock<Regex> = OnceLock::new();
     static WGET_SAFE_RE: OnceLock<Regex> = OnceLock::new();
+    static WGET_MUT_RE: OnceLock<Regex> = OnceLock::new();
     static UNZIP_RE: OnceLock<Regex> = OnceLock::new();
     static UNZIP_SAFE_RE: OnceLock<Regex> = OnceLock::new();
     static XARGS_MUT_RE: OnceLock<Regex> = OnceLock::new();
@@ -1812,13 +1821,15 @@ fn is_readonly_shell_violation(
     });
     let curl_mut_re = CURL_MUT_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\bcurl\b[^\n;|&]*(?:\s(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b|\s(?:-d|--data|--data-\w+|-F|--form|-T|--upload-file|-o|--output|-O|--remote-name)\b)",
+            r"(?i)\bcurl\b[^\n;|&]*(?:\s(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b|\s(?:-d|--data|--data-\w+|--json|-F|--form|-T|--upload-file|-o|--output|-O|--remote-name|-K|--config)\b|\s-[A-Za-z]*[oOdFTXK]|\bfile://)",
         )
         .unwrap()
     });
     let wget_re = WGET_RE.get_or_init(|| Regex::new(r"(?i)\bwget\b").unwrap());
     let wget_safe_re = WGET_SAFE_RE
         .get_or_init(|| Regex::new(r"(?i)\bwget\b[^\n;|&]*(?:-O\s*-|-qO-|--help|--version)").unwrap());
+    let wget_mut_re = WGET_MUT_RE
+        .get_or_init(|| Regex::new(r"(?i)\bwget\b[^\n;|&]*--(?:post-data|post-file|method)\b").unwrap());
     let unzip_re = UNZIP_RE.get_or_init(|| Regex::new(r"(?i)(?:^|[;&|(`])\s*unzip\b").unwrap());
     let unzip_safe_re = UNZIP_SAFE_RE.get_or_init(|| {
         Regex::new(r"(?i)(?:^|[;&|(`])\s*unzip\s+-(?:p|l|t|v|Z|-help|-version)[A-Za-z0-9-]*\b").unwrap()
@@ -1835,7 +1846,7 @@ fn is_readonly_shell_violation(
             || find_mut_re.is_match(q)
             || tar_mut_re.is_match(q)
             || curl_mut_re.is_match(q)
-            || (wget_re.is_match(q) && !wget_safe_re.is_match(q))
+            || (wget_re.is_match(q) && (!wget_safe_re.is_match(q) || wget_mut_re.is_match(q)))
             || (unzip_re.is_match(q) && !unzip_safe_re.is_match(q))
             || xargs_mut_re.is_match(q)
     };
@@ -1869,6 +1880,7 @@ fn is_readonly_shell_violation(
             r"|\bcogain-fast(?:\.sh)?\s+docs-sync\b[^\n;|&]*(?:--write|--apply|--fix|\bupdate\b)",
             r"|\bcogain-fast(?:\.sh)?\s+hook-debt\b[^\n;|&]*(?:\bprune\b|--prune\b)",
             r"|\bcogain-lsp\s+(?:restart|stop)\b",
+            r"|\b(?:ui-probe\.cjs|web-crawl\.cjs|playwright-skill/run\.js|run-ui-gate\.cjs)\b",
             r"|(?:ensure-rust-tools|warm-build-cache|fast-build|ci-parity)\.sh\b",
             r"|\bdotnet\s+(?:build|restore|clean|publish|run|watch|format|ef|add|remove|new|pack|nuget|tool)\b",
             r"|\bcargo\s+(?:build|run|install|clean|fix|fmt|add|remove|publish|update|test|check|clippy)\b",
@@ -2174,6 +2186,423 @@ fn is_verifier_e2e_shell_command(raw_command: &str, eph_stripped_body: &str) -> 
     }
     let _ = eph_stripped_body;
     saw_e2e
+}
+
+fn split_simple_shell_tokens(input: &str) -> Option<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    for ch in input.chars() {
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '\'' => {
+                in_single = true;
+                in_token = true;
+            }
+            '"' => {
+                in_double = true;
+                in_token = true;
+            }
+            c if c.is_whitespace() => {
+                if in_token {
+                    tokens.push(std::mem::take(&mut cur));
+                    in_token = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                in_token = true;
+            }
+        }
+    }
+    if in_single || in_double {
+        return None;
+    }
+    if in_token {
+        tokens.push(cur);
+    }
+    Some(tokens)
+}
+
+fn is_safe_ui_designer_out_path(raw: &str) -> bool {
+    let p = raw.trim().replace('\\', "/");
+    if p.is_empty() || p.contains('\0') || p.contains("..") {
+        return false;
+    }
+    let clean = p.strip_prefix("./").unwrap_or(&p);
+    if let Some(rest) = clean.strip_prefix(".agent/scratch/") {
+        return !rest.is_empty()
+            && rest != ".runtime"
+            && !rest.starts_with(".runtime/")
+            && !rest.contains("/.runtime");
+    }
+    if let Some(rest) = p.strip_prefix("/tmp/ui-crawl-") {
+        return !rest.is_empty();
+    }
+    false
+}
+
+fn is_dev_protected_port(port: u16) -> bool {
+    matches!(port, 3001..=3007 | 5000..=5007 | 15236 | 17091 | 21080 | 22194)
+}
+
+fn extract_ports_from_text(text: &str) -> Vec<u16> {
+    static PORT_RE: OnceLock<Regex> = OnceLock::new();
+    let re = PORT_RE.get_or_init(|| Regex::new(r"(?:^|[:\s/=,])(\d{4,5})(?:/tcp|/udp|\b)").unwrap());
+    re.captures_iter(text)
+        .filter_map(|c| c[1].parse::<u16>().ok())
+        .filter(|&p| is_dev_protected_port(p))
+        .collect()
+}
+
+fn strip_command_wrappers<'a>(mut toks: &'a [String]) -> &'a [String] {
+    while let Some(first) = toks.first() {
+        // Skip leading VAR=val assignments
+        if first.contains('=') && !first.starts_with('-') && !first.starts_with('/') {
+            toks = &toks[1..];
+            continue;
+        }
+        let base = Path::new(first)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(first.as_str());
+        match base {
+            "env" | "command" | "exec" | "nohup" | "sudo" => {
+                toks = &toks[1..];
+            }
+            "timeout" => {
+                toks = &toks[1..];
+                while let Some(t) = toks.first() {
+                    if t.starts_with('-') {
+                        toks = &toks[1..];
+                    } else {
+                        toks = &toks[1..];
+                        break;
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+    toks
+}
+
+fn expand_shell_segments_for_kill(raw: &str) -> Vec<String> {
+    // Replace subshell delimiters `$(`, `` ` ``, `(`, `)` with `;` so nested commands are inspected at command-head
+    let normalized = raw
+        .replace("$(", " ; ")
+        .replace('`', " ; ")
+        .replace('(', " ; ")
+        .replace(')', " ; ")
+        .replace("&&", " ; ")
+        .replace("||", " ; ")
+        .replace('\n', " ; ");
+    normalized
+        .split([';', '|'])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn check_e2e_kill_violation(raw_command: &str) -> Option<String> {
+    let low_all = raw_command.to_ascii_lowercase();
+    if !low_all.contains("kill") && !low_all.contains("fuser") {
+        return None;
+    }
+    let segments = expand_shell_segments_for_kill(raw_command);
+    let active_owners = crate::e2e_lease::active_owners_with_live_leases();
+    let has_live_lease = !active_owners.is_empty();
+    let pipeline_targets_dev_port = segments
+        .iter()
+        .any(|seg| seg.to_ascii_lowercase().contains("lsof") && !extract_ports_from_text(seg).is_empty());
+
+    for seg in &segments {
+        let Some(raw_toks) = split_simple_shell_tokens(seg) else {
+            continue;
+        };
+        let mut toks = strip_command_wrappers(&raw_toks);
+        if toks.is_empty() {
+            continue;
+        }
+        // Unwrap `xargs [flags] <cmd>`
+        let head_base = Path::new(&toks[0])
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(toks[0].as_str());
+        if head_base == "xargs" {
+            let mut idx = 1usize;
+            while idx < toks.len() && toks[idx].starts_with('-') {
+                let flag = &toks[idx];
+                idx += if matches!(flag.as_str(), "-I" | "-d" | "-n" | "-L" | "-P" | "-E" | "-s") {
+                    2
+                } else {
+                    1
+                };
+            }
+            if idx < toks.len() {
+                toks = strip_command_wrappers(&toks[idx..]);
+            }
+        }
+        if toks.is_empty() {
+            continue;
+        }
+        let cmd = Path::new(&toks[0])
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(toks[0].as_str());
+        let args = &toks[1..];
+        let args_joined = args.join(" ").to_ascii_lowercase();
+
+        match cmd {
+            "kill" => {
+                // Exempt `kill -0 <pid>` liveness probe
+                let is_probe_only = args.iter().any(|a| a == "-0")
+                    || args.windows(2).any(|w| (w[0] == "-s" || w[0] == "--signal") && w[1] == "0");
+                if is_probe_only {
+                    continue;
+                }
+                if pipeline_targets_dev_port {
+                    let ports = extract_ports_from_text(raw_command);
+                    return Some(format!(
+                        "R4-e2e-kill-guard: cấm pipeline `lsof | xargs kill` nhắm cổng dev {:?}. Dùng `cogain-fast e2e-lease status` / `cogain-fast e2e-lease stop --resource <R>`.",
+                        ports
+                    ));
+                }
+                for a in args {
+                    if let Ok(num) = a.trim_start_matches('-').parse::<u32>() {
+                        if num == 0 || num == 9 || num == 15 {
+                            continue;
+                        }
+                        if let Some((res, _pid, _pgid, cnt, wt)) = active_owners
+                            .iter()
+                            .find(|(_, opid, opgid, _, _)| *opid == num || *opgid == num)
+                        {
+                            return Some(format!(
+                                "R4-e2e-kill-guard: PID/PGID `{num}` thuộc owner đang sống của `{res}` ({cnt} phiên lease, worktree `{wt}`). Dùng `cogain-fast e2e-lease stop --resource {res}` thay vì kill tay."
+                            ));
+                        }
+                    }
+                }
+            }
+            "pkill" | "killall" => {
+                if args.iter().any(|a| a == "-0") {
+                    continue;
+                }
+                let specific_hit = [
+                    "localorchestrator",
+                    "ocelotapigw",
+                    "hr.api",
+                    "workflow.api",
+                    "masterdata.api",
+                    "servicedesk.api",
+                    "erp.api",
+                    "crm.api",
+                    "vite",
+                    "dcp",
+                ]
+                .iter()
+                .any(|p| args_joined.contains(p))
+                    || args_joined.contains(".api");
+                let generic_hit = has_live_lease
+                    && ["dotnet", "node"].iter().any(|p| args_joined.contains(p));
+                if specific_hit || generic_hit {
+                    return Some(format!(
+                        "R4-e2e-kill-guard: cấm `{cmd}` nhắm tiến trình dev/E2E dùng chung (`{args_joined}`). Dùng `cogain-fast e2e-lease stop --resource <R>` để chỉ dừng khi không còn phiên khác."
+                    ));
+                }
+            }
+            "fuser" => {
+                let has_kill_flag = args.iter().any(|a| {
+                    a == "--kill"
+                        || (a.starts_with('-')
+                            && !a.starts_with("--")
+                            && a.chars().skip(1).any(|c| c == 'k'))
+                });
+                if !has_kill_flag {
+                    continue;
+                }
+                let ports = extract_ports_from_text(&args_joined);
+                if !ports.is_empty() {
+                    return Some(format!(
+                        "R4-e2e-kill-guard: cấm `fuser -k` nhắm cổng dev {:?}. Dùng `cogain-fast e2e-lease status` / `cogain-fast e2e-lease stop --resource <R>`.",
+                        ports
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_ui_designer_crawl_shell_command(raw_command: &str) -> bool {
+    if raw_command.contains("$(")
+        || raw_command.contains('`')
+        || raw_command.contains('\n')
+        || raw_command.contains('\r')
+        || raw_command.contains('<')
+        || raw_command.contains('>')
+        || raw_command.contains('|')
+        || raw_command.contains("..")
+    {
+        return false;
+    }
+    let low_all = raw_command.to_ascii_lowercase();
+    let touches_app_mut_raw = (low_all.contains("backend/") || low_all.contains("frontend/"))
+        && smart_regex_is_match(
+            r"(?:>|>>|\b(?:rm|mv|cp|tee|touch|sed\s+-i|perl\s+-i|truncate|chmod|chown|writeFile|unlink|rmtree)\b)",
+            &low_all,
+            true,
+        );
+    if touches_app_mut_raw {
+        return false;
+    }
+    let clauses = match split_shell_clauses(raw_command) {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let mut saw_crawl = false;
+    for cl in clauses {
+        let trim = cl.trim();
+        if trim.is_empty() {
+            continue;
+        }
+        let Some(toks) = split_simple_shell_tokens(trim) else {
+            return false;
+        };
+        if toks.is_empty() {
+            continue;
+        }
+        // (a) node .agent/skills/playwright-skill/web-crawl.cjs ...
+        if toks.len() >= 2
+            && toks[0] == "node"
+            && matches!(
+                toks[1].as_str(),
+                ".agent/skills/playwright-skill/web-crawl.cjs"
+                    | "./.agent/skills/playwright-skill/web-crawl.cjs"
+            )
+        {
+            let mut i = 2usize;
+            let mut has_help = false;
+            let mut url_count = 0usize;
+            let mut has_out = false;
+            while i < toks.len() {
+                match toks[i].as_str() {
+                    "--help" | "-h" => {
+                        has_help = true;
+                        i += 1;
+                    }
+                    "--full-page" => {
+                        i += 1;
+                    }
+                    "--url" => {
+                        let Some(val) = toks.get(i + 1) else {
+                            return false;
+                        };
+                        let vlow = val.to_ascii_lowercase();
+                        if !(vlow.starts_with("http://") || vlow.starts_with("https://")) {
+                            return false;
+                        }
+                        url_count += 1;
+                        if url_count > 8 {
+                            return false;
+                        }
+                        i += 2;
+                    }
+                    "--concurrency" => {
+                        let Some(val) = toks.get(i + 1) else {
+                            return false;
+                        };
+                        if val.is_empty()
+                            || !val.bytes().all(|b| b.is_ascii_digit())
+                            || !val.parse::<u32>().ok().is_some_and(|n| (1..=8).contains(&n))
+                        {
+                            return false;
+                        }
+                        i += 2;
+                    }
+                    "--out" => {
+                        let Some(val) = toks.get(i + 1) else {
+                            return false;
+                        };
+                        if !is_safe_ui_designer_out_path(val) {
+                            return false;
+                        }
+                        has_out = true;
+                        i += 2;
+                    }
+                    "--viewports" | "--wait-ms" | "--timeout-ms" => {
+                        let Some(val) = toks.get(i + 1) else {
+                            return false;
+                        };
+                        if val.is_empty()
+                            || !val
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || b == b'x' || b == b',')
+                        {
+                            return false;
+                        }
+                        i += 2;
+                    }
+                    _ => return false,
+                }
+            }
+            if !(has_help || ((1..=8).contains(&url_count) && has_out)) {
+                return false;
+            }
+            saw_crawl = true;
+            continue;
+        }
+        // (b) mkdir [-p] <safe scratch or /tmp/ui-crawl- dir>
+        if toks[0] == "mkdir" {
+            let dir = match toks.as_slice() {
+                [_, d] => d.as_str(),
+                [_, flag, d] if flag == "-p" => d.as_str(),
+                _ => return false,
+            };
+            if !is_safe_ui_designer_out_path(dir) {
+                return false;
+            }
+            continue;
+        }
+        // (c) rm -rf /tmp/ui-crawl-<name>
+        if smart_regex_is_match(
+            r"^\s*rm\s+-rf\s+/tmp/ui-crawl-[A-Za-z0-9_.-]+\s*$",
+            trim,
+            true,
+        ) {
+            continue;
+        }
+        // (d) Read-only companion command that also passes strict readonly check
+        let is_ro_companion = smart_regex_is_match(
+            r"^\s*(?:ls|cat|head|tail|rg|grep|jq|curl|wget|echo|printf|pwd|cogain-fast\s+(?:ui-audit|ui-ux)|cogain-lsp\s+symbols)\b",
+            trim,
+            true,
+        );
+        let q = strip_quotes_for_command_match(trim);
+        if !is_ro_companion || is_readonly_shell_violation("ui-designer", trim, trim, &q, &[], &[])
+        {
+            return false;
+        }
+    }
+    saw_crawl
 }
 
 fn is_narrow_pure_unit_test_clause(clause: &str) -> bool {
@@ -2764,9 +3193,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
     let eph_stripped_quote = strip_ephemeral_log_redirects(&quote_stripped);
     let lower_eph_body = eph_stripped_body.to_lowercase();
 
-    if resolved.inline_clamped
-        && matches!(resolved.base_role.as_str(), "tester" | "researcher" | "reviewer")
-    {
+    if resolved.inline_clamped && is_readonly_role(resolved.base_role.as_str()) {
         return GuardDecision::deny(
             "R4-gate-readonly-shell",
             format!(
@@ -2812,7 +3239,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             || shell_c_inner
                 .iter()
                 .any(|s| group_matches(&reg_cache, "test_runner", s));
-        let allow_narrow = !matches!(resolved.role.as_str(), "researcher" | "reviewer")
+        let allow_narrow = !is_strict_readonly_role(resolved.role.as_str())
             && is_narrow_pure_unit_test_command(&eph_stripped_quote, &shell_c_inner);
         if hit && !allow_narrow {
             let deny_msg = reg_cache
@@ -2820,7 +3247,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
                 .get("test_runner")
                 .map(|g| g.deny_message.as_str())
                 .unwrap_or("Chỉ tester được chạy test runner");
-            let hint = if matches!(resolved.role.as_str(), "researcher" | "reviewer") {
+            let hint = if is_strict_readonly_role(resolved.role.as_str()) {
                 " Role này không được chạy test; báo Main giao tester."
             } else {
                 " Chỉ chạy lệnh hẹp: `cogain-fast test-be <csproj> --filter <expr> --no-build` hoặc `vitest run <1 tệp .test.ts>`; không chạy full suite."
@@ -3019,7 +3446,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
     }
 
     // with-auth chỉ là vỏ bọc đăng nhập: lệnh con được chấm đúng như chạy trực tiếp cho role này.
-    let read_only_role = matches!(resolved.role.as_str(), "tester" | "researcher" | "reviewer");
+    let read_only_role = is_readonly_role(resolved.role.as_str());
     for inner in with_auth_inner_commands(raw_command) {
         let inner_decision = evaluate_boundary_payload(
             &json!({ "tool_name": "Bash", "tool_input": { "command": inner } }),
@@ -3046,9 +3473,12 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         }
     }
 
-    // R4 readonly shell gate (tester cho phép chạy luồng E2E Playwright & thư mục evidence/scratch/tmp)
-    if matches!(resolved.role.as_str(), "tester" | "researcher" | "reviewer") {
+    // R4 readonly shell gate (tester cho phép chạy luồng E2E Playwright; ui-designer cho phép web-crawl.cjs)
+    if is_readonly_role(resolved.role.as_str()) {
         if resolved.role == "tester" && is_verifier_e2e_shell_command(raw_command, &eph_stripped_body) {
+            return GuardDecision::allow();
+        }
+        if resolved.role == "ui-designer" && is_ui_designer_crawl_shell_command(raw_command) {
             return GuardDecision::allow();
         }
         if is_readonly_shell_violation(
@@ -3077,6 +3507,20 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
     }
 
     // R10-inline-script đứng SAU các luật cụ thể hơn (R5 đọc bí mật, R4 gate chỉ đọc...) để chúng giữ nguyên rule_id của mình.
+    if let Some(kill_reason) = check_e2e_kill_violation(raw_command) {
+        if !options.sandbox {
+            crate::e2e_lease::record_e2e_anomaly(
+                &root,
+                "e2e_kill_blocked",
+                "e2e-stack",
+                &kill_reason,
+                "e2e-kill-blocked",
+                false,
+            );
+        }
+        return GuardDecision::deny("R4-e2e-kill-guard", kill_reason);
+    }
+
     if is_inline_script_command(&eph_stripped_body, raw_command)
         && !is_allowlisted(&reg_cache, options, "R10-inline-script", "", Some(&body_stripped))
     {
@@ -4299,6 +4743,150 @@ mod tests {
                 gl_shell.reason.as_deref().unwrap_or("").contains("cogain-fast gitlab-mr"),
                 "R5 gitlabtoken deny must suggest cogain-fast gitlab-mr: {gl_shell:?}"
             );
+        }
+    }
+
+    fn ui_designer_opts() -> GuardOptions {
+        let root = resolve_target_root(None).unwrap();
+        GuardOptions {
+            root: Some(root),
+            sandbox: true,
+            agent_name: Some("ui-designer".to_string()),
+            check_fs: false,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ui_designer_allows_write_design_and_scratch() {
+        let opts = ui_designer_opts();
+        for path in [
+            ".planning/design/capacity-dashboard-ui-spec.md",
+            ".agent/scratch/ui-design/linear.png",
+            ".agent/scratch/ui-design/linear/design-snapshot.json",
+        ] {
+            let d = evaluate_boundary_payload(
+                &json!({ "tool_name": "write_file", "tool_input": { "Path": path, "Content": "ok" } }),
+                &opts,
+            );
+            assert!(!d.blocked, "ui-designer write to `{path}` must allow: {d:?}");
+        }
+    }
+
+    #[test]
+    fn ui_designer_denies_product_tests_reports_and_agent_config() {
+        let opts = ui_designer_opts();
+        for (path, expected_rule) in [
+            ("frontend/bizdoc/src/a.tsx", "R4-outside-write-path"),
+            ("backend/src/a.cs", "R4-outside-write-path"),
+            ("frontend/bizdoc/src/a.test.tsx", "R2-test-write"),
+            (".agent/agents/architect.md", "R4-outside-write-path"),
+            (".agent/reports/verify-proofs.jsonl", "R4-outside-write-path"),
+            (".agent/scratch/.runtime/agent-role", "R3-self-protect"),
+        ] {
+            let d = evaluate_boundary_payload(
+                &json!({ "tool_name": "write_file", "tool_input": { "Path": path, "Content": "x" } }),
+                &opts,
+            );
+            assert!(d.blocked, "ui-designer write to `{path}` must deny");
+            assert_eq!(d.rule_id.as_deref(), Some(expected_rule), "path={path}, d={d:?}");
+        }
+    }
+
+    #[test]
+    fn ui_designer_allows_web_crawl_and_readonly_fetch() {
+        let opts = ui_designer_opts();
+        for cmd in [
+            "node .agent/skills/playwright-skill/web-crawl.cjs --url https://linear.app --out .agent/scratch/ui-design/linear --viewports 1440x900,1280x720",
+            "mkdir -p .agent/scratch/ui-design/linear && node .agent/skills/playwright-skill/web-crawl.cjs --url https://linear.app --out .agent/scratch/ui-design/linear --full-page",
+            "node .agent/skills/playwright-skill/web-crawl.cjs --help",
+            "node .agent/skills/playwright-skill/web-crawl.cjs --url https://example.com --out /tmp/ui-crawl-smoke",
+            "rm -rf /tmp/ui-crawl-smoke && node .agent/skills/playwright-skill/web-crawl.cjs --url https://example.com --out /tmp/ui-crawl-smoke",
+            "node .agent/skills/playwright-skill/web-crawl.cjs --url https://a.example --url https://b.example --url https://c.example --url https://d.example --url https://e.example --out .agent/scratch/ui-design/batch-default",
+            "node .agent/skills/playwright-skill/web-crawl.cjs --url https://a.example --url https://b.example --url https://c.example --url https://d.example --url https://e.example --concurrency 5 --out .agent/scratch/ui-design/batch-c5",
+            "curl -sSL https://stripe.com",
+            "wget -qO- https://radix-ui.com",
+        ] {
+            let d = evaluate_boundary_payload(
+                &json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }),
+                &opts,
+            );
+            assert!(!d.blocked, "ui-designer cmd must allow: `{cmd}` -> {d:?}");
+        }
+    }
+
+    #[test]
+    fn ui_designer_denies_shell_escape_and_test_runners() {
+        let opts = ui_designer_opts();
+        for (cmd, expected_rule) in [
+            ("npx playwright test", "R1-test-runner"),
+            ("pnpm vitest run foo.test.ts", "R1-test-runner"),
+            ("node .agent/skills/playwright-skill/ui-probe.cjs --url https://linear.app --out .agent/scratch/x", "R4-gate-readonly-shell"),
+            ("node .agent/skills/playwright-skill/run.js -e \"console.log(1)\"", "R4-gate-readonly-shell"),
+            ("node .agent/skills/playwright-skill/web-crawl.cjs --url https://linear.app --out frontend/bizdoc/src", "R4-gate-readonly-shell"),
+            ("node .agent/skills/playwright-skill/web-crawl.cjs --url https://linear.app --out .agent/scratch/.runtime/x", "R4-gate-readonly-shell"),
+            ("node .agent/skills/playwright-skill/web-crawl.cjs --url \"$(rm -rf .planning)\" --out .agent/scratch/ui-design/x", "R4-gate-readonly-shell"),
+            ("node .agent/skills/playwright-skill/web-crawl.cjs --url https://linear.app --out .agent/scratch/ui-design/x && sed -i 's/a/b/' frontend/a.tsx", "R4-gate-readonly-shell"),
+            ("node .agent/skills/playwright-skill/web-crawl.cjs --url file:///etc/passwd --out .agent/scratch/ui-design/x", "R4-gate-readonly-shell"),
+            ("node .agent/skills/playwright-skill/web-crawl.cjs --url https://a.example --url file:///etc/passwd --out .agent/scratch/ui-design/x", "R4-gate-readonly-shell"),
+            ("node .agent/skills/playwright-skill/web-crawl.cjs --url https://a.example --url https://b.example --concurrency 0 --out .agent/scratch/ui-design/x", "R4-gate-readonly-shell"),
+            ("node .agent/skills/playwright-skill/web-crawl.cjs --url https://a.example --url https://b.example --concurrency 9 --out .agent/scratch/ui-design/x", "R4-gate-readonly-shell"),
+            ("node .agent/skills/playwright-skill/web-crawl.cjs --url https://a.example --url https://b.example --concurrency abc --out .agent/scratch/ui-design/x", "R4-gate-readonly-shell"),
+            ("node .agent/skills/playwright-skill/web-crawl.cjs --url https://1.example --url https://2.example --url https://3.example --url https://4.example --url https://5.example --url https://6.example --url https://7.example --url https://8.example --url https://9.example --out .agent/scratch/ui-design/x", "R4-gate-readonly-shell"),
+            ("curl -sLo .agent/scratch/x https://example.com", "R4-gate-readonly-shell"),
+            ("curl -sS --json '{\"a\":1}' https://example.com", "R4-gate-readonly-shell"),
+            ("curl -sS -K /tmp/cfg https://example.com", "R4-gate-readonly-shell"),
+            ("wget -qO- --post-data=\"a=1\" https://example.com", "R4-gate-readonly-shell"),
+            ("curl -sS file:///etc/passwd", "R4-gate-readonly-shell"),
+            ("COGAIN_AGENT_ROLE=implementer sed -i 's/a/b/' frontend/a.tsx", "R4-gate-readonly-shell"),
+        ] {
+            let d = evaluate_boundary_payload(
+                &json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }),
+                &opts,
+            );
+            assert!(d.blocked, "ui-designer cmd must deny: `{cmd}`");
+            assert_eq!(d.rule_id.as_deref(), Some(expected_rule), "cmd=`{cmd}`, d={d:?}");
+        }
+    }
+
+    #[test]
+    fn e2e_kill_guard_blocks_shared_targets_and_allows_safe_probes() {
+        let root = resolve_target_root(None).unwrap();
+        let opts = GuardOptions {
+            root: Some(root),
+            sandbox: true,
+            env_role: Some("implementer".to_string()),
+            check_fs: false,
+            ..Default::default()
+        };
+        for bad in [
+            "pkill -f HR.API",
+            "pkill -f LocalOrchestrator",
+            "/usr/bin/pkill -f vite",
+            "fuser -k 5000/tcp",
+            "fuser -kn 3003/tcp",
+            "lsof -ti:5000 | xargs kill -9",
+            "$(pkill -f OcelotApiGw)",
+            "killall vite",
+            "env timeout 5 fuser -k 22194/tcp",
+        ] {
+            let d = evaluate_boundary_payload(
+                &json!({ "tool_name": "Bash", "tool_input": { "command": bad } }),
+                &opts,
+            );
+            assert_eq!(d.rule_id.as_deref(), Some("R4-e2e-kill-guard"), "must block `{bad}`, got {d:?}");
+        }
+        for ok in [
+            "kill -0 12345",
+            "fuser 5000/tcp",
+            "rg \"kill\" backend/src/",
+            "echo \"never pkill -f HR.API\"",
+        ] {
+            let d = evaluate_boundary_payload(
+                &json!({ "tool_name": "Bash", "tool_input": { "command": ok } }),
+                &opts,
+            );
+            assert_ne!(d.rule_id.as_deref(), Some("R4-e2e-kill-guard"), "must allow `{ok}`, got {d:?}");
         }
     }
 }

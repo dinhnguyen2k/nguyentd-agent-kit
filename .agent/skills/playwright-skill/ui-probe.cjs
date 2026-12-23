@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { APP_PORTS, isFrontendListening, startFrontend, stopOwnedProcess, installSignalCleanup } = require('./lib/fe-server.cjs');
+const { APP_PORTS, isFrontendListening, ensureFrontend, stopOwnedProcess, installSignalCleanup } = require('./lib/fe-server.cjs');
 const { ensureBackend, stopOwnedBackend } = require('./lib/be-server.cjs');
 const { collectUxMetrics, injectSomOverlay, removeSomOverlay, runBehavioralProbes } = require('./lib/ux-metrics.js');
 const driver = require('./drivers/cogain-auth-driver.cjs');
@@ -174,12 +174,17 @@ async function main() {
 
   try {
     if (parsed.ensureStack) {
+      // DAG lock ordering: ALWAYS acquire be-stack first, then fe-<app>
       const beRes = await ensureBackend(root, { e2eSafeMode: true, redactText: driver.redactSensitiveText });
-      if (beRes.status === 'started') ownedBackend = beRes.owned;
-      else if (beRes.status !== 'reused') throw new Error(`Backend chưa sẵn sàng (${beRes.status}): ${beRes.error || ''}`);
+      if (beRes.status === 'started' || beRes.status === 'attached' || beRes.status === 'reused_user') {
+        ownedBackend = beRes.owned;
+      } else {
+        throw new Error(`Backend chưa sẵn sàng (${beRes.status}): ${beRes.error || ''}`);
+      }
 
-      if (target.app && !(await isFrontendListening(APP_PORTS[target.app]))) {
-        ownedServer = await startFrontend(target.app, root, { redactText: driver.redactSensitiveText });
+      if (target.app) {
+        const feRes = await ensureFrontend(target.app, root, { redactText: driver.redactSensitiveText });
+        ownedServer = feRes.owned;
       }
     }
 
@@ -265,6 +270,7 @@ async function main() {
     if (monitors.requestFailures.length) signals.push({ source: 'runtime', code: 'request_failures', message: `${monitors.requestFailures.length} request thất bại`, detail: monitors.requestFailures });
 
     const telemetry = {
+      session_id: process.env.COGAIN_SESSION_ID || null,
       url: driver.safeUrl(target.fullUrl),
       captured_at: new Date().toISOString(),
       video: videoInfo,

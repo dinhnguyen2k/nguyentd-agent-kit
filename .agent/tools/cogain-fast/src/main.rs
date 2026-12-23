@@ -6,7 +6,9 @@ mod common;
 mod compile_engine;
 mod contracts;
 mod daily_report;
+mod debt;
 mod dispatch_check;
+mod e2e_lease;
 mod error_log;
 mod gitlab;
 mod guard;
@@ -38,6 +40,7 @@ mod ui_audit;
 mod ui_ux;
 mod ui_ux_color;
 mod ui_ux_contrast;
+mod security_scan;
 mod validate_system;
 mod verification_evidence;
 
@@ -71,7 +74,7 @@ Subcommands nội bộ & tương thích ngược:
   prune-state, treehouse, gitlab-mr, gitlab-tag, guard, task-contract, dispatch-contract, office,
   ci-evidence, lifecycle, hook, lsp-daemon, lsp-cli, lsp-mcp,
   validate-system, bench-static, bench-build, session-bench, sync-kit, sh-accel, check-fe, build-be, test-be,
-  daily-report"
+  daily-report, e2e-lease, debt"
     );
 }
 
@@ -186,6 +189,7 @@ fn main() {
         "lsp-cli" => lsp_daemon::run_cli(&args[1..]),
         "lsp-mcp" => lsp_daemon::run_mcp(&args[1..]),
         "validate-system" => validate_system::run(&args[1..]),
+        "security-scan" => security_scan::run(&args[1..]),
         "bench-static" => bench::run_bench_static(&args[1..]),
         "bench-build" => build_bench::run(&args[1..]),
         "session-bench" => bench::run_session_bench(&args[1..]),
@@ -195,6 +199,8 @@ fn main() {
         "build-be" => compile_engine::run_build_be(&args[1..]),
         "test-be" => compile_engine::run_test_be(&args[1..]),
         "daily-report" => daily_report::run(&args[1..]),
+        "e2e-lease" => e2e_lease::run(&args[1..]),
+        "debt" => debt::run(&args[1..]),
         other => {
             eprintln!("✖ Subcommand không hợp lệ '{other}'. Dùng --help để xem danh sách.");
             EXIT_INVALID_ARGS

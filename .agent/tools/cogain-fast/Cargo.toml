@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 hex = "0.4.3"
+globset = "0.4.22"
 ignore = "0.4.35"
 oxc_allocator = "0.161.0"
 oxc_ast = "0.161.0"

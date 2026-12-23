@@ -29,10 +29,6 @@ task:
   # Advisor chỉ gác lane viết code; lane read-only không sinh code để bắt lỗi. Map này thắng frontmatter `advisor`.
   agentModelOverrides:
     task: "@task"
-    sonic: "@task"
-    security-reviewer: "@advisor"
-    tech-lead: "@task"
-    seance: "@task"
     tester: "@gate"
   agentAdvisor:
     backend-specialist: "off"
@@ -40,12 +36,11 @@ task:
     tester: "off"
     task: "off"
     scout: "off"
-    sonic: "off"
     researcher: "off"
     reviewer: "off"
-    security-reviewer: "off"
     architect: "off"
     harness-maintainer: "off"
+    ui-designer: "off"
   # Ngân sách request theo vai trò (OMP 18.22+ dừng cứng ở 1.5x): kết hợp 3-Beat Tool Batching và chia nhỏ slice <= 2-3 aggregate/worker, vẫn đủ trần cho aggregate lớn (~28 tệp).
   softRequestBudget: 90
   agentSoftRequestBudget:
@@ -53,10 +48,9 @@ task:
     frontend-specialist: 130
     tester: 110
     reviewer: 100
-    security-reviewer: 90
     researcher: 120
+    ui-designer: 130
     task: 80
-    sonic: 60
     scout: 60
   # Tắt LSP riêng của OMP để hợp nhất về Warm LSP (`cogain-lsp`: `tsgo` + `csharp-ls`) dùng chung cho mọi harness, tránh bật trùng tiến trình nền cho từng subagent.
   enableLsp: false

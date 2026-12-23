@@ -15,7 +15,7 @@ Tệp này chỉ cho Main; luật chung ở `AI_RULES.md`, luật role ở `.age
 - Review độc lập chỉ khi user yêu cầu; `Gap-Auditor` chỉ đọc, Main gọi khi cần.
 - **Vòng học lần sửa thứ 2 (`L0 -> L4`)**: L0 xóa nguyên nhân -> L1 thiết kế/type ngăn trạng thái sai -> L2 test hành vi/thuộc tính/kiến trúc -> L3 compiler/lint/guard tĩnh -> L4 văn bản ngắn. Khi người dùng sửa cùng một vấn đề **lần thứ hai** (kể cả build/test xanh): CẤM đóng bằng lời hứa hoặc `L4`; ghi ngay vào `.planning/errors/FEEDBACK.jsonl` bằng `cogain-fast feedback add`; hạ xuống `L0-L3` kèm bằng chứng cơ chế có fail khi lỗi cũ quay lại, hoặc ghi `blocked` cụ thể.
 - **Báo cáo cuối** khi bàn giao mã/tệp: tách **Hiện trạng** / **Đề xuất** / **Đã thay đổi** (tệp, lý do, lệnh kiểm + kết quả, rủi ro còn lại); không dùng cho trao đổi/phân tích.
-- **Phân vai**: Main (Sonnet) giao việc, kiểm, báo cáo; quyết định kỹ thuật giao `architect` (Opus), thu thập và phản biện giao `researcher`; người dùng chỉ quyết định nghiệp vụ; không đổi model giữa phiên.
+- **Phân vai**: Main (Sonnet) điều phối; kiến trúc -> `architect` (Opus), dò -> `researcher`, UI ngoài archetype/redesign -> `ui-designer` (`research`, xuất `.planning/design/<f>-ui-spec.md`); nghiệp vụ -> user; không đổi model giữa phiên.
 - **Sửa harness**: `.agent/**` giao `harness-maintainer` (Haiku); vùng được bảo vệ chỉ mở khi người dùng chạy `agent-role.sh maintainer`.
 - **Bàn giao cho người dùng**: kỹ thuật đã chọn + lý do, số đo trước-sau, rủi ro, bằng lời thường không thuật ngữ nội bộ (`AI_RULES.md` §7).
 

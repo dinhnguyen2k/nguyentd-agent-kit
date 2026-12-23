@@ -2891,40 +2891,6 @@ fn strip_fenced_blocks(text: &str) -> String {
     out.join("\n")
 }
 
-fn collect_ui_evidence_json_rel(root: &Path, dir: &Path, depth: usize, found: &mut Vec<String>) {
-    if depth > 6 {
-        return;
-    }
-    let Ok(rd) = fs::read_dir(dir) else {
-        return;
-    };
-    for ent in rd.flatten() {
-        let path = ent.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            collect_ui_evidence_json_rel(root, &path, depth + 1, found);
-        } else if meta.is_file() && path.extension().and_then(|s| s.to_str()) == Some("json") {
-            found.push(to_posix_rel(root, &path));
-        }
-    }
-}
-
-fn ui_evidence_files_present(root: &Path) -> Vec<String> {
-    let ev_dir = root.join(".agent/reports/ui-evidence");
-    if !ev_dir.is_dir() {
-        return Vec::new();
-    }
-    let mut found = Vec::new();
-    collect_ui_evidence_json_rel(root, &ev_dir, 0, &mut found);
-    found.sort();
-    found
-}
-
 pub fn record_session_ui_evidence(root: &Path, session_id: &str, paths: &[String]) {
     if paths.is_empty() {
         return;
@@ -3058,7 +3024,7 @@ pub fn evaluate_main_stop_gate(
         .get_or_init(|| Regex::new(r"(?im)^\s*UI_GATE\s*:\s*PASS\b").unwrap())
         .is_match(&stripped);
     if claims_ui_gate && frontend_edited {
-        let mut ev_paths: Vec<String> = sess
+        let ev_paths: Vec<String> = sess
             .get("uiEvidencePaths")
             .and_then(|v| v.as_array())
             .map(|a| {
@@ -3068,11 +3034,8 @@ pub fn evaluate_main_stop_gate(
             })
             .unwrap_or_default();
         if ev_paths.is_empty() {
-            ev_paths = ui_evidence_files_present(root);
-        }
-        if ev_paths.is_empty() {
             return Some(
-                "[stop-gate] Khẳng định `UI_GATE: PASS` nhưng chưa có bằng chứng video/telemetry trong `.agent/reports/ui-evidence/`."
+                "[stop-gate] Khẳng định `UI_GATE: PASS` nhưng phiên này chưa ghi nhận bằng chứng `ui-probe.cjs` (đã bỏ fallback quét toàn thư mục để chống nhiễm chéo đa phiên)."
                     .to_string(),
             );
         }
@@ -3234,10 +3197,18 @@ pub fn check_subagent_stop_gate(
         .get_or_init(|| Regex::new(r"(?im)^\s*UI_GATE\s*:\s*PASS\b").unwrap())
         .is_match(&stripped);
     if claims_ui {
-        let ev_paths = ui_evidence_files_present(root);
+        let ev_paths: Vec<String> = sess
+            .get("uiEvidencePaths")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
         if ev_paths.is_empty() {
             return Some(
-                "[subagent-stop-gate] Chưa có bằng chứng hợp lệ trong `.agent/reports/ui-evidence/` cho `UI_GATE: PASS`."
+                "[subagent-stop-gate] Phiên này chưa ghi nhận bằng chứng hợp lệ từ `ui-probe.cjs` cho `UI_GATE: PASS` (đã bỏ fallback quét toàn thư mục để chống nhiễm chéo đa phiên)."
                     .to_string(),
             );
         }

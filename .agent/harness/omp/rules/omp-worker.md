@@ -1,7 +1,7 @@
 ---
 description: "Luật công cụ OMP chung cho mọi worker Cogain (nguồn duy nhất, không chép vào profile)."
 alwaysApply: true
-agents: [backend-specialist, frontend-specialist, researcher, reviewer, test-author, verifier]
+agents: [backend-specialist, frontend-specialist, researcher, reviewer, tester]
 ---
 
 # Luật Công Cụ OMP Cho Worker

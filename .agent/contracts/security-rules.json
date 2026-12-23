@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "description": "Luật quét tĩnh bảo mật cho cogain-fast security-scan. Nguồn sự thật duy nhất: mã Rust chỉ đọc và thực thi, không chép danh sách luật sang workflow hay skill. mode: line (theo dòng; require = file phải khớp), count (đếm theo tệp), missing (tệp khớp pattern mà KHÔNG khớp unless thì báo). level: error (chặn, được baseline) hoặc warn (chỉ báo).",
+  "rules": [
+    {
+      "id": "SEC-CORS-01",
+      "owasp": "A02",
+      "globs": ["backend/**/*.cs"],
+      "mode": "line",
+      "pattern": "SetIsOriginAllowed\\(\\s*(?:\\([^)]*\\)|\\w+)\\s*=>\\s*true\\b",
+      "require": "AllowCredentials",
+      "level": "error",
+      "message": "CORS mở mọi origin kèm AllowCredentials: cho phép mọi trang gọi API có cookie/token."
+    },
+    {
+      "id": "SEC-JWT-01",
+      "owasp": "A07",
+      "globs": ["backend/**/*.cs"],
+      "mode": "line",
+      "pattern": "Validate(?:Audience|Issuer|Lifetime)\\s*=\\s*false",
+      "level": "error",
+      "message": "Tắt kiểm tra audience, issuer hoặc lifetime của JWT."
+    },
+    {
+      "id": "SEC-ANON-01",
+      "owasp": "A01",
+      "globs": ["backend/**/*.cs"],
+      "mode": "count",
+      "pattern": "\\[AllowAnonymous\\]|\\.AllowAnonymous\\(\\)",
+      "level": "error",
+      "message": "Endpoint không xác thực: đếm theo tệp, mọi điểm mới phải được rà soát."
+    },
+    {
+      "id": "SEC-SKIPPERM-01",
+      "owasp": "A01",
+      "globs": ["backend/**/*.cs"],
+      "mode": "count",
+      "pattern": "\\[SkipPermissionCheck\\]",
+      "level": "warn",
+      "message": "Bỏ qua kiểm tra quyền theo thực thể: xu hướng, đã có architecture test thu hẹp."
+    },
+    {
+      "id": "SEC-SFTP-01",
+      "owasp": "A02",
+      "globs": ["backend/**/*.cs"],
+      "mode": "missing",
+      "pattern": "new\\s+SftpClient\\(",
+      "unless": "HostKeyReceived",
+      "level": "error",
+      "message": "SFTP không kiểm host key (thiếu HostKeyReceived): dễ bị MITM."
+    },
+    {
+      "id": "SEC-FALLBACK-01",
+      "owasp": "A04",
+      "globs": ["backend/**/*.cs"],
+      "mode": "line",
+      "pattern": "DevFallbackSecret|AllowDevPinFallback",
+      "level": "error",
+      "message": "Fallback bí mật công khai hoặc cờ bỏ qua PIN trong mã."
+    },
+    {
+      "id": "SEC-FE-XSS-01",
+      "owasp": "A05",
+      "globs": ["frontend/**/*.ts", "frontend/**/*.tsx"],
+      "mode": "missing",
+      "pattern": "dangerouslySetInnerHTML|\\.innerHTML\\s*=",
+      "unless": "DOMPurify|sanitize",
+      "level": "error",
+      "message": "Gán HTML trực tiếp mà không sanitize: nguy cơ XSS."
+    },
+    {
+      "id": "SEC-FE-TOKEN-01",
+      "owasp": "A07",
+      "globs": ["frontend/**/*.ts", "frontend/**/*.tsx"],
+      "mode": "line",
+      "pattern": "(?i)(?:localStorage|sessionStorage)\\.setItem\\([^)]*(?:accessToken|refreshToken|password)",
+      "level": "error",
+      "message": "Lưu token hoặc mật khẩu vào localStorage/sessionStorage: JS độc hại đọc được."
+    },
+    {
+      "id": "SEC-FE-LOG-01",
+      "owasp": "A09",
+      "globs": ["frontend/**/*.ts", "frontend/**/*.tsx"],
+      "mode": "line",
+      "pattern": "(?i)console\\.log\\(.*(?:user|token|access|refresh)",
+      "level": "warn",
+      "message": "console.log có thể lộ dữ liệu người dùng hoặc token."
+    },
+    {
+      "id": "SEC-DOCKER-01",
+      "owasp": "A02",
+      "globs": ["backend/**/Dockerfile", "frontend/**/Dockerfile*"],
+      "mode": "missing",
+      "pattern": "(?m)^\\s*FROM\\s",
+      "unless": "(?m)^\\s*USER\\s+",
+      "level": "error",
+      "message": "Dockerfile không khai báo USER: container chạy root. Xấp xỉ theo tệp, không phân biệt stage."
+    },
+    {
+      "id": "SEC-DESER-01",
+      "owasp": "A08",
+      "globs": ["backend/**/*.cs"],
+      "mode": "line",
+      "pattern": "TypeNameHandling\\s*=\\s*TypeNameHandling\\.(?:All|Auto|Objects|Arrays)|BinaryFormatter|NetDataContractSerializer",
+      "level": "error",
+      "message": "Deserialize không an toàn (TypeNameHandling/BinaryFormatter/NetDataContractSerializer)."
+    }
+  ]
+}

@@ -21,7 +21,7 @@ skills: testing-patterns, code-reviewer
 
 ## 2. Đánh Giá Tổng Quan UI-UX 3 Tầng (Principal Rubric)
 - **Bước 1 (`ui-probe.cjs`)**: Thu 2 ảnh (`1440x900`, `1280x720`, SoM), `session.webm`, `telemetry.json` vào `.agent/reports/ui-evidence/<task>/`; đọc ảnh `.png` trước khi chấm.
-- **Bước 2 (chấm theo ID)**: chấm theo [tester-rubric](../skills/frontend-development/references/ui-ux/tester-rubric.md); mỗi điểm trừ trích `UX-*` kèm số đo, trục P1-P7 và T1-T5 lấy từ `.agent/contracts/ui-ux-invariants.json`. "Định hướng 3 giây" và PURE 1-2-3 chỉ là ghi chú, không cộng điểm.
+- **Bước 2 (chấm theo ID)**: chấm theo [tester-rubric](../skills/frontend-development/references/ui-ux/tester-rubric.md); mỗi điểm trừ trích `UX-*` kèm số đo, trục P1-P7 và T1-T5 lấy từ `.agent/contracts/ui-ux-invariants.json`. Nếu tác vụ có `.planning/design/<feature>-ui-spec.md`, nghiệm thu đối chiếu thêm ma trận trạng thái, CTA, bàn phím và tập `UX-*` đã khóa trong spec. "Định hướng 3 giây" và PURE 1-2-3 chỉ là ghi chú, không cộng điểm.
 - **Bước 3 (Chống nói suông)**: Điểm trừ đủ `[som_id] + [số đo] + [tác động] + [mục tiêu kiểm lại]`. Tách `Blocker`/`Major`/`Minor` khỏi thẩm mỹ (không chặn); ghi `rejected_hypotheses` (hạng mục số đo đạt).
 
 ## 3. Bàn Giao

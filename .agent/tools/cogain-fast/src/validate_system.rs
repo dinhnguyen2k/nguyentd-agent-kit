@@ -981,6 +981,75 @@ fn validate_harness_links(ctx: &mut ValidatorCtx) {
     }
 }
 
+/// Agent OMP built-in không nằm trong registry (allowlist có chủ đích cho bất biến I7).
+const OMP_BUILTIN_AGENTS: [&str; 1] = ["task"];
+
+/// Khối cấu hình OMP theo tên agent; khóa con thụt 4 khoảng trắng.
+const OMP_AGENT_BLOCKS: [&str; 3] = ["agentModelOverrides", "agentAdvisor", "agentSoftRequestBudget"];
+
+/// Lấy các cặp (khối, agent) từ `config.yml`, không cần YAML parser.
+fn omp_config_agent_keys(text: &str) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    let mut current: Option<&'static str> = None;
+    for line in text.lines() {
+        if let Some(block) = OMP_AGENT_BLOCKS.iter().find(|b| line.trim_end() == format!("  {b}:")) {
+            current = Some(block);
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("    ") else {
+            current = None;
+            continue;
+        };
+        if let (Some(block), Some((key, _))) = (current, rest.split_once(':')) {
+            if !key.is_empty() && !key.starts_with(' ') {
+                out.push((block, key.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// I7: mọi tên agent trong `config.yml` và `AUDIT_AGENTS` phải có trong registry (trừ built-in); đồng thời kiểm hợp đồng bảo mật.
+fn validate_security_and_agent_names(ctx: &mut ValidatorCtx) {
+    ctx.errors.extend(crate::security_scan::validate_contract_files(&ctx.root));
+
+    let registry_path = ctx.registry_path.clone();
+    let names: std::collections::HashSet<String> = ctx
+        .read_json(&registry_path)
+        .and_then(|r| {
+            r.get("agents")?.as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|a| a.get("name")?.as_str().map(str::to_string))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+
+    let config_path = ctx.root.join(".agent/harness/omp/config.yml");
+    match std::fs::read_to_string(&config_path) {
+        Ok(text) => {
+            for (block, agent) in omp_config_agent_keys(&text) {
+                if !names.contains(&agent) && !OMP_BUILTIN_AGENTS.contains(&agent.as_str()) {
+                    ctx.errors.push(format!(
+                        ".agent/harness/omp/config.yml: task.{block} trỏ tới agent '{agent}' không có trong agent-registry.json (I7)"
+                    ));
+                }
+            }
+        }
+        Err(e) => ctx.errors.push(format!(".agent/harness/omp/config.yml: không đọc được ({e})")),
+    }
+    for agent in crate::hook_runner::AUDIT_AGENTS {
+        if !names.contains(agent) {
+            ctx.errors.push(format!(
+                ".agent/tools/cogain-fast/src/hook_runner.rs: AUDIT_AGENTS chứa '{agent}' không có trong agent-registry.json (I7)"
+            ));
+        }
+    }
+}
+
 fn validate_agent_registry(ctx: &mut ValidatorCtx) {
     if !ctx.registry_path.exists() {
         ctx.errors.push(
@@ -3388,7 +3457,7 @@ fn validate_skill_hygiene_syntax_cli_registry_and_harness_drift(ctx: &mut Valida
         scan_hygiene_tree(ctx, &d, &mut py_checks, &win_re, &text_ext_re);
     }
 
-    // Only check the 7 retained JS/CJS/MJS files (6 under playwright-skill + vite.fastcheck.config.mjs)
+    // Only check the retained JS/CJS/MJS files (under playwright-skill + vite.fastcheck.config.mjs)
     let mut js_checks: Vec<(PathBuf, String)> = Vec::new();
     let pw_dir = ctx.skill_root.join("playwright-skill");
     for f in walk_matching(&pw_dir, &|p| has_ext(p, ".js") || has_ext(p, ".cjs")) {
@@ -4785,6 +4854,7 @@ fn validate_repo_internal(
     validate_feedback_ledger(&mut ctx);
     validate_upstream_rule_baseline(&mut ctx);
     validate_build_pipeline_invariants(&mut ctx);
+    validate_security_and_agent_names(&mut ctx);
 
     if write_catalog {
         if let Err(e) = write_catalog_file(&ctx.root, &ctx.skills, governance.as_ref()) {
@@ -5676,5 +5746,41 @@ done
         validate_rule_file_references(&mut ctx);
         assert_eq!(ctx.errors.len(), 1, "{:?}", ctx.errors);
         assert!(ctx.errors[0].contains(".agent/hooks/dead.ts"), "{:?}", ctx.errors);
+    }
+
+    #[test]
+    fn ui_designer_passes_registry_multi_harness_omp_tools_and_wiring() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .expect("repo root");
+        let mut ctx = ValidatorCtx::new(root);
+        validate_skills_and_quarantine(&mut ctx);
+        validate_agents_and_workflows(&mut ctx);
+        validate_agent_registry(&mut ctx);
+        validate_multi_harness_agent_configs(&mut ctx);
+        validate_omp_tool_sets(&mut ctx);
+        let ui_errs: Vec<&String> = ctx
+            .errors
+            .iter()
+            .filter(|e| e.contains("ui-designer") || e.contains("INV-01") || e.contains("INV-OMP-TOOLS"))
+            .collect();
+        assert!(ui_errs.is_empty(), "ui-designer validation errors: {ui_errs:?}");
+
+        let core_rules = fs::read_to_string(root.join(".agent/harness/omp/rules/subagent-core-rules.md"))
+            .expect("subagent-core-rules.md");
+        assert!(
+            core_rules.contains("ui-designer"),
+            "subagent-core-rules.md must list ui-designer"
+        );
+        let reg_raw = fs::read_to_string(root.join(".agent/contracts/agent-registry.json")).unwrap();
+        let reg: Value = serde_json::from_str(&reg_raw).unwrap();
+        let has_ui = reg["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["name"] == "ui-designer" && a["kind"] == "worker" && a["model_tier"] == "research");
+        assert!(has_ui, "agent-registry.json must register ui-designer as worker with research tier");
     }
 }

@@ -101,6 +101,45 @@ pub fn run_why(args: &[String]) -> i32 {
     EXIT_OK
 }
 
+pub fn compute_prune_stats(root: &Path, days: u64) -> (usize, u64) {
+    let cutoff = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs().saturating_sub(days * 86400))
+        .unwrap_or(0);
+    let mut removed = 0usize;
+    let mut freed_bytes = 0u64;
+    for rel in [
+        ".agent/scratch",
+        ".agent/reports/ci-parity/cache",
+        ".agent/artifacts",
+        ".agent/tools/cogain-fast/target",
+    ] {
+        let dir = root.join(rel);
+        if !dir.exists() {
+            continue;
+        }
+        if rel.ends_with("/target") {
+            if let Ok(md) = fs::metadata(&dir) {
+                freed_bytes += md.len();
+            }
+            continue;
+        }
+        for ent in WalkBuilder::new(&dir).hidden(false).git_ignore(false).build().flatten() {
+            let p = ent.path();
+            if !p.is_file() || p.to_string_lossy().contains("agent-role") {
+                continue;
+            }
+            let Ok(md) = p.metadata() else { continue };
+            let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(u64::MAX);
+            if mtime < cutoff {
+                freed_bytes += md.len();
+                removed += 1;
+            }
+        }
+    }
+    (removed, freed_bytes)
+}
+
 pub fn run_prune_state(args: &[String]) -> i32 {
     if has_help(args) {
         println!("cogain-fast prune-state [--days 7] [--apply] [--root <dir>] [--json]");
@@ -177,26 +216,35 @@ pub fn run_prune_state(args: &[String]) -> i32 {
     EXIT_OK
 }
 
+const FE_AND_GW_PORTS: [(&str, u16, &str); 8] = [
+    ("interactive", 3001, "fe-interactive"),
+    ("helpdesk", 3002, "fe-helpdesk"),
+    ("bizdoc", 3003, "fe-bizdoc"),
+    ("hrm", 3004, "fe-hrm"),
+    ("erp", 3005, "fe-erp"),
+    ("crm", 3006, "fe-crm"),
+    ("workflow", 3007, "fe-workflow"),
+    ("gateway", 5000, "be-stack"),
+];
+
 pub fn run_detect_servers(args: &[String]) -> i32 {
     if has_help(args) {
         println!("cogain-fast detect-servers [--json]");
         return EXIT_OK;
     }
-    let ports = [
-        ("bizdoc", 3003u16),
-        ("hrm", 3004),
-        ("erp", 3002),
-        ("crm", 3001),
-        ("helpdesk", 3005),
-        ("interactive", 3006),
-        ("workflow", 3007),
-        ("gateway", 5000),
-    ];
     let mut active = Vec::new();
-    for (name, port) in ports {
+    for (name, port, resource) in FE_AND_GW_PORTS {
         let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
         let up = TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok();
-        active.push(json!({ "name": name, "port": port, "up": up }));
+        let (lease_count, owner_worktree) = crate::e2e_lease::lease_summary_for_resource(resource);
+        active.push(json!({
+            "name": name,
+            "port": port,
+            "up": up,
+            "resource": resource,
+            "lease_count": lease_count,
+            "owner_worktree": owner_worktree,
+        }));
     }
     println!("{}", serde_json::to_string_pretty(&json!({ "schema_version": SCHEMA_VERSION, "servers": active })).unwrap());
     EXIT_OK
@@ -496,4 +544,27 @@ pub fn run_spec(args: &[String]) -> i32 {
         );
     }
     if all_ok { EXIT_OK } else { EXIT_FAIL }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_servers_port_map_matches_canonical_fe_ports() {
+        let pairs: Vec<(&str, u16)> = FE_AND_GW_PORTS.iter().map(|(n, p, _)| (*n, *p)).collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("interactive", 3001),
+                ("helpdesk", 3002),
+                ("bizdoc", 3003),
+                ("hrm", 3004),
+                ("erp", 3005),
+                ("crm", 3006),
+                ("workflow", 3007),
+                ("gateway", 5000),
+            ]
+        );
+    }
 }

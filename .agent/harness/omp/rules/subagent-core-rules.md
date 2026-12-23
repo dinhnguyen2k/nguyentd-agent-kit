@@ -1,7 +1,7 @@
 ---
 description: "Luật cốt lõi AI_RULES.md nạp duy nhất 1 lần cho subagent OMP (subagent không đọc AGENTS.md; file sinh tự động từ AI_RULES.md và .agent/harness/omp/agents/*.md bởi install-harness-wiring.sh)."
 alwaysApply: true
-agents: [architect, backend-specialist, frontend-specialist, harness-maintainer, researcher, reviewer, scout, tester]
+agents: [architect, backend-specialist, frontend-specialist, harness-maintainer, researcher, reviewer, scout, tester, ui-designer]
 ---
 
 

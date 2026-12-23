@@ -114,6 +114,15 @@
       "help_check": true
     },
     {
+      "id": "playwright-web-crawl",
+      "owner_skill": "playwright-skill",
+      "entrypoint": ".agent/skills/playwright-skill/web-crawl.cjs",
+      "runtime": "node",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
       "id": "xform",
       "owner_skill": "codemod",
       "entrypoint": ".agent/scripts/cogain-fast.sh",
@@ -251,6 +260,18 @@
       "entrypoint": ".agent/scripts/cogain-fast.sh",
       "args": [
         "validate-system"
+      ],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "security-scan",
+      "owner_skill": "code-reviewer",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": [
+        "security-scan"
       ],
       "runtime": "bash",
       "mode": "read-only",
@@ -708,6 +729,30 @@
       ],
       "runtime": "bash",
       "mode": "preview-apply",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "e2e-lease",
+      "owner_skill": "playwright-skill",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": [
+        "e2e-lease"
+      ],
+      "runtime": "bash",
+      "mode": "local-sync",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "debt",
+      "owner_skill": "research",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": [
+        "debt"
+      ],
+      "runtime": "bash",
+      "mode": "read-only",
       "standalone_kit": true,
       "help_check": true
     }

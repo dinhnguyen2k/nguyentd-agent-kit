@@ -1413,7 +1413,7 @@ pub fn compile_subagent_auto_briefing(root: &Path, role: &str, prompt: &str) -> 
     let role_low = role.trim().to_ascii_lowercase();
     if !matches!(
         role_low.as_str(),
-        "backend-specialist" | "frontend-specialist" | "tester" | "test-author" | "researcher" | "reviewer"
+        "backend-specialist" | "frontend-specialist" | "tester" | "test-author" | "researcher" | "reviewer" | "ui-designer"
     ) {
         return None;
     }

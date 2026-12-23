@@ -108,8 +108,8 @@
         "deny_message": "Permission Denied: Running test suites is strictly reserved for 'tester'.",
         "patterns": [
           "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*dotnet\\s+(?:[^;&|\"']+\\s+)?test(?:\\s|[;&|)'\"]|$)",
-          "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+|(?:pnpm|npm|yarn)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:exec|dlx)\\s+)?(?:\\./node_modules/\\.bin/)?(?:vitest|jest)(?:\\s|[;&|)'\"]|$)",
-          "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+|(?:pnpm|npm|yarn)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:exec|dlx)\\s+)?(?:\\./node_modules/\\.bin/)?playwright\\s+test(?:\\s|[;&|)'\"]|$)",
+          "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+|(?:pnpm|npm|yarn)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:(?:exec|dlx)\\s+)?)?(?:\\./node_modules/\\.bin/)?(?:vitest|jest)(?:\\s|[;&|)'\"]|$)",
+          "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+|(?:pnpm|npm|yarn)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:(?:exec|dlx)\\s+)?)?(?:\\./node_modules/\\.bin/)?playwright\\s+test(?:\\s|[;&|)'\"]|$)",
           "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:npm|pnpm|yarn|npx)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:run\\s+)?test(?::\\S+|\\s|[;&|)'\"]|$)"
         ]
       },
@@ -461,7 +461,7 @@
             ],
             "pattern": "(?:FromSqlRaw|ExecuteSqlRaw(?:Async)?)\\s*\\(\\s*\\$\"",
             "message": "Cấm nội suy chuỗi ($\"...\") trong FromSqlRaw/ExecuteSqlRaw để tránh SQL Injection. Hãy dùng FromSqlInterpolated hoặc tham số hóa.",
-            "source_feedback": "security-compliance.md & audit-path Track 1"
+            "source_feedback": "security-audit.md & audit-path Track 1"
           },
           {
             "id": "no-shared-app-alias-import",
@@ -874,7 +874,9 @@
         ".claude/**",
         "AGENTS.md",
         "AI_RULES.md",
-        "OPINION.md"
+        "OPINION.md",
+        "design.md",
+        ".mcp.json"
       ],
       "deny_write_paths": [
         "backend/**",
@@ -935,6 +937,52 @@
       },
       "activation": "Main giao một câu hỏi kỹ thuật/kiến trúc; architect không có công cụ dò dữ liệu (OMP) mà giao researcher thu thập và phản biện qua task/invoke_subagent, chọn phương án, ghi kết luận vào `.planning/design/<chủ-đề>.md`. Câu hỏi nghiệp vụ trả về Main để hỏi người dùng.",
       "model_tier": "deep"
+    },
+    {
+      "name": "ui-designer",
+      "omp_tools": ["read", "grep", "glob", "bash", "web_search", "write", "edit"],
+      "profile": ".agent/agents/ui-designer.md",
+      "kind": "worker",
+      "write_paths": [
+        ".planning/design/**"
+      ],
+      "deny_write_paths": [
+        "backend/**",
+        "frontend/**",
+        ".agent/reports/**",
+        ".agent/task-manifests/**",
+        ".agent/scratch/.runtime/**"
+      ],
+      "tools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "Edit",
+        "Write",
+        "WebSearch",
+        "WebFetch",
+        "MCP:context7"
+      ],
+      "skills": [
+        "frontend-development",
+        "cogain-screen-archetypes"
+      ],
+      "commands": {
+        "allow": [
+          "node .agent/skills/playwright-skill/web-crawl.cjs",
+          "curl GET",
+          "wget -qO-",
+          "cogain-fast ui-audit",
+          "cogain-fast ui-ux",
+          "cogain-lsp symbols"
+        ],
+        "deny": [
+          "playwright test, vitest, dotnet test, ui-probe.cjs, run.js, lệnh shell ghi ngoài sandbox (.agent/scratch/ hoặc /tmp/ui-crawl-*)"
+        ]
+      },
+      "activation": "Chỉ kích hoạt khi màn hình nằm ngoài 9 archetype trong archetype-exemplars.json, tái thiết kế lớn, hoặc được architect triệu tập để xuất .planning/design/<feature>-ui-spec.md.",
+      "model_tier": "research"
     }
   ]
 }

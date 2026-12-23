@@ -86,6 +86,12 @@ fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
         {
             return Some("researcher");
         }
+        if n == "ui-designer"
+            || n.starts_with("ui-design-")
+            || n.starts_with("uid-")
+        {
+            return Some("ui-designer");
+        }
         if n == "reviewer"
             || n == "code-reviewer"
             || n.starts_with("review-")
@@ -122,6 +128,7 @@ fn infer_role_from_swarm_name(name: &str, brief: &str) -> Option<&'static str> {
             "frontend-specialist" => Some("frontend-specialist"),
             "tester" | "test-author" | "verifier" => Some("tester"),
             "researcher" => Some("researcher"),
+            "ui-designer" => Some("ui-designer"),
             "reviewer" | "code-reviewer" => Some("reviewer"),
             _ => None,
         };
@@ -536,6 +543,7 @@ fn is_known_role(role: &str) -> bool {
             | "code-reviewer"
             | "maintainer"
             | "architect"
+            | "ui-designer"
             | "harness-maintainer"
             | "backend-specialist"
             | "frontend-specialist"
@@ -850,27 +858,18 @@ pub fn evaluate_agy_pre(payload: &Value) -> Value {
     }
 }
 
-fn collect_ui_evidence_json_paths(dir: &Path, depth: usize, out: &mut Vec<String>) {
-    if depth > 6 {
-        return;
-    }
-    let Ok(rd) = fs::read_dir(dir) else {
-        return;
-    };
-    for ent in rd.flatten() {
-        let p = ent.path();
-        let Ok(meta) = fs::symlink_metadata(&p) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            collect_ui_evidence_json_paths(&p, depth + 1, out);
-        } else if meta.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json") {
-            out.push(p.to_string_lossy().to_string());
+fn extract_out_arg(cmd: &str) -> Option<String> {
+    let toks: Vec<&str> = cmd.split_whitespace().collect();
+    for i in 0..toks.len() {
+        if toks[i] == "--out" {
+            if let Some(val) = toks.get(i + 1) {
+                return Some(val.trim_matches(|c| c == '"' || c == '\'').to_string());
+            }
+        } else if let Some(val) = toks[i].strip_prefix("--out=") {
+            return Some(val.trim_matches(|c| c == '"' || c == '\'').to_string());
         }
     }
+    None
 }
 
 fn maybe_record_ui_evidence(root: &Path, session_id: &str, tool_name: &str, args: &Value) {
@@ -883,30 +882,30 @@ fn maybe_record_ui_evidence(root: &Path, session_id: &str, tool_name: &str, args
         .or_else(|| args.get("command"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if !cmd.contains("ui-probe.cjs")
-        && !cmd.contains("run-ui-gate.cjs")
-        && !cmd.contains("cogain-browser.cjs")
-    {
+    let is_ui_probe = cmd.contains("ui-probe.cjs") || cmd.contains("run-ui-gate.cjs");
+    let is_browser = cmd.contains("cogain-browser.cjs");
+    if !is_ui_probe && !is_browser {
         return;
     }
-    let ev_dir = root.join(".agent/reports/ui-evidence");
-    if !ev_dir.is_dir() {
+    let Some(out_raw) = extract_out_arg(cmd) else {
         return;
-    }
-    let mut paths = Vec::new();
-    collect_ui_evidence_json_paths(&ev_dir, 0, &mut paths);
-    paths.sort();
-    // Ưu tiên telemetry.json nhẹ từ ui-probe.cjs nếu có
-    let telemetry_paths: Vec<String> = paths
-        .iter()
-        .filter(|p| p.ends_with("/telemetry.json") || p.ends_with("\\telemetry.json"))
-        .cloned()
-        .collect();
-    let chosen = if !telemetry_paths.is_empty() {
-        telemetry_paths
-    } else {
-        paths
     };
+    let out_path = if Path::new(&out_raw).is_absolute() {
+        PathBuf::from(&out_raw)
+    } else {
+        root.join(&out_raw)
+    };
+    let mut chosen = Vec::new();
+    if is_ui_probe {
+        let tel = out_path.join("telemetry.json");
+        if tel.is_file() {
+            chosen.push(crate::common::to_posix_rel(root, &tel));
+        }
+    } else if out_path.is_file()
+        && out_path.extension().and_then(|s| s.to_str()) == Some("json")
+    {
+        chosen.push(crate::common::to_posix_rel(root, &out_path));
+    }
     if !chosen.is_empty() {
         record_session_ui_evidence(root, session_id, &chosen);
         if let Ok(proofs) = crate::verification_evidence::validate_ui_probe_evidence(root, &chosen) {
@@ -1257,6 +1256,25 @@ fn has_active_bg_task_in_transcript(conv_id: &str) -> bool {
 fn is_git_fetch_or_pull_cmd(cmd: &str) -> bool {
     let lower = cmd.to_ascii_lowercase();
     lower.contains("git fetch") || lower.contains("git pull") || lower.contains("git merge")
+}
+
+fn maybe_collect_debt_digest_notice(root: &Path, conv_id: &str) -> Option<String> {
+    let (fp, notice) = crate::debt::maybe_debt_digest_notice(root)?;
+    let should_emit = mutate_agy_conv_state(root, conv_id, |obj| {
+        let prev = obj.get("lastDebtDigestFp").and_then(|v| v.as_str());
+        if prev == Some(fp.as_str()) {
+            false
+        } else {
+            obj.insert("lastDebtDigestFp".to_string(), json!(fp));
+            obj.insert("updatedAt".to_string(), json!(now_ms() as u64));
+            true
+        }
+    });
+    if should_emit {
+        Some(notice)
+    } else {
+        None
+    }
 }
 
 /// Kiểm tra nhanh (<10ms, 0 mạng) xem các file rule/gate gốc trên `origin/develop` có thay đổi so với mốc đồng bộ hay không.
@@ -1650,6 +1668,9 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 if let Some(drift_notice) = maybe_collect_upstream_rule_drift_notice(&root, conv_id) {
                     drained.push(drift_notice);
                 }
+                if let Some(debt_notice) = maybe_collect_debt_digest_notice(&root, conv_id) {
+                    drained.push(debt_notice);
+                }
                 let empty_ws = payload
                     .get("workspacePaths")
                     .and_then(|v| v.as_array())
@@ -1878,6 +1899,9 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
             if let Some(drift_notice) = maybe_collect_upstream_rule_drift_notice(&root, session_id) {
                 notices.push(drift_notice);
             }
+            if let Some(debt_notice) = maybe_collect_debt_digest_notice(&root, session_id) {
+                notices.push(debt_notice);
+            }
             if notices.is_empty() {
                 json!({})
             } else {
@@ -2096,7 +2120,7 @@ pub fn evaluate_omp_guard(payload: &Value) -> Value {
 
 const MAX_REWORK_CONTINUATIONS_PER_HANDLE: u64 = 2;
 const MAX_AUDIT_WAVES_PER_USER_TURN: u64 = 2;
-const AUDIT_AGENTS: [&str; 2] = ["reviewer", "security-reviewer"];
+pub(crate) const AUDIT_AGENTS: [&str; 1] = ["reviewer"];
 
 fn audit_cap_msg() -> String {
     format!("[audit-loop-cap] Đã chạm trần {MAX_AUDIT_WAVES_PER_USER_TURN} đợt kiểm toán trong lượt này; hãy chạy cogain-fast verify và bàn giao.")
@@ -2219,6 +2243,9 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
             let mut notices = drain_session_notices(&root, sid);
             if let Some(drift_notice) = maybe_collect_upstream_rule_drift_notice(&root, sid) {
                 notices.push(drift_notice);
+            }
+            if let Some(debt_notice) = maybe_collect_debt_digest_notice(&root, sid) {
+                notices.push(debt_notice);
             }
             if let Some(wt_notice) = maybe_collect_worktree_wiring_notice(&root, sid, false) {
                 notices.push(wt_notice);
@@ -4087,4 +4114,132 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn ui_designer_agy_pre_requires_helium_and_allows_without_coding_contract() {
+        let root = unique_temp_repo("agy-ui-designer-pre");
+        let arch_conv = "conv-arch-uid";
+
+        // 1. Non-Helium model -> deny
+        let bad = evaluate_agy_pre(&json!({
+            "cwd": root.to_string_lossy(),
+            "conversationId": arch_conv,
+            "agentName": "architect",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "ui-designer",
+                    "Model": "inherit",
+                    "Prompt": "[UI-DESIGN] Thiết kế Capacity Dashboard"
+                }
+            }
+        }));
+        assert_eq!(bad["decision"].as_str(), Some("deny"), "ui-designer with inherit must deny: {bad}");
+
+        // 2. Helium model without # Target / allowed_paths -> allow, even on 3rd call (no AUDIT_AGENTS wave cap)
+        for i in 1..=3 {
+            let ok = evaluate_agy_pre(&json!({
+                "cwd": root.to_string_lossy(),
+                "conversationId": arch_conv,
+                "agentName": "architect",
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": "ui-designer",
+                        "Model": "Gemini Helium (High)",
+                        "Prompt": format!("[UI-DESIGN] Lần {i}: nghiên cứu Capacity Dashboard")
+                    }
+                }
+            }));
+            assert_eq!(ok["decision"].as_str(), Some("allow"), "ui-designer call #{i} must allow without coding contract or wave cap: {ok}");
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ui_designer_agy_nested_architect_preserves_role_and_stop_gate() {
+        let root = unique_temp_repo("agy-ui-designer-nested");
+        let brain = root.join("brain");
+        let arch_cid = "c-arch-001";
+        let ui_cid = "c-ui-001";
+        let arch_dir = brain.join(arch_cid).join(".system_generated/logs");
+        let ui_dir = brain.join(ui_cid).join(".system_generated/logs");
+        fs::create_dir_all(&arch_dir).unwrap();
+        fs::create_dir_all(&ui_dir).unwrap();
+
+        let prompt = "[UI-DESIGN] Nghiên cứu và xuất UI spec cho Capacity Dashboard";
+        let arch_log = arch_dir.join("transcript.jsonl");
+        let ui_log = ui_dir.join("transcript.jsonl");
+        let planner_step = json!({
+            "step_index": 10,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{
+                "name": "invoke_subagent",
+                "args": { "TypeName": "ui-designer", "Model": "Gemini Helium (High)", "Prompt": prompt }
+            }]
+        });
+        let generic_step = json!({
+            "step_index": 11,
+            "type": "GENERIC",
+            "content": format!("Created the following subagent:\n{{\n  \"conversationId\": \"{ui_cid}\"\n}}")
+        });
+        fs::write(&arch_log, format!("{planner_step}\n{generic_step}\n")).unwrap();
+        fs::write(
+            &ui_log,
+            format!(
+                "{}\n",
+                json!({
+                    "step_index": 0,
+                    "type": "SYSTEM_MESSAGE",
+                    "content": format!("<SYSTEM_MESSAGE>\n[Message] sender={arch_cid} content={prompt}\n</SYSTEM_MESSAGE>")
+                })
+            ),
+        )
+        .unwrap();
+
+        let (parent, role) = resolve_role_and_parent_from_brain(&brain, ui_cid, &ui_log);
+        assert_eq!(parent.as_deref(), Some(arch_cid));
+        assert_eq!(role.map(|x| x.0).as_deref(), Some("ui-designer"));
+
+        // PostToolUse caches role -> resolve_agy_conversation_role returns Some("ui-designer")
+        let _ = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "PostToolUse",
+            "cwd": root.to_string_lossy(),
+            "conversationId": arch_cid,
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": { "TypeName": "ui-designer", "Prompt": prompt }
+            },
+            "toolResult": format!("{{\"conversationId\":\"{ui_cid}\"}}")
+        }));
+        assert_eq!(resolve_agy_conversation_role(&root, ui_cid).as_deref(), Some("ui-designer"));
+
+        // Stop goes through subagent stop gate (returns {} on allow without Goal:/Checks:/dirtyFiles)
+        let stop = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "Stop",
+            "cwd": root.to_string_lossy(),
+            "conversationId": ui_cid,
+            "lastAssistantMessage": "Đã xuất `.planning/design/capacity-dashboard-ui-spec.md` đủ 8 mục."
+        }));
+        assert!(stop.get("decision").is_none(), "ui-designer stop must pass subagent gate: {stop}");
+
+        // Proves Stop went through check_subagent_stop_gate (blocks UI_GATE: PASS without evidence)
+        let stop_gate_token = evaluate_agy_lifecycle(&json!({
+            "hookEventName": "Stop",
+            "cwd": root.to_string_lossy(),
+            "conversationId": ui_cid,
+            "lastAssistantMessage": "UI_GATE: PASS"
+        }));
+        assert_eq!(stop_gate_token["decision"].as_str(), Some("continue"), "subagent stop gate must catch fake UI_GATE: PASS: {stop_gate_token}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ui_designer_swarm_infers_role() {
+        assert_eq!(infer_role_from_swarm_name("ui-designer", ""), Some("ui-designer"));
+        assert_eq!(infer_role_from_swarm_name("ui-design-1", ""), Some("ui-designer"));
+        assert_eq!(infer_role_from_swarm_name("uid-dashboard", ""), Some("ui-designer"));
+        assert_eq!(infer_role_from_swarm_name("worker-x", "[role: ui-designer] do spec"), Some("ui-designer"));
+    }
 }
