@@ -61,27 +61,27 @@ flowchart TB
     end
 
     subgraph Roles["3. 9 vai trò chuyên biệt (chặn chéo miền bằng guard R1-R11)"]
-        RES["Chỉ đọc: researcher, scout | Thiết kế: architect"]
-        WORK["Thực thi: backend, frontend, test-author, harness-maintainer"]
-        GATE["Cổng độc lập (khi yêu cầu): verifier, reviewer"]
+        RES["Nghiên cứu & Thiết kế: researcher, scout, architect <-> ui-designer"]
+        WORK["Thực thi: backend, frontend, harness-maintainer"]
+        GATE["Kiểm định & Phản biện: tester (E2E/UI-UX), reviewer"]
     end
 
-    subgraph Verify["4. Kiểm chứng, bàn giao & tự học"]
-        CHK["cogain-fast check & fastmut - AST, LSP, i18n, UI-Audit, Mutation"]
+    subgraph Verify["4. Kiểm chứng, đa phiên, giám sát nợ & bàn giao"]
+        CHK["cogain-fast check, e2e-lease, security-scan & fastmut"]
         SHIP["cogain-fast ship - ProofLedger -> commit, MR, tag"]
-        LEARN["Vòng học L0 -> L4 - feedback, friction -> /upgrade-agent"]
+        LEARN["Vòng học L0 -> L4 & cogain-fast debt - feedback, friction -> /upgrade-agent"]
     end
 
     H -->|symlink & hooks| MAIN
     MAIN --> CTX
     CTX --> RES
     CTX --> WORK
-    RES -->|bằng chứng & thiết kế| MAIN
-    WORK -->|mã nguồn & test| CHK
+    RES -->|bằng chứng, kiến trúc & UI spec| MAIN
+    WORK -->|mã nguồn & test hẹp| CHK
     CHK -->|đạt| GATE
     CHK -->|đạt| SHIP
     GATE -->|duyệt| SHIP
-    CHK -.->|lỗi lặp lần 2| LEARN
+    CHK -.->|lỗi lặp / nợ E2E| LEARN
     LEARN -.->|khóa bằng test / guard| Core
 ```
 
@@ -91,9 +91,9 @@ flowchart TB
 | --- | --- |
 | [AGENTS.md](AGENTS.md) & [AI_RULES.md](AI_RULES.md) | Điểm vào duy nhất, thứ tự ưu tiên tri thức, phân tầng tự quyết (Xanh - Vàng - Đỏ), vòng học lỗi lặp `L0 -> L4` và cổng an toàn `R1-R11` |
 | [.agent/ARCHITECTURE.md](.agent/ARCHITECTURE.md) & [solution-complexity.md](.agent/rules/solution-complexity.md) | Kiến trúc tổng thể hệ thống agent và chuẩn suy luận độ phức tạp (`Eliminate -> Reuse -> Replace`) |
-| `.agent/rules/` & `.agent/agents/` | Quy tắc theo miền và **9 vai trò chuyên biệt** (ngoài tầng điều phối `orchestrator`): thực thi (`backend-specialist`, `frontend-specialist`, `test-author`, `harness-maintainer`, `architect`) và cổng chỉ đọc (`verifier`, `researcher`, `scout`, `reviewer`) |
-| `.agent/skills/` & `.agent/workflows/` | **18 kỹ năng** nạp theo nhu cầu (gồm giao thức nghiên cứu [X-Ray Single-Wave](.agent/skills/research/SKILL.md)) và **8 quy trình** (`/plan`, `/brainstorm`, `/orchestrate`, `/debug`, `/e2e`, `/health`, `/merge-gate`, `/upgrade-agent`) |
-| `.agent/tools/cogain-fast/` | Bộ CLI Rust thống nhất quanh **5 động từ chuẩn** (`context`, `check`, `run`, `edit-safe`, `ship`), tích hợp Salsa Early Cutoff, Blast-Radius, ProofLedger, Warm LSP Daemon, UI-UX MCP, `guard`, `validate-system`, `sync-kit`, `treehouse`, `daily-report` và bộ benchmark (`bench-static`, `session-bench`) |
+| `.agent/rules/` & `.agent/agents/` | Quy tắc theo miền và **9 vai trò chuyên biệt** (ngoài tầng điều phối `orchestrator`): 6 vai trò thực thi/thiết kế/kiểm thử (`backend-specialist`, `frontend-specialist`, `tester`, `harness-maintainer`, `architect`, `ui-designer`) và 3 cổng chỉ đọc (`researcher`, `scout`, `reviewer`) |
+| `.agent/skills/` & `.agent/workflows/` | **18 kỹ năng** nạp theo nhu cầu (gồm [X-Ray Single-Wave](.agent/skills/research/SKILL.md), `ui-probe.cjs`, `web-crawl.cjs` chạy lô tự động theo RAM) và **9 quy trình** (`/plan`, `/brainstorm`, `/orchestrate`, `/debug`, `/e2e`, `/health`, `/merge-gate`, `/security-audit`, `/upgrade-agent`) |
+| `.agent/tools/cogain-fast/` | Bộ CLI Rust thống nhất quanh **5 động từ chuẩn** (`context`, `check`, `run`, `edit-safe`, `ship`), tích hợp Salsa Early Cutoff, Blast-Radius, ProofLedger, Warm LSP Daemon, `e2e-lease` (phối hợp E2E đa phiên bằng `flock` + chặn tắt nhầm máy chủ), `debt` (báo cáo nợ 3 tầng + nhắc đầu phiên), `security-scan`, `ui-audit`, `ui-ux`, `guard`, `validate-system`, `sync-kit`, `treehouse`, `daily-report` và bộ benchmark (`bench-static`, `session-bench`) |
 | [.agent/tools/fastmut/](.agent/tools/fastmut/README.md) & `.agent/specs/` | Công cụ mutation testing C# nhanh (`fastmut` v2 / `cogain-mutate`, dùng Multi-generation EnC và reset Postgres theo bảng bẩn) cùng 2 đặc tả hình thức TLA+ kiểm chứng vòng đời phiên và test-cone |
 
 ## 5 động từ chuẩn của `cogain-fast`
@@ -102,7 +102,7 @@ flowchart TB
 | --- | --- |
 | `context <target>` | Chụp lát cắt đồ thị ảnh hưởng, điểm nóng độ phức tạp & lỗi P0 giao dịch (<120ms) (`--impact` \| `--early-cutoff`) |
 | `check [scope]` | 1 cổng kiểm chứng duy nhất (Early Cutoff InterfaceHash + AST + i18n + Warm LSP + UI-Audit + Build/Typecheck) |
-| `run <op>` | Tay & mắt thực thi an toàn (`db` \| `probe` \| `sql-dev` \| `servers` \| `office`) |
+| `run <op>` | Tay & mắt thực thi an toàn (`db` \| `probe` \| `sql-dev` \| `servers` \| `measure` \| `office`) |
 | `edit-safe <op>` | Biến đổi mã & cấu hình tất định an toàn (`codemod` \| `contract-gen` \| `xform` \| `ocelot-keys` \| `service-versions`) |
 | `ship` | Đường ống bàn giao nguyên tử có sổ chứng chỉ ProofLedger (`verify -> commit -> push -> MR -> tag`) |
 

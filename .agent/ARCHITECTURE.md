@@ -1,6 +1,6 @@
 # Cogain Agent Architecture
 
-**Updated:** 2026-12-21  
+**Updated:** 2026-12-23  
 **Scope:** coding agents for the Cogain .NET 8 microservices and React/Vite monorepo
 
 ## Goal
@@ -24,25 +24,26 @@ Entry (AGENTS/CLAUDE/GEMINI)
 ## Runtime Agent Registry
 
 Source of truth: `.agent/contracts/agent-registry.json`.
-Nine worker/gate roles (5 workers: `backend-specialist`, `frontend-specialist`, `test-author`, `harness-maintainer`, `architect`; 4 read-only gates: `verifier`, `researcher`, `scout`, `reviewer`) operate under `orchestrator`.
+Nine worker/gate roles (6 workers: `backend-specialist`, `frontend-specialist`, `tester`, `harness-maintainer`, `architect`, `ui-designer`; 3 read-only gates: `researcher`, `scout`, `reviewer`) operate under `orchestrator`.
 
 | Agent | Kind | Write boundary |
 | --- | --- | --- |
 | `orchestrator` | control | none |
 | `backend-specialist` | worker | `backend/**` (excl. `backend/tests/**`, `backend/src/**/Migrations/**`) |
 | `frontend-specialist` | worker | `frontend/**` (excl. `__tests__`, `*.{test,spec}.{ts,tsx}`, `*/e2e/**`) |
-| `test-author` | worker | `backend/tests/**`, `frontend/**/__tests__/**`, `frontend/**/*.{test,spec}.{ts,tsx}`, `frontend/*/e2e/**` (excl. `backend/src/**`) |
-| `harness-maintainer` | worker | `.agent/**`, `.agents/**`, `.claude/**`, `AGENTS.md`, `AI_RULES.md`, `OPINION.md` (excl. `backend/**`, `frontend/**`; protected paths need `agent-role.sh maintainer`) |
+| `tester` | worker | `backend/tests/**`, `frontend/**/__tests__/**`, `frontend/**/*.{test,spec}.{ts,tsx}`, `frontend/*/e2e/**` (excl. `backend/src/**`; also writes `.agent/reports/ui-evidence/**`, `.agent/scratch/**`, `/tmp/playwright-*`) |
+| `harness-maintainer` | worker | `.agent/**`, `.agents/**`, `.claude/**`, `AGENTS.md`, `AI_RULES.md`, `OPINION.md`, `design.md`, `.mcp.json` (excl. `backend/**`, `frontend/**`; protected paths need `agent-role.sh maintainer`) |
 | `architect` | worker | `.planning/design/**` (excl. `backend/**`, `frontend/**`) |
-| `verifier` | gate | none (read-only; runs validation suites only on explicit request) |
+| `ui-designer` | worker | `.planning/design/**` (+ `.agent/scratch/ui-design/**`; excl. `backend/**`, `frontend/**`, `.agent/reports/**`, `.agent/task-manifests/**`, `.agent/scratch/.runtime/**`) |
 | `researcher` | gate | none (read-only + web/MCP + `inventory` + `/tmp/` or `.agent/scratch/`) |
 | `scout` | gate | none (narrow read-only + web/MCP + `inventory` + `/tmp/` or `.agent/scratch/`) |
-| `reviewer` | gate | none (read-only + `MCP:ui-ux`; opt-in on explicit user request) |
+| `reviewer` | gate | none (read-only; opt-in on explicit user request) |
 
 Per `AI_RULES.md` §2 and `agent-registry.json`:
-- `test-author` authors tests from `.planning/test-plans/<id>.json` and locks Red/Green baselines via `cogain-fast test-plan lock|check` (never edits production code or `.agent/reports/test-runs/**`).
-- Under `R2`, coding specialists focus on app code; they may `Edit` broken in-domain tests and `Write` narrow regression tests inside existing `*UnitTests` / `Architecture.Tests` / `frontend/<app>/*.test.ts(x)` trees without weakening assertions. New test projects, `IntegrationTests`, and E2E `*.spec.*` belong exclusively to `test-author`.
-- Under `R1`, filtered non-DB unit/architecture checks (`*UnitTests* --filter`, `*Architecture.Tests*`, single Vitest file) are allowed; full/DB/E2E suites stay restricted to `test-author` and `verifier` on explicit request. `orchestrator` delegates edits rather than modifying source directly (`AGENTS.md`).
+- `tester` merges independent test authoring, validation suites, and Principal UI-UX evaluation (`ui-probe.cjs`; never edits production code).
+- `ui-designer` performs open-web research and read-only Playwright reference crawling (`web-crawl.cjs`) to produce `.planning/design/<feature>-ui-spec.md` for screens outside the 9 standard archetypes or major redesigns (`architect` invokes `ui-designer` on both OMP and AGY; never edits production/test code or emits `UI_GATE: PASS`).
+- Under `R2`, coding specialists focus on app code; they may `Edit` broken in-domain tests and `Write` narrow regression tests inside existing `*UnitTests` / `Architecture.Tests` / `frontend/<app>/*.test.ts(x)` trees without weakening assertions. New test projects, `IntegrationTests`, and E2E `*.spec.*` belong exclusively to `tester`.
+- Under `R1`, filtered non-DB unit/architecture checks (`*UnitTests* --filter`, `*Architecture.Tests*`, single Vitest file) are allowed; full/DB/E2E suites stay restricted to `tester` on explicit request. `orchestrator` delegates edits rather than modifying source directly (`AGENTS.md`).
 
 ## Task Lifecycle
 
@@ -50,7 +51,7 @@ Per `AI_RULES.md` §2 and `agent-registry.json`:
 | --- | --- |
 | `fast` | Source + nearest test; static LSP + narrow build/typecheck; suites `ON-DEMAND ONLY` |
 | `standard` | Selective rule/skill; static LSP + narrow build/typecheck; suites `ON-DEMAND ONLY` |
-| `governed` | Task Manifest, explicit ownership; `verifier` only on explicit request |
+| `governed` | Task Manifest, explicit ownership; `tester` for independent tests/E2E/UI-UX gates |
 
 - **Integration/DB/E2E & release checks** (`*IntegrationTests*`, `MasterDataImport`, `playwright test`, `eslint`, `ci-parity.sh`): **ON-DEMAND ONLY**.
 - Narrow build/typecheck, pure unit tests, and `cogain-fast check-i18n` may run before handoff.
@@ -62,7 +63,7 @@ TRIAGED -> PLANNED -> IMPLEMENTING -> VALIDATING -> REVIEWING -> READY
 ```
 
 Multi-slice work uses `.agent/planning/{task-slug}/00-OVERVIEW.md` and `TASK-*.md` (`cogain-fast task-contract`).
-`orchestrator`/`maintainer` own `gate-completion`; parallel work needs disjoint paths; `verifier` is read-only.
+`orchestrator`/`maintainer` own `gate-completion`; parallel work needs disjoint paths; `tester` never modifies production source.
 
 ## Context Budget
 
@@ -74,10 +75,10 @@ Tracked in `.agent/contracts/context-budget.json`; run `cogain-fast report-conte
 | --- | --- | --- |
 | `backend/**`, C#, EF Core, API, DB, gRPC, broker | `backend-specialist` | `backend-development`; decision skills on demand |
 | `frontend/**`, React, route, query, form, UI | `frontend-specialist` | `frontend-development`; decision skills on demand |
-| Test-plan authoring & Red/Green locking | `test-author` | `testing-patterns` |
-| Harness/tool/rule changes (`.agent/**`) | `harness-maintainer` | No preload; Rust tests + `install-harness-wiring.sh` |
-| Architecture/technical design (`.planning/design/**`) | `architect` | `research` (delegates crawling to `researcher`) |
-| Validation & invariant checks (explicit request) | `verifier` | `testing-patterns`, `code-reviewer` (verify only) |
+| Independent tests, E2E & Principal UI-UX gates | `tester` | `testing-patterns`, `code-reviewer` |
+| Harness/tool/rule changes (`.agent/**`, `.mcp.json`, `design.md`) | `harness-maintainer` | No preload; Rust tests + `install-harness-wiring.sh` |
+| Architecture/technical design (`.planning/design/**`) | `architect` | `research` (delegates crawling to `researcher`, UI-UX specs to `ui-designer`) |
+| Open-web UI-UX research & design specs (`.planning/design/<f>-ui-spec.md`) | `ui-designer` | `frontend-development`, `cogain-screen-archetypes` |
 | Broad investigation & evidence synthesis | `researcher` | `research` (`X-Ray Single-Wave`) |
 | Narrow read-only reconnaissance | `scout` | `research` (`X-Ray Single-Wave` investigator) |
 | Opt-in diff review & checklist audit | `reviewer` | `code-reviewer` |
@@ -114,7 +115,7 @@ Generic skills provide transferable guidance only and never override source code
 - **OMP**: `.omp/{WATCHDOG.*,config.yml,lsp.json,rules,hooks} -> ../.agent/harness/omp/*`, `.omp/agents/*.md` from `.agent/harness/omp/agents/` + `.agent/agents/`, `omp/hooks/pre/*.ts` -> `cogain-fast hook omp-guard|omp-lifecycle|omp-dispatch`.
 - **Claude**: `.claude/settings.json -> ../.agent/harness/claude/settings.json`, `.claude/{skills,commands} -> ../.agent/{skills,workflows}`, `.claude/rules/*.md -> ../../.agent/rules/*.md`, `.claude/agents/*.md -> ../../.agent/agents/*.md`.
 - **Codex**: `.codex/{config.toml,hooks.json}` from `.agent/harness/codex/` (`cogain-fast hook codex`; `cogain-fast ui-audit` for UI post-checks).
-- **LSP & UI-UX MCP**: `.agent/harness/lsp/` (Warm LSP `127.0.0.1:48991`, `cogain-lsp` / `cogain-mcp-bridge`, `CLOSED -> HALF_OPEN -> OPEN`); `.agent/harness/ui-ux/` (`cogain-ui-mcp` / `cogain-fast ui-mcp`).
+- **LSP**: `.agent/harness/lsp/` (Warm LSP `127.0.0.1:48991`, `cogain-lsp` / `cogain-mcp-bridge`, `CLOSED -> HALF_OPEN -> OPEN`).
 
 New harness profiles take effect only in a new session.
 
@@ -123,9 +124,13 @@ New harness profiles take effect only in a new session.
 - **`cogain-fast`** (`.agent/tools/cogain-fast/`), unified Rust runtime with 5 canonical verbs:
   - `cogain-lsp symbols`: định nghĩa symbol; `context`: `--early-cutoff`, `graph`, `keys`, `debt`, `why`, `hooks`, `inventory`; `check --files`: lỗi tĩnh tệp đổi.
   - `check`: Salsa Early Cutoff interface hashing, AST ratchets, i18n, Warm LSP, UI-Audit, narrow build/typecheck, `flock`-locked `ProofLedger`.
-  - `run`: Read-only DB queries, HTTP probes, dev SQL, dev-server checks.
+  - `run`: Read-only DB queries, HTTP probes, dev SQL, dev-server checks (canonical FE ports `3001..3007` + lease counts), `run measure` (interleaved API latency benchmark).
   - `edit-safe`: Deterministic `codemod`, `contract-gen`, `xform`, `ocelot-keys`, `service-versions`.
   - `ship`: Atomic commit/MR/tag pipeline with certificate verification.
+  - **Cooperative Multi-Session E2E (`e2e-lease`)**: kernel `flock` + `/proc/<pid>/stat` `startTicks` lease registry outside worktrees (`be-stack` + 7 `fe-*`), paired with `R4-e2e-kill-guard` blocking unsafe `kill`/`pkill`/`killall`/`fuser -k` on shared dev processes/ports.
+  - **Health & Debt Digest (`debt`)**: 3-tier Red/Yellow/Green report unifying `FEEDBACK.jsonl`, `e2e-lease`, `agent-friction.jsonl`, `prune-state`, and `.planning/design/*debt*.md` docs, with once-per-session `[DEBT-DIGEST]` notice in hooks.
+  - **Security Audit (`security-scan`)**: static rule & baseline scanner powering `/security-audit`.
+- **Playwright Reference Crawl (`web-crawl.cjs`)**: standalone read-only SSRF-safe public-web crawler (`.agent/skills/playwright-skill/web-crawl.cjs`) supporting single-URL flat output and shared-Chromium batch mode (auto `--concurrency`: `5` if RAM > 32GB, `3` if <= 32GB).
 - **Learning Loop (`L0 -> L4`) & 3-Tier Benchmarks**:
   - `cogain-fast feedback add` (`.planning/errors/FEEDBACK.jsonl`) & `friction add` / `summarize-friction` (`.agent/reports/agent-friction.jsonl`) enforce `L0 -> L4` fixes.
   - `bench-static` (Tier 1 guard/latency/context budget) & `session-bench` (Tier 2 transcript metrics) pair with E2E benchmarks (Tier 3).
