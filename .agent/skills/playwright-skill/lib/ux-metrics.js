@@ -46,9 +46,14 @@ async function collectUxMetrics(page, options = {}) {
 
     // Overlays & active surface
     const overlays = q(document, '[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"]').filter(isVis);
-    let duplicateOverlayCloseCount = 0; const dialogOverloaded = [];
+    let duplicateOverlayCloseCount = 0; const dialogOverloaded = []; const dialogWidthClamped = [];
+    const largeMaxWRe = /(?:^|\s)(?:[a-z0-9]+:)*max-w-(?:2xl|3xl|4xl|5xl|6xl|7xl)(?:\s|$)/;
     for (const ov of overlays) {
       const r = ov.getBoundingClientRect();
+      const cls = typeof ov.className === 'string' ? ov.className : '';
+      if (largeMaxWRe.test(cls) && r.width > 0 && r.width <= 525) {
+        dialogWidthClamped.push({ el: desc(ov), className: cls.trim().slice(0, 120), width: Math.round(r.width) });
+      }
       const closeBtns = q(ov, 'button').filter((b) => { if (!isVis(b)) return false; const br = b.getBoundingClientRect(), lbl = `${b.getAttribute('aria-label') || ''} ${b.innerText || ''}`.toLowerCase(); return br.top <= r.top + 88 && br.left >= r.right - 120 && (/close|đóng|^[×x✕]$/.test(lbl.trim()) || lbl.includes('close') || lbl.includes('đóng') || b.hasAttribute('data-radix-dialog-close') || (Boolean(b.querySelector('svg')) && !(b.innerText || '').trim())); });
       if (closeBtns.length >= 2) duplicateOverlayCloseCount++;
       const fields = ov.querySelectorAll('input:not([type="hidden"]), select, textarea, [role="combobox"]').length, hasTable = q(ov, 'table').some(isVis), narrowOverflow = r.width <= 520 && (ov.scrollHeight > ov.clientHeight + 4 || ov.scrollWidth > ov.clientWidth + 4);
@@ -56,6 +61,7 @@ async function collectUxMetrics(page, options = {}) {
     }
     if (duplicateOverlayCloseCount > 0) addHF('duplicate_overlay_close', 'Dialog lặp nút đóng X', { duplicateOverlayCloseCount });
     if (dialogOverloaded.length) addHF('dialog_overloaded', 'Dialog quá tải (table / >12 trường / <=520px tràn cuộn)', dialogOverloaded);
+    if (dialogWidthClamped.length) addHF('dialog_width_clamped', 'Dialog khai báo max-w-2xl..7xl nhưng bị ép rộng <=525px (kiểm tra sm:max-w-lg nuốt class)', dialogWidthClamped);
     const activeOverlay = overlays[overlays.length - 1] || null, surfaceRoot = activeOverlay || root;
     const surfaceType = activeOverlay ? ((activeOverlay.getAttribute('data-slot') === 'sheet-content' || (activeOverlay.getBoundingClientRect().height >= vh * 0.85 && activeOverlay.getBoundingClientRect().left > vw * 0.25)) ? 'sheet' : 'dialog') : 'page';
     const surfaceFieldCount = q(surfaceRoot, 'input:not([type="hidden"]), select, textarea, [role="combobox"]').filter(isVis).length;
@@ -166,7 +172,7 @@ async function collectUxMetrics(page, options = {}) {
     if (somPicked.length < somCap) for (const el of q(document, somSel)) { pushSom(el); if (somPicked.length >= somCap) break; }
     const somElements = somPicked.map((el, idx) => { const r = el.getBoundingClientRect(); return { id: idx + 1, role: el.getAttribute('role') || el.tagName.toLowerCase(), label: (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || el.tagName).trim().replace(/\s+/g, ' ').slice(0, 40), bbox: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }, selector: desc(el) }; });
 
-    return { viewport: { width: vw, height: vh }, durationMs: +(performance.now() - t0).toFixed(2), hardFails, signals, somElements, metrics: { horizontalOverflowPx, clippedCount: clippedControls.length, overlappingCount: overlappingControls.length, smallTargetsCount: smallTargets.length, nestedInteractiveCount, duplicateOverlayCloseCount, apcaHardFailCount: apcaHardFails.length, rawUuidCount: rawUuidVisible.length, i18nKeyCount: i18nKeyVisible.length, techJargonCount: techJargonVisible.length, dialogOverloadedCount: dialogOverloaded.length, aboveFoldDataPct, chromeHeightPx, maxCardNesting, fontSizeVariants: fontPairs.size, alignmentDriftCount, whitespaceGrid4x4, primaryCtaCount, rowActionCountMax, badgeDensityPerRowMax, numericAlignmentIssuesCount: numericAlignmentIssues.length, surfaceFieldCount, surfaceType, urlDirtyParamsOnInit, dupCodePrefixCount: dupCodePrefixInText.length } };
+    return { viewport: { width: vw, height: vh }, durationMs: +(performance.now() - t0).toFixed(2), hardFails, signals, somElements, metrics: { horizontalOverflowPx, clippedCount: clippedControls.length, overlappingCount: overlappingControls.length, smallTargetsCount: smallTargets.length, nestedInteractiveCount, duplicateOverlayCloseCount, apcaHardFailCount: apcaHardFails.length, rawUuidCount: rawUuidVisible.length, i18nKeyCount: i18nKeyVisible.length, techJargonCount: techJargonVisible.length, dialogOverloadedCount: dialogOverloaded.length, dialogWidthClampedCount: dialogWidthClamped.length, aboveFoldDataPct, chromeHeightPx, maxCardNesting, fontSizeVariants: fontPairs.size, alignmentDriftCount, whitespaceGrid4x4, primaryCtaCount, rowActionCountMax, badgeDensityPerRowMax, numericAlignmentIssuesCount: numericAlignmentIssues.length, surfaceFieldCount, surfaceType, urlDirtyParamsOnInit, dupCodePrefixCount: dupCodePrefixInText.length } };
   }, options.rootSelector || 'main');
 }
 

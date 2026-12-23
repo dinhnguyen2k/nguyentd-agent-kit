@@ -11,7 +11,10 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <GenerateDependencyFile>false</GenerateDependencyFile>
     <DefaultItemExcludes>$(DefaultItemExcludes);work/**;out/**</DefaultItemExcludes>
-    <StrykerDir>$(HOME)/.local/share/cogain-agent/dotnet-tools/.store/dotnet-stryker/5.2.0/dotnet-stryker/5.2.0/tools/net10.0/any/</StrykerDir>
+    <FastmutBase Condition="'$(FASTMUT_HOME)' != '' And Exists('$(FASTMUT_HOME)/dotnet-tools')">$(FASTMUT_HOME)</FastmutBase>
+    <FastmutBase Condition="'$(FastmutBase)' == '' And '$(FASTMUT_HOME)' != '' And Exists('$(FASTMUT_HOME)/../dotnet-tools')">$([System.IO.Path]::GetDirectoryName('$(FASTMUT_HOME.TrimEnd('/'))'))</FastmutBase>
+    <FastmutBase Condition="'$(FastmutBase)' == ''">$(HOME)/.local/share/cogain-agent</FastmutBase>
+    <StrykerDir>$(FastmutBase)/dotnet-tools/.store/dotnet-stryker/5.2.0/dotnet-stryker/5.2.0/tools/net10.0/any/</StrykerDir>
   </PropertyGroup>
 
   <ItemGroup>

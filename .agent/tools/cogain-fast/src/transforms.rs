@@ -1663,6 +1663,8 @@ pub fn run_ship(args: &[String]) -> i32 {
             "cogain-fast ship - Đường ống bàn giao nguyên tử 0% rơi bước (verify -> commit -> push -> MR -> sync-worktree -> tag)
 
 Cách dùng:
+  cogain-fast ship proof-check [--base-ref <ref>] [--strict] [--hotfix-reason \"<lý do>\"] [--root <dir>]
+  cogain-fast ship mr | tag | sync-kit <args...>
   cogain-fast ship [--dry-run] [--commit \"<msg>\"] [--push] [--mr] [--tag] [--sync-worktree] [--base-ref origin/develop] [--root <dir>] [--json]"
         );
         return EXIT_OK;

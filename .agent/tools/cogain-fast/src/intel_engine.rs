@@ -869,8 +869,101 @@ pub fn run_ship_verb(args: &[String]) -> i32 {
     crate::transforms::run_ship(args)
 }
 
+fn is_comment_or_whitespace_only_diff(diff_text: &str) -> bool {
+    let mut saw_change = false;
+    for line in diff_text.lines() {
+        if line.starts_with("+++") || line.starts_with("---") || line.starts_with("@@") {
+            continue;
+        }
+        let body = if let Some(rest) = line.strip_prefix('+') {
+            rest
+        } else if let Some(rest) = line.strip_prefix('-') {
+            rest
+        } else {
+            continue;
+        };
+        saw_change = true;
+        let t = body.trim();
+        if t.is_empty()
+            || t.starts_with("//")
+            || t.starts_with("/*")
+            || t.starts_with('*')
+            || t.starts_with("*/")
+            || t.starts_with("///")
+            || t.starts_with('#')
+            || t.starts_with("<!--")
+        {
+            continue;
+        }
+        return false;
+    }
+    saw_change
+}
+
+pub fn classify_file_risk_tier(rel: &str, diff_is_comment_only: bool) -> &'static str {
+    if diff_is_comment_only {
+        return "T0";
+    }
+    let low = rel.to_ascii_lowercase();
+    if low.ends_with(".md")
+        || low.ends_with(".txt")
+        || low.contains("/locales/")
+        || low.ends_with(".css")
+    {
+        return "T0";
+    }
+    let is_t2 = [
+        "payroll",
+        "tax",
+        "inventory",
+        "labororder",
+        "workorder",
+        "workflow",
+        "approval",
+        "advisorylock",
+        "redis",
+        "masstransit",
+        "/migrations/",
+        "dbcontext",
+        "aggregateshape",
+        "buildingblocks/",
+        "apigateways/",
+        "ocelotapigw/",
+        "frontend/shared/",
+        "importfromexcel",
+        "exportdata",
+        "authorize",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw));
+    if is_t2 { "T2" } else { "T1" }
+}
+
+fn record_hotfix_qa_backfill(root: &Path, reason: &str) {
+    let args = vec![
+        "add".to_string(),
+        "--source".to_string(),
+        "manual-test".to_string(),
+        "--recurrence-key".to_string(),
+        "hotfix-qa-backfill".to_string(),
+        "--symptom".to_string(),
+        format!("[HOTFIX BREAK-GLASS] {reason}"),
+        "--expected".to_string(),
+        "Bổ sung test tự động T2 trả bù sau hotfix".to_string(),
+        "--root".to_string(),
+        root.to_string_lossy().to_string(),
+        "--quiet".to_string(),
+    ];
+    let _ = crate::error_log::run_feedback(&args);
+}
+
 fn run_ship_proof_check(args: &[String]) -> i32 {
     let as_json = args.iter().any(|a| a == "--json");
+    let strict = args.iter().any(|a| a == "--strict");
+    let hotfix_reason = args
+        .windows(2)
+        .find(|w| w[0] == "--hotfix-reason")
+        .map(|w| w[1].clone());
     let root = match resolve_target_root(None) {
         Ok(r) => r,
         Err((msg, _)) => {
@@ -878,11 +971,42 @@ fn run_ship_proof_check(args: &[String]) -> i32 {
             return EXIT_FAIL;
         }
     };
+    if let Some(ref reason) = hotfix_reason {
+        record_hotfix_qa_backfill(&root, reason);
+    }
     let changed = collect_git_changed_code_files(&root);
     let mut required: Vec<crate::verification_evidence::RequiredCheck> = Vec::new();
     let mut fe_apps: BTreeSet<String> = BTreeSet::new();
     let mut be_svcs: BTreeSet<String> = BTreeSet::new();
+    let mut highest_tier = "T0";
+    let mut touches_tsx = false;
+    let mut touches_shared = false;
     for rel in &changed {
+        let diff_txt = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["diff", "HEAD", "--", rel])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        let comment_only = !diff_txt.is_empty() && is_comment_or_whitespace_only_diff(&diff_txt);
+        let tier = classify_file_risk_tier(rel, comment_only);
+        if tier == "T2" || (tier == "T1" && highest_tier == "T0") {
+            highest_tier = tier;
+        }
+        if tier == "T0" {
+            continue;
+        }
+        if rel.ends_with(".tsx") && rel.starts_with("frontend/") {
+            touches_tsx = true;
+        }
+        if rel.starts_with("frontend/shared/")
+            || rel.starts_with("backend/src/BuildingBlocks/")
+            || rel.starts_with("backend/src/ApiGateways/")
+        {
+            touches_shared = true;
+        }
         if let Some(rest) = rel.strip_prefix("frontend/") {
             if let Some(app) = rest.split('/').next() {
                 fe_apps.insert(app.to_string());
@@ -891,6 +1015,8 @@ fn run_ship_proof_check(args: &[String]) -> i32 {
             if let Some(svc) = rest.split('/').next() {
                 be_svcs.insert(format!("backend/src/Services/{svc}/{svc}.API/{svc}.API.csproj"));
             }
+        } else if rel.starts_with("backend/src/ApiGateways/OcelotApiGw/") {
+            be_svcs.insert("backend/src/ApiGateways/OcelotApiGw/OcelotApiGw.csproj".to_string());
         }
     }
     for app in fe_apps {
@@ -912,37 +1038,80 @@ fn run_ship_proof_check(args: &[String]) -> i32 {
         &evidence,
         Some(&tc),
     );
+    let mut qa_warnings: Vec<String> = Vec::new();
+    if highest_tier != "T0" && hotfix_reason.is_none() {
+        let has_test_run = evidence.iter().any(|e| {
+            matches!(
+                e.kind,
+                crate::verification_evidence::CheckKind::TestRun { exit_code: 0, total_tests, .. } if total_tests > 0
+            )
+        });
+        if !has_test_run {
+            qa_warnings.push(format!("[warn:{highest_tier}] Thiếu bằng chứng TestRun thật (total_tests > 0) qua `cogain-fast test-be|test-fe`."));
+        }
+        if touches_tsx {
+            let has_ui = evidence.iter().any(|e| {
+                matches!(e.kind, crate::verification_evidence::CheckKind::UiProbe { exit_code: 0, hard_fails: 0, .. })
+            });
+            if !has_ui {
+                qa_warnings.push(format!("[warn:{highest_tier}] Thay đổi .tsx nhưng chưa có UiProbe proof qua `ui-probe.cjs`."));
+            }
+        }
+        if highest_tier == "T2" {
+            let (pending_qa, _, _) = crate::qa::collect_manual_qa_debt(&root);
+            let tp_has_v2 = fs::read_dir(root.join(".planning/test-plans"))
+                .ok()
+                .map(|rd| {
+                    rd.flatten().any(|e| {
+                        fs::read_to_string(e.path())
+                            .ok()
+                            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                            .is_some_and(|v| v.get("schema_version").and_then(|x| x.as_u64()) == Some(2))
+                    })
+                })
+                .unwrap_or(false);
+            if !tp_has_v2 {
+                qa_warnings.push("[warn:T2] Thay đổi vùng rủi ro cao nhưng chưa có Test Charter v2 (`schema_version: 2`, đủ 5 trục).".to_string());
+            }
+            if !pending_qa.is_empty() {
+                qa_warnings.push(format!("[warn:T2] Có {} mục Manual QA đang chờ ký (`cogain-fast debt`).", pending_qa.len()));
+            }
+        }
+    }
+    let ok = missing.is_empty() && (!strict || qa_warnings.is_empty());
     if as_json {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "ok": missing.is_empty(),
+                "ok": ok,
+                "mode": if strict { "enforce" } else { "warn" },
+                "risk_tier": highest_tier,
+                "touches_shared_or_gateway": touches_shared,
+                "hotfix_backfill_recorded": hotfix_reason.is_some(),
                 "required": required,
                 "missing": missing,
+                "qa_warnings": qa_warnings,
                 "toolchain_digest": tc,
             }))
             .unwrap_or_default()
         );
-    } else if missing.is_empty() {
-        println!(
-            "✓ ProofLedger phủ 100% ({} yêu cầu, toolchain={tc}).",
-            required.len()
-        );
     } else {
-        println!(
-            "✖ ProofLedger còn thiếu {}/{} chứng chỉ (toolchain={tc}):",
-            missing.len(),
-            required.len()
-        );
-        for m in &missing {
-            println!("  - {:?} -> {}", m.kind, m.target);
+        if missing.is_empty() {
+            println!("✓ ProofLedger phủ 100% ({} yêu cầu, tier={highest_tier}, toolchain={tc}).", required.len());
+        } else {
+            println!("✖ ProofLedger còn thiếu {}/{} chứng chỉ (tier={highest_tier}, toolchain={tc}):", missing.len(), required.len());
+            for m in &missing {
+                println!("  - {:?} -> {}", m.kind, m.target);
+            }
+        }
+        for w in &qa_warnings {
+            println!("  ⚠ {w}");
+        }
+        if let Some(reason) = hotfix_reason {
+            println!("  ⚠ Break-Glass hotfix đã ghi nợ trả bù 'hotfix-qa-backfill': {reason}");
         }
     }
-    if missing.is_empty() {
-        EXIT_OK
-    } else {
-        EXIT_FAIL
-    }
+    if ok { EXIT_OK } else { EXIT_FAIL }
 }
 
 // ============================================================================
@@ -2483,5 +2652,31 @@ public class DemoService
             v.iter().filter(|x| x.rule == "fe-utc-date-slice-in-vn-tz").count(),
             3
         );
+    }
+
+    #[test]
+    fn ship_proof_tier_classifies_comment_only_payroll_as_t0_and_code_as_t2() {
+        let comment_diff = "@@ -10,2 +10,2 @@\n-// cũ\n+// giải thích mới\n";
+        assert!(is_comment_or_whitespace_only_diff(comment_diff));
+        assert_eq!(
+            classify_file_risk_tier(
+                "backend/src/Services/HR/PayrollService.cs",
+                is_comment_or_whitespace_only_diff(comment_diff)
+            ),
+            "T0"
+        );
+        let code_diff = "@@ -10,1 +10,1 @@\n-var x = 1;\n+var x = 2;\n";
+        assert!(!is_comment_or_whitespace_only_diff(code_diff));
+        assert_eq!(
+            classify_file_risk_tier(
+                "backend/src/Services/HR/PayrollService.cs",
+                is_comment_or_whitespace_only_diff(code_diff)
+            ),
+            "T2"
+        );
+        assert_eq!(classify_file_risk_tier("backend/src/BuildingBlocks/Foo.cs", false), "T2");
+        assert_eq!(classify_file_risk_tier("frontend/shared/components/Bar.tsx", false), "T2");
+        assert_eq!(classify_file_risk_tier("frontend/bizdoc/src/pages/List.tsx", false), "T1");
+        assert_eq!(classify_file_risk_tier("docs/readme.md", false), "T0");
     }
 }

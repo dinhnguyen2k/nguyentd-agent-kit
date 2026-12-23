@@ -2859,11 +2859,12 @@ fn validate_autonomous_continuation_gate(ctx: &mut ValidatorCtx) {
     let omp_cfg_path = ctx.root.join(".agent/harness/omp/config.yml");
     if omp_cfg_path.exists() {
         if let Ok(omp_src) = fs::read_to_string(&omp_cfg_path) {
-            let ver_re = Regex::new(r#"(?m)^\s*tester:\s*["']?@gate["']?\s*$"#).unwrap();
+            let ver_re = Regex::new(r#"(?m)^\s*tester:\s*["']?@gate["']?\s*(?:#.*)?$"#).unwrap();
+            let esc_re = Regex::new(r#"(?m)^\s*testerAuthoringT2\s*:"#).unwrap();
             let fb_re = Regex::new(r"(?m)^\s*modelFallback:\s*true\s*$").unwrap();
             let gate_re = Regex::new(r"(?m)^\s*gate:\s*$").unwrap();
             let adv_re = Regex::new(r"(?m)^\s*advisor:\s*$").unwrap();
-            if !ver_re.is_match(&omp_src) {
+            if !ver_re.is_match(&omp_src) && !esc_re.is_match(&omp_src) {
                 ctx.errors.push(
                     ".agent/harness/omp/config.yml: tester must map to \"@gate\" to avoid saturating main Anthropic pool"
                         .to_string(),

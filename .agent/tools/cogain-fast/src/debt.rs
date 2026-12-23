@@ -233,6 +233,10 @@ pub fn collect_debt_snapshot(root: &Path, days: u64) -> Value {
     // 5. Deferred tech-debt design docs (.planning/design/*debt*.md)
     let deferred_debt_docs = collect_deferred_debt_docs(root);
 
+    // 6. Manual QA pending items (STRICTLY Charter v2 only; 9 legacy v1 plans produce 0 warnings)
+    let (manual_qa_pending, skipped_axes_count, manual_qa_archived) =
+        crate::qa::collect_manual_qa_debt(root);
+
     json!({
         "schema_version": SCHEMA_VERSION,
         "days": days,
@@ -247,6 +251,9 @@ pub fn collect_debt_snapshot(root: &Path, days: u64) -> Value {
             "topOpen": top_open,
             "topFriction": top_friction_json,
             "deferred_debt_docs": deferred_debt_docs,
+            "manual_qa_pending": manual_qa_pending,
+            "skipped_axes_count": skipped_axes_count,
+            "manual_qa_archived_count": manual_qa_archived,
             "pruneCandidates": prune_files,
             "pruneMb": prune_mb,
         },
@@ -373,6 +380,18 @@ Báo cáo giám sát nợ & sức khỏe 3 tầng (Đỏ / Vàng / Xanh) hợp n
                 let f = d["file"].as_str().unwrap_or("");
                 let dt = d["updated_date"].as_str().unwrap_or("");
                 println!("   - {f} ({dt})");
+            }
+        }
+    }
+    if let Some(mqa) = snap.pointer("/yellow/manual_qa_pending").and_then(|v| v.as_array()) {
+        if !mqa.is_empty() {
+            println!("   Manual QA chờ ký (Charter v2):");
+            for it in mqa.iter().take(5) {
+                let pid = it["plan_id"].as_str().unwrap_or("");
+                let iid = it["item_id"].as_str().unwrap_or("");
+                let title = it["title"].as_str().unwrap_or("");
+                let cmd = it["sign_cmd"].as_str().unwrap_or("");
+                println!("   - {pid} / {iid}: {title} → `{cmd}`");
             }
         }
     }

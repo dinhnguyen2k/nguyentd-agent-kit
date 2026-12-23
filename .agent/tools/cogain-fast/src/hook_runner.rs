@@ -900,6 +900,28 @@ fn maybe_record_ui_evidence(root: &Path, session_id: &str, tool_name: &str, args
         let tel = out_path.join("telemetry.json");
         if tel.is_file() {
             chosen.push(crate::common::to_posix_rel(root, &tel));
+        } else if out_path.join("batch-summary.json").is_file() {
+            // Batch mode: ONLY scan immediate non-symlink subdirs inside `--out`
+            if let Ok(rd) = fs::read_dir(&out_path) {
+                let mut sub_tels: Vec<String> = rd
+                    .flatten()
+                    .filter_map(|ent| {
+                        let p = ent.path();
+                        let meta = fs::symlink_metadata(&p).ok()?;
+                        if meta.file_type().is_symlink() || !meta.is_dir() {
+                            return None;
+                        }
+                        let st = p.join("telemetry.json");
+                        if st.is_file() {
+                            Some(crate::common::to_posix_rel(root, &st))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                sub_tels.sort();
+                chosen.extend(sub_tels);
+            }
         }
     } else if out_path.is_file()
         && out_path.extension().and_then(|s| s.to_str()) == Some("json")
@@ -908,9 +930,16 @@ fn maybe_record_ui_evidence(root: &Path, session_id: &str, tool_name: &str, args
     }
     if !chosen.is_empty() {
         record_session_ui_evidence(root, session_id, &chosen);
-        if let Ok(proofs) = crate::verification_evidence::validate_ui_probe_evidence(root, &chosen) {
-            for p in proofs {
-                let _ = crate::verification_evidence::append_proof_record(root, &p);
+        match crate::verification_evidence::validate_ui_probe_evidence(root, &chosen) {
+            Ok(proofs) => {
+                for p in proofs {
+                    if let Err(e) = crate::verification_evidence::append_proof_record(root, &p) {
+                        eprintln!("[ui-probe-proof-rejected] ghi ledger lỗi: {e}");
+                    }
+                }
+            }
+            Err(errs) => {
+                eprintln!("[ui-probe-proof-rejected] {}", errs.join("; "));
             }
         }
     }
@@ -4241,5 +4270,36 @@ mod tests {
         assert_eq!(infer_role_from_swarm_name("ui-design-1", ""), Some("ui-designer"));
         assert_eq!(infer_role_from_swarm_name("uid-dashboard", ""), Some("ui-designer"));
         assert_eq!(infer_role_from_swarm_name("worker-x", "[role: ui-designer] do spec"), Some("ui-designer"));
+    }
+
+    #[test]
+    fn ui_probe_batch_records_only_its_own_subdir_telemetries() {
+        let root = unique_temp_repo("ui-probe-batch-ev");
+        let batch_dir = root.join(".agent/reports/ui-evidence/batch-run");
+        let other_dir = root.join(".agent/reports/ui-evidence/other-session");
+        fs::create_dir_all(batch_dir.join("01-route-a")).unwrap();
+        fs::create_dir_all(batch_dir.join("02-route-b")).unwrap();
+        fs::create_dir_all(&other_dir).unwrap();
+        fs::write(batch_dir.join("batch-summary.json"), "{}").unwrap();
+        fs::write(batch_dir.join("01-route-a/telemetry.json"), "{}").unwrap();
+        fs::write(batch_dir.join("02-route-b/telemetry.json"), "{}").unwrap();
+        fs::write(other_dir.join("telemetry.json"), "{}").unwrap();
+
+        let sid = "sess-batch-01";
+        maybe_record_ui_evidence(
+            &root,
+            sid,
+            "run_command",
+            &json!({
+                "CommandLine": "node .agent/skills/playwright-skill/ui-probe.cjs --url /a --url /b --out .agent/reports/ui-evidence/batch-run --no-auth"
+            }),
+        );
+        let sess = crate::lifecycle::read_single_session(&root, sid);
+        let sess_raw = sess.to_string();
+        assert!(sess_raw.contains("batch-run/01-route-a/telemetry.json"), "must include route-a: {sess_raw}");
+        assert!(sess_raw.contains("batch-run/02-route-b/telemetry.json"), "must include route-b: {sess_raw}");
+        assert!(!sess_raw.contains("other-session"), "must NEVER leak other session evidence: {sess_raw}");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

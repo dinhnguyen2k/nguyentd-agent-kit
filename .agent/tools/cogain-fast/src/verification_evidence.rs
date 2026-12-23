@@ -44,6 +44,21 @@ pub enum CheckKind {
         #[serde(default)]
         video_sha256: String,
     },
+    /// Bằng chứng mutation testing (`fastmut` / `cogain-mutate`) sẵn sàng cho Đợt 2.
+    MutationRun {
+        #[serde(default)]
+        target_file: String,
+        #[serde(default)]
+        diff_lines: u64,
+        #[serde(default)]
+        killed: u64,
+        #[serde(default)]
+        survived: u64,
+        #[serde(default)]
+        compile_errors: u64,
+        #[serde(default)]
+        score_pct: u64,
+    },
 }
 
 /// Trạng thái kết thúc chuẩn hóa — tách biệt hoàn toàn `Task completed` khỏi `Verification passed`.
@@ -125,14 +140,21 @@ pub fn check_kind_satisfies(passed: &CheckKind, required: &CheckKind) -> bool {
             CheckKind::TestRun {
                 exit_code: pe,
                 total_tests: pt,
+                test_tree_sha256: psha,
                 ..
             },
             CheckKind::TestRun {
                 exit_code: re,
                 total_tests: rt,
+                test_tree_sha256: rsha,
                 ..
             },
-        ) => *pe == 0 && *pe == *re && *pt >= (*rt).max(1),
+        ) => {
+            *pe == 0
+                && *pe == *re
+                && *pt >= (*rt).max(1)
+                && (rsha.trim().is_empty() || psha == rsha)
+        }
         (
             CheckKind::UiProbe {
                 exit_code: pe,
@@ -153,6 +175,18 @@ pub fn check_kind_satisfies(passed: &CheckKind, required: &CheckKind) -> bool {
                 && !pv.trim().is_empty()
                 && (rv.trim().is_empty() || pv == rv)
         }
+        (
+            CheckKind::MutationRun {
+                score_pct: ps,
+                target_file: pf,
+                ..
+            },
+            CheckKind::MutationRun {
+                score_pct: rs,
+                target_file: rf,
+                ..
+            },
+        ) => (rf.trim().is_empty() || pf == rf) && *ps >= *rs,
         _ => false,
     }
 }
@@ -431,6 +465,7 @@ pub fn compute_file_hashes(root: &Path, rel_paths: &[String]) -> BTreeMap<String
 }
 
 /// Tính SHA-256 ổn định của các tệp test hiện có (hoặc lệnh test) làm dấu vết `test_tree_sha256`.
+#[cfg(test)]
 pub fn compute_test_tree_sha256(root: &Path, command: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(command.trim().as_bytes());
@@ -480,6 +515,7 @@ pub fn compute_test_tree_sha256(root: &Path, command: &str) -> String {
 }
 
 /// Ghi nhận bằng chứng `TestRun` vào `verify-proofs.jsonl`.
+#[cfg(test)]
 pub fn record_test_run_proof(
     root: &Path,
     command: &str,
@@ -542,6 +578,142 @@ fn resolve_safe_evidence_asset(
         return Err(format!("Bằng chứng UI không được là symlink: '{raw_rel}'"));
     }
     Ok(cand)
+}
+
+fn load_ui_probe_policy(root: &Path) -> (Vec<String>, Vec<String>) {
+    let default_fatal = vec![
+        "Maximum update depth exceeded",
+        "Hydration failed",
+        "Cannot update a component",
+        "Invalid hook call",
+        "ErrorBoundary",
+        "DialogTitle",
+        "Uncaught",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect::<Vec<_>>();
+    let policy_path = root.join(".agent/contracts/ui-probe-policy.json");
+    let Ok(raw) = fs::read_to_string(&policy_path) else {
+        return (default_fatal, Vec::new());
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (default_fatal, Vec::new());
+    };
+    let to_list = |k: &str| -> Vec<String> {
+        val.get(k)
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default()
+    };
+    let fatal = to_list("fatalConsolePatterns");
+    let allowed = to_list("allowedConsolePatterns");
+    (if fatal.is_empty() { default_fatal } else { fatal }, allowed)
+}
+
+pub fn run_proof(args: &[String]) -> i32 {
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "cogain-fast proof - Single Proof Producer cho UiProbe & MutationRun
+
+Cách dùng:
+  cogain-fast proof record-ui --telemetry <path> [--root <dir>]
+  cogain-fast proof record-mutation --json <path> [--root <dir>]"
+        );
+        return crate::common::EXIT_OK;
+    }
+    let sub = args[0].as_str();
+    let rest = &args[1..];
+    let flag_val = |k: &str| rest.windows(2).find(|w| w[0] == k).map(|w| w[1].as_str());
+    let root = match crate::common::resolve_target_root(flag_val("--root")) {
+        Ok(r) => r,
+        Err((m, c)) => {
+            eprintln!("✖ {m}");
+            return c;
+        }
+    };
+    match sub {
+        "record-ui" => {
+            let Some(tel) = flag_val("--telemetry") else {
+                eprintln!("✖ Thiếu --telemetry <path>");
+                return crate::common::EXIT_INVALID_ARGS;
+            };
+            match validate_ui_probe_evidence(&root, &[tel.to_string()]) {
+                Ok(proofs) => {
+                    let count = proofs.len();
+                    for p in proofs {
+                        if let Err(e) = append_proof_record(&root, &p) {
+                            eprintln!("✖ Ghi ProofLedger thất bại: {e}");
+                            return crate::common::EXIT_FAIL;
+                        }
+                    }
+                    println!("✓ Đã ghi {count} UiProbe proof từ '{tel}'.");
+                    crate::common::EXIT_OK
+                }
+                Err(errs) => {
+                    eprintln!("[ui-probe-proof-rejected] {}", errs.join("; "));
+                    crate::common::EXIT_FAIL
+                }
+            }
+        }
+        "record-mutation" => {
+            let Some(jp) = flag_val("--json") else {
+                eprintln!("✖ Thiếu --json <path>");
+                return crate::common::EXIT_INVALID_ARGS;
+            };
+            let abs = if Path::new(jp).is_absolute() {
+                Path::new(jp).to_path_buf()
+            } else {
+                root.join(jp)
+            };
+            let Ok(raw) = fs::read_to_string(&abs) else {
+                eprintln!("✖ Không đọc được JSON mutation: {}", abs.display());
+                return crate::common::EXIT_FAIL;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                eprintln!("✖ JSON mutation không hợp lệ: {}", abs.display());
+                return crate::common::EXIT_FAIL;
+            };
+            let target_file = val.get("target_file").and_then(|v| v.as_str()).unwrap_or(jp).to_string();
+            let diff_lines = val.get("diff_lines").and_then(|v| v.as_u64()).unwrap_or(0);
+            let killed = val.get("killed").and_then(|v| v.as_u64()).unwrap_or(0);
+            let survived = val.get("survived").and_then(|v| v.as_u64()).unwrap_or(0);
+            let compile_errors = val.get("compile_errors").and_then(|v| v.as_u64()).unwrap_or(0);
+            let score_pct = val
+                .get("mutation_score")
+                .and_then(|v| v.as_f64())
+                .map(|s| s.round() as u64)
+                .unwrap_or_else(|| {
+                    let denom = killed + survived;
+                    if denom == 0 { 0 } else { (killed * 100) / denom }
+                });
+            let rec = ProofRecord::passed(
+                &root,
+                CheckKind::MutationRun {
+                    target_file: target_file.clone(),
+                    diff_lines,
+                    killed,
+                    survived,
+                    compile_errors,
+                    score_pct,
+                },
+                target_file,
+                "cogain-mutate",
+                BTreeMap::new(),
+                vec![],
+            );
+            if let Err(e) = append_proof_record(&root, &rec) {
+                eprintln!("✖ Ghi ProofLedger thất bại: {e}");
+                return crate::common::EXIT_FAIL;
+            }
+            println!("✓ Đã ghi MutationRun proof (score={score_pct}%, killed={killed}, survived={survived}).");
+            crate::common::EXIT_OK
+        }
+        other => {
+            eprintln!("✖ Subcommand proof không hợp lệ: '{other}'. Cần: record-ui | record-mutation.");
+            crate::common::EXIT_INVALID_ARGS
+        }
+    }
 }
 
 /// Kiểm tra nhanh `telemetry.json` (từ `ui-probe.cjs`) hoặc JSON evidence trong `.agent/reports/ui-evidence/`.
@@ -623,15 +795,36 @@ pub fn validate_ui_probe_evidence(
             }
         };
 
+        let (fatal_patterns, allowed_patterns) = load_ui_probe_policy(root);
         let console_errs = count_field(
             obj.get("console_errors")
                 .or_else(|| val.pointer("/consoleCounts/error"))
                 .or_else(|| val.pointer("/runtime/consoleErrors")),
         );
-        if console_errs > 0 {
-            file_errors.push(format!(
-                "Bằng chứng UI '{raw}' có console_errors={console_errs}"
-            ));
+        let mut fatal_console_hits = 0u64;
+        if let Some(arr) = val.pointer("/runtime/consoleErrors").and_then(|v| v.as_array()) {
+            for entry in arr {
+                let msg = entry.as_str().unwrap_or("");
+                let allowed = allowed_patterns.iter().any(|p| msg.contains(p));
+                if !allowed && fatal_patterns.iter().any(|p| msg.contains(p)) {
+                    fatal_console_hits += 1;
+                    file_errors.push(format!(
+                        "Bằng chứng UI '{raw}' có fatal_console_error khớp policy: '{}'",
+                        msg.chars().take(120).collect::<String>()
+                    ));
+                }
+            }
+        }
+        if console_errs > 0 && fatal_console_hits == 0 {
+            let has_console_array = val
+                .pointer("/runtime/consoleErrors")
+                .and_then(|v| v.as_array())
+                .is_some();
+            if !has_console_array {
+                file_errors.push(format!(
+                    "Bằng chứng UI '{raw}' có console_errors={console_errs}"
+                ));
+            }
         }
 
         let page_errs = count_field(
@@ -1138,6 +1331,24 @@ mod tests {
         let mixed_errs = mixed.unwrap_err();
         assert_eq!(mixed_errs.len(), 1, "only the broken file should error, got: {mixed_errs:?}");
         assert!(mixed_errs[0].contains("bad-telemetry.json"));
+
+        // Fatal console error matching ui-probe-policy.json -> MUST reject
+        fs::write(
+            tmp.join(tel_rel),
+            serde_json::json!({
+                "verdict": "PASS",
+                "exit_code": 0,
+                "hardFails": [],
+                "runtime": { "consoleErrors": ["Error: Maximum update depth exceeded in CustomSelect"] },
+                "viewports": { "1440x900": { "screenshot": "desktop.png" } },
+                "video": { "path": "session.webm" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let fatal_err = validate_ui_probe_evidence(&tmp, &[tel_rel.to_string()]);
+        assert!(fatal_err.is_err(), "fatal console error matching policy must reject");
+        assert!(fatal_err.unwrap_err().iter().any(|e| e.contains("fatal_console_error")));
 
         let _ = fs::remove_dir_all(&tmp);
     }

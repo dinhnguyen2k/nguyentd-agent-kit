@@ -29,6 +29,7 @@ mod panel;
 mod plain_language;
 mod parity;
 mod pg_readonly;
+mod qa;
 mod query_key_graph;
 mod service_paths;
 mod service_versions;
@@ -74,7 +75,7 @@ Subcommands nội bộ & tương thích ngược:
   prune-state, treehouse, gitlab-mr, gitlab-tag, guard, task-contract, dispatch-contract, office,
   ci-evidence, lifecycle, hook, lsp-daemon, lsp-cli, lsp-mcp,
   validate-system, bench-static, bench-build, session-bench, sync-kit, sh-accel, check-fe, build-be, test-be,
-  daily-report, e2e-lease, debt"
+  test-fe, proof, qa, daily-report, e2e-lease, debt"
     );
 }
 
@@ -198,6 +199,9 @@ fn main() {
         "check-fe" => compile_engine::run_check_fe(&args[1..]),
         "build-be" => compile_engine::run_build_be(&args[1..]),
         "test-be" => compile_engine::run_test_be(&args[1..]),
+        "test-fe" => compile_engine::run_test_fe(&args[1..]),
+        "proof" => verification_evidence::run_proof(&args[1..]),
+        "qa" => qa::run(&args[1..]),
         "daily-report" => daily_report::run(&args[1..]),
         "e2e-lease" => e2e_lease::run(&args[1..]),
         "debt" => debt::run(&args[1..]),

@@ -5,9 +5,7 @@ use crate::common::{
 use crate::guard::evaluate_boundary_checks;
 use crate::guard::GuardOptions;
 use crate::ui_audit::{audit_tsx_ux_with_options, format_findings_compact};
-use crate::verification_evidence::{
-    append_proof_record, record_test_run_proof, validate_ui_probe_evidence,
-};
+use crate::verification_evidence::{append_proof_record, validate_ui_probe_evidence};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1953,12 +1951,10 @@ pub fn record_session_check_outcome(
         let is_test_runner = cmd_low.contains("dotnet test")
             || cmd_low.contains("vitest")
             || cmd_low.contains("cargo test")
-            || cmd_low.contains("playwright test")
-            || cmd_low.contains("cogain-fast test-be")
-            || cmd_low.contains("test-be ");
-        if is_test_runner {
-            let _ = record_test_run_proof(root, command, 0, 1, &composite_key);
-        }
+            || cmd_low.contains("playwright test");
+        let _ = is_test_runner;
+        // Single Proof Producer: TestRun proofs are recorded exclusively by `cogain-fast test-be` (.trx)
+        // and `cogain-fast test-fe` (Vitest JSON), never with hardcoded total_tests = 1 here.
         return None;
     }
 
@@ -3180,6 +3176,7 @@ pub fn check_subagent_stop_gate(
                     || low.ends_with(".spec.ts")
                     || low.ends_with(".spec.tsx")
                     || low.contains("/e2e/")
+                    || low.starts_with(".planning/test-plans/")
                     || low.starts_with(".agent/reports/")
                     || low.starts_with(".agent/scratch/"))
             })

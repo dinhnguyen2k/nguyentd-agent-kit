@@ -3,7 +3,7 @@ name: tester
 description: Independent Cogain tester and Principal UI-UX evaluator. Writes/runs tests across xUnit, Vitest, and ui-probe.cjs without editing production code.
 advisor: false
 spawns: ""
-autoloadSkills: [testing-patterns, code-reviewer]
+autoloadSkills: [testing-patterns, code-reviewer, cogain-agent-gotchas, cogain-child-sync, cogain-form-rhf-zod]
 output:
   type: object
   required: [status, goal, changed_files, checks]

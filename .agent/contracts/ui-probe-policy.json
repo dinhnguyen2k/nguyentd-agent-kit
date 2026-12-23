@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "description": "Shared fatal/allowed console.error policy read by both ui-probe.cjs and cogain-fast verification_evidence.rs",
+  "fatalConsolePatterns": [
+    "Maximum update depth exceeded",
+    "Hydration failed",
+    "Cannot update a component",
+    "Invalid hook call",
+    "ErrorBoundary",
+    "DialogTitle",
+    "Uncaught"
+  ],
+  "allowedConsolePatterns": []
+}

@@ -17,6 +17,7 @@
     "general-purpose"
   ],
   "dependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "playwright": "^1.57.0"
   },
   "engines": {

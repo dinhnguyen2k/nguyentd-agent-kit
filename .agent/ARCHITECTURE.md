@@ -31,7 +31,7 @@ Nine worker/gate roles (6 workers: `backend-specialist`, `frontend-specialist`, 
 | `orchestrator` | control | none |
 | `backend-specialist` | worker | `backend/**` (excl. `backend/tests/**`, `backend/src/**/Migrations/**`) |
 | `frontend-specialist` | worker | `frontend/**` (excl. `__tests__`, `*.{test,spec}.{ts,tsx}`, `*/e2e/**`) |
-| `tester` | worker | `backend/tests/**`, `frontend/**/__tests__/**`, `frontend/**/*.{test,spec}.{ts,tsx}`, `frontend/*/e2e/**` (excl. `backend/src/**`; also writes `.agent/reports/ui-evidence/**`, `.agent/scratch/**`, `/tmp/playwright-*`) |
+| `tester` | worker | `backend/tests/**`, `frontend/**/__tests__/**`, `frontend/**/*.{test,spec}.{ts,tsx}`, `frontend/*/e2e/**`, `.planning/test-plans/**` (excl. `backend/src/**`; also writes `.agent/reports/ui-evidence/**`, `.agent/scratch/**`, `/tmp/playwright-*`) |
 | `harness-maintainer` | worker | `.agent/**`, `.agents/**`, `.claude/**`, `AGENTS.md`, `AI_RULES.md`, `OPINION.md`, `design.md`, `.mcp.json` (excl. `backend/**`, `frontend/**`; protected paths need `agent-role.sh maintainer`) |
 | `architect` | worker | `.planning/design/**` (excl. `backend/**`, `frontend/**`) |
 | `ui-designer` | worker | `.planning/design/**` (+ `.agent/scratch/ui-design/**`; excl. `backend/**`, `frontend/**`, `.agent/reports/**`, `.agent/task-manifests/**`, `.agent/scratch/.runtime/**`) |
@@ -75,7 +75,7 @@ Tracked in `.agent/contracts/context-budget.json`; run `cogain-fast report-conte
 | --- | --- | --- |
 | `backend/**`, C#, EF Core, API, DB, gRPC, broker | `backend-specialist` | `backend-development`; decision skills on demand |
 | `frontend/**`, React, route, query, form, UI | `frontend-specialist` | `frontend-development`; decision skills on demand |
-| Independent tests, E2E & Principal UI-UX gates | `tester` | `testing-patterns`, `code-reviewer` |
+| Independent tests, E2E & Principal UI-UX gates | `tester` | `testing-patterns`, `code-reviewer`, `cogain-agent-gotchas`, `cogain-child-sync`, `cogain-form-rhf-zod` |
 | Harness/tool/rule changes (`.agent/**`, `.mcp.json`, `design.md`) | `harness-maintainer` | No preload; Rust tests + `install-harness-wiring.sh` |
 | Architecture/technical design (`.planning/design/**`) | `architect` | `research` (delegates crawling to `researcher`, UI-UX specs to `ui-designer`) |
 | Open-web UI-UX research & design specs (`.planning/design/<f>-ui-spec.md`) | `ui-designer` | `frontend-development`, `cogain-screen-archetypes` |
@@ -126,15 +126,19 @@ New harness profiles take effect only in a new session.
   - `check`: Salsa Early Cutoff interface hashing, AST ratchets, i18n, Warm LSP, UI-Audit, narrow build/typecheck, `flock`-locked `ProofLedger`.
   - `run`: Read-only DB queries, HTTP probes, dev SQL, dev-server checks (canonical FE ports `3001..3007` + lease counts), `run measure` (interleaved API latency benchmark).
   - `edit-safe`: Deterministic `codemod`, `contract-gen`, `xform`, `ocelot-keys`, `service-versions`.
-  - `ship`: Atomic commit/MR/tag pipeline with certificate verification.
+  - `ship`: Atomic commit/MR/tag pipeline with certificate verification (`ship proof-check` classifies `T0`/`T1`/`T2` semantic diffs, `warn` mode + `--hotfix-reason` Break-Glass recording `hotfix-qa-backfill`).
+  - **Single Proof Producer (`test-be`, `test-fe`, `proof`)**: `test-be` parses VSTest `.trx` and `test-fe` parses Vitest JSON (rejects `total == 0`, hashes test tree, records `TestRun`); `proof record-ui|record-mutation` records `UiProbe` (shared `.agent/contracts/ui-probe-policy.json` blocking fatal React 19/Radix `console.error`) and `MutationRun` into `verify-proofs.jsonl`.
+  - **Test Charter v2 & Manual QA (`qa`)**: `cogain-fast qa check-charter|sign` enforces 5-axis `schema_version: 2` test plans (legacy v1 plans exempt); pending `manual_qa_items` (14-day TTL after MR close) feed directly into `cogain-fast debt`.
   - **Cooperative Multi-Session E2E (`e2e-lease`)**: kernel `flock` + `/proc/<pid>/stat` `startTicks` lease registry outside worktrees (`be-stack` + 7 `fe-*`), paired with `R4-e2e-kill-guard` blocking unsafe `kill`/`pkill`/`killall`/`fuser -k` on shared dev processes/ports.
-  - **Health & Debt Digest (`debt`)**: 3-tier Red/Yellow/Green report unifying `FEEDBACK.jsonl`, `e2e-lease`, `agent-friction.jsonl`, `prune-state`, and `.planning/design/*debt*.md` docs, with once-per-session `[DEBT-DIGEST]` notice in hooks.
+  - **Health & Debt Digest (`debt`)**: 3-tier Red/Yellow/Green report unifying `FEEDBACK.jsonl`, `e2e-lease`, `agent-friction.jsonl`, `prune-state`, `qa` pending items, and `.planning/design/*debt*.md` docs, with once-per-session `[DEBT-DIGEST]` notice in hooks.
   - **Security Audit (`security-scan`)**: static rule & baseline scanner powering `/security-audit`.
-- **Playwright Reference Crawl (`web-crawl.cjs`)**: standalone read-only SSRF-safe public-web crawler (`.agent/skills/playwright-skill/web-crawl.cjs`) supporting single-URL flat output and shared-Chromium batch mode (auto `--concurrency`: `5` if RAM > 32GB, `3` if <= 32GB).
+- **Playwright UI Probe & Reference Crawl**:
+  - `ui-probe.cjs` (`.agent/skills/playwright-skill/ui-probe.cjs`): single-URL or batch mode (`1..=8` URLs, default `--concurrency 2`, in-memory `storageState` auth), auto-records `UiProbe` proof, `dialog_width_clamped`, opt-in `--probes axe` (`@axe-core/playwright` lazy-loaded into `signals`), and `--perf` (no video, Long Tasks + `.vite/deps/`).
+  - `web-crawl.cjs` (`.agent/skills/playwright-skill/web-crawl.cjs`): standalone read-only SSRF-safe public-web crawler supporting single-URL flat output and shared-Chromium batch mode (auto `--concurrency`: `5` if RAM > 32GB, `3` if <= 32GB).
 - **Learning Loop (`L0 -> L4`) & 3-Tier Benchmarks**:
   - `cogain-fast feedback add` (`.planning/errors/FEEDBACK.jsonl`) & `friction add` / `summarize-friction` (`.agent/reports/agent-friction.jsonl`) enforce `L0 -> L4` fixes.
   - `bench-static` (Tier 1 guard/latency/context budget) & `session-bench` (Tier 2 transcript metrics) pair with E2E benchmarks (Tier 3).
-- **`fastmut` (`cogain-mutate` v2)** (`.agent/tools/fastmut/`): single-file C# mutation testing (unit & Testcontainers) via multi-gen EnC (`MetadataUpdater.ApplyUpdate`), direct xUnit v2 runner, dirty-table Postgres reset, incremental coverage.
+- **`fastmut` (`cogain-mutate` v2)** (`.agent/tools/fastmut/`, gated in `R1` for `tester`/`maintainer`): single-file C# mutation testing (unit & Testcontainers) via multi-gen EnC (`MetadataUpdater.ApplyUpdate`), direct xUnit v2 runner, dirty-table Postgres reset, `--filter`, `--since` three-dot merge-base (skipping deletion-only hunks, writing `no_diff` JSON), 4s init-phase heartbeats, `CompileFiles` timestamp stamping, and early line filtering.
 - **TLA+ Specs** (`.agent/specs/`):
   - `SessionLifecycleAndDominance.tla` (lock safety, scope dominance, todo serializability).
   - `TestConeAndFeedbackSerializability.tla` (test-cone validity, TOCTOU manifest safety, feedback serializability; checked via `cogain-fast check spec`).

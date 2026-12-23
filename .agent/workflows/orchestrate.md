@@ -18,7 +18,7 @@ Chỉ dùng cho tác vụ liên miền, rủi ro cao, song song hoặc bàn giao
 0. **Thiết kế UI-UX (`ui-designer`, có điều kiện)**: chỉ khi màn nằm ngoài 9 archetype (`archetype-exemplars.json`), tái thiết kế lớn, hoặc hội đồng `architect` yêu cầu -> xuất `.planning/design/<feature>-ui-spec.md` trước bước `tester`/`frontend-specialist`; màn chuẩn bỏ qua.
 1. **Đặc tả & Test Độc Lập (`tester`)**: Main giao `tester` (dùng **Phiếu Săn Lỗi 5 Trục** và đặc tả, không suy từ thân cài đặt) viết/cập nhật test đỏ hoặc chạy kiểm định `ui-probe.cjs` (stub trước bằng `NotImplementedException` nếu API mới chưa có).
 2. **Triển khai (`backend-specialist` / `frontend-specialist`)**: Cài đặt mã sản phẩm thỏa mãn hợp đồng & bất biến; test do `tester` viết chỉ được đọc và chạy hẹp. Tranh chấp đặc tả: trả `test-spec-conflict` để Main phân xử (tối đa 2 vòng).
-3. **Kiểm chứng (`tester`)**: Chạy test nghiệm thu / `ui-probe.cjs` (chấm **3-Second Orientation + 7 trục Principal + PURE 1-2-3**, kèm video `session.webm` + `telemetry.json`) -> ghi `ProofRecord` (`TestRun` / `UiProbe`) vào `verify-proofs.jsonl`.
+3. **Kiểm chứng (`tester`)**: Chạy qua **Single Proof Producer** (`cogain-fast test-be|test-fe`, `ui-probe.cjs` -> `proof record-ui` với `ui-probe-policy.json` bắt `fatal_console_error`) và đối chiếu Charter v2 (`cogain-fast qa check-charter`). `ship proof-check` phân tầng `T0`/`T1`/`T2` (chế độ `warn`, `--hotfix-reason` ghi nợ `hotfix-qa-backfill`).
 
 ## 2. Sharding & Write-Freeze
 - **2 pha**: Chốt public contract/DTO dùng chung trước (Phase 0) -> fan-out `2-4` shard trên `allowed_paths` rời nhau (mỗi shard `<= 2-3` aggregate đơn giản hoặc 1 aggregate lớn / ~8-12 tệp) -> gom tệp đăng ký chung (`enums`, `ServiceExtensions`, i18n, router/index) về 1 owner tuần tự.

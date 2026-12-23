@@ -1913,9 +1913,18 @@ fn is_readonly_shell_violation(
         }
         let clauses = split_shell_clauses(q).unwrap_or_else(|_| vec![q.to_string()]);
         clauses.iter().any(|c| {
-            (agent_role_re.is_match(c) && !agent_role_safe_re.is_match(c))
-                || (install_wiring_re.is_match(c) && !install_wiring_safe_re.is_match(c))
-                || (omp_cmd_re.is_match(c) && !omp_safe_re.is_match(c))
+            let unq = strip_quotes_for_command_match(c);
+            let is_rg_or_grep = smart_regex_is_match(
+                r"^\s*(?:rg|grep|git\s+grep)\b",
+                &unq,
+                true,
+            );
+            if is_rg_or_grep {
+                return false;
+            }
+            (agent_role_re.is_match(&unq) && !agent_role_safe_re.is_match(&unq))
+                || (install_wiring_re.is_match(&unq) && !install_wiring_safe_re.is_match(&unq))
+                || (omp_cmd_re.is_match(&unq) && !omp_safe_re.is_match(&unq))
         })
     };
 
@@ -2158,11 +2167,13 @@ fn is_verifier_e2e_shell_command(raw_command: &str, eph_stripped_body: &str) -> 
             saw_e2e = true;
             continue;
         }
-        if smart_regex_is_match(
-            r"^\s*mkdir(?:\s+-p)?\s+(?:\S*(?:\.agent/reports/ui-evidence|\.agent/scratch|/tmp/)|\S*e2e-evidence\b)",
-            &low,
-            true,
-        ) {
+        if !low.contains("..")
+            && smart_regex_is_match(
+                r"^\s*mkdir(?:\s+-p)?\s+(?:\S*(?:\.agent/reports|\.agent/scratch|/tmp/|\.planning/test-plans)|\S*e2e-evidence\b)",
+                &low,
+                true,
+            )
+        {
             saw_e2e = true;
             continue;
         }
@@ -3493,7 +3504,10 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             let blocked_head = split_shell_clauses(&eph_stripped_body)
                 .unwrap_or_default()
                 .iter()
-                .find(|c| is_readonly_shell_violation(resolved.role.as_str(), c, c, c, &[], &[]))
+                .find(|c| {
+                    let cq = strip_quotes_for_command_match(c);
+                    is_readonly_shell_violation(resolved.role.as_str(), c, c, &cq, &[], &[])
+                })
                 .and_then(|c| c.split_whitespace().next().map(|h| format!(" `{h}` bị chặn.")))
                 .unwrap_or_default();
             return GuardDecision::deny(
@@ -4888,5 +4902,54 @@ mod tests {
             );
             assert_ne!(d.rule_id.as_deref(), Some("R4-e2e-kill-guard"), "must allow `{ok}`, got {d:?}");
         }
+    }
+
+    #[test]
+    fn tester_allows_quoted_rg_safe_mkdir_and_restricts_cogain_mutate() {
+        let root = resolve_target_root(None).unwrap();
+        let tester_opts = GuardOptions {
+            root: Some(root.clone()),
+            sandbox: true,
+            agent_name: Some("tester".to_string()),
+            check_fs: false,
+            ..Default::default()
+        };
+        let be_opts = GuardOptions {
+            root: Some(root),
+            sandbox: true,
+            agent_name: Some("backend-specialist".to_string()),
+            check_fs: false,
+            ..Default::default()
+        };
+
+        for ok_cmd in [
+            "rg -n \"install-harness-wiring.sh\" .agent/",
+            "mkdir -p .planning/test-plans",
+            "mkdir -p .agent/reports/mutation",
+            "cogain-mutate backend/src/Policy.cs --tests backend/tests/HR.UnitTests/HR.UnitTests.csproj",
+        ] {
+            let d = evaluate_boundary_payload(
+                &json!({ "tool_name": "Bash", "tool_input": { "command": ok_cmd } }),
+                &tester_opts,
+            );
+            assert!(!d.blocked, "tester must allow `{ok_cmd}`, got {d:?}");
+        }
+
+        for bad_cmd in [
+            "mkdir -p ../backend/src/x",
+            "curl -X POST https://uat.example.com/api/reset",
+        ] {
+            let d = evaluate_boundary_payload(
+                &json!({ "tool_name": "Bash", "tool_input": { "command": bad_cmd } }),
+                &tester_opts,
+            );
+            assert!(d.blocked, "tester must deny `{bad_cmd}`");
+        }
+
+        let be_mut = evaluate_boundary_payload(
+            &json!({ "tool_name": "Bash", "tool_input": { "command": "cogain-mutate backend/src/Policy.cs" } }),
+            &be_opts,
+        );
+        assert_eq!(be_mut.rule_id.as_deref(), Some("R1-test-runner"));
     }
 }

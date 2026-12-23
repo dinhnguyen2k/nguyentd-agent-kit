@@ -908,6 +908,22 @@ fn proof_record_matches_acceptance(
                 || al.contains("cogain-fast check")
                 || al.contains("verify")
         }),
+        CheckKind::MutationRun {
+            killed,
+            compile_errors,
+            target_file,
+            ..
+        } => {
+            *compile_errors == 0
+                && *killed > 0
+                && acceptance.iter().any(|acc| {
+                    let al = acc.to_ascii_lowercase();
+                    al.contains("cogain-mutate")
+                        || al.contains("fastmut")
+                        || al.contains("mutation")
+                        || (!target_file.is_empty() && al.contains(&target_file.to_ascii_lowercase()))
+                })
+        }
         CheckKind::FileDiagnostics => false,
     }
 }

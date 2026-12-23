@@ -1,6 +1,6 @@
 use crate::common::{
-    acquire_file_lock, lexically_normalize, now_ms, resolve_target_root, EXIT_FAIL,
-    EXIT_INVALID_ARGS, EXIT_OK,
+    acquire_file_lock, lexically_normalize, now_ms, resolve_target_root, sha256_hex, to_posix_rel,
+    EXIT_FAIL, EXIT_INVALID_ARGS, EXIT_OK,
 };
 use crate::shell_accel::{
     cached_local_toolchain_digest, cached_runtime_versions, compute_restore_stamp_in_process,
@@ -1718,8 +1718,136 @@ pub(crate) fn test_dll_path(csproj: &Path, text: &str) -> PathBuf {
 }
 
 const TEST_BE_USAGE: &str = "Usage: cogain-fast test-be <TestProject.csproj|ShortName> [--filter <expr>] [--no-build] [--include-slow]\n  --filter <expr>   Biểu thức TestCaseFilter của VSTest (vd: FullyQualifiedName~Foo)\n  --no-build        Bỏ qua build, chạy DLL hiện có\n  --include-slow    Không loại suite MasterDataImport/Benchmarks của Excel.UnitTests";
+const TEST_FE_USAGE: &str = "Usage: cogain-fast test-fe <app> [path_or_filter...] [--root <dir>]\n  Chạy Vitest với --reporter=json, từ chối PASS nếu total == 0, và ghi TestRun vào verify-proofs.jsonl.";
 
-/// Build (tùy chọn) rồi chạy 1 test project qua `dotnet vstest` trên DLL đã biên dịch, không qua `dotnet test` (tránh MSBuild evaluate lại).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestRunCounts {
+    pub total: u64,
+    pub executed: u64,
+    pub passed: u64,
+    pub failed: u64,
+    pub skipped: u64,
+}
+
+fn extract_xml_attr_u64(tag: &str, attr: &str) -> Option<u64> {
+    let needle = format!(r#"{attr}=""#);
+    let start = tag.find(&needle)? + needle.len();
+    let end = tag[start..].find('"')? + start;
+    tag[start..end].parse::<u64>().ok()
+}
+
+pub fn parse_trx_counts(xml: &str) -> Option<TestRunCounts> {
+    let start = xml.find("<Counters")?;
+    let rest = &xml[start..];
+    let end = rest.find("/>").or_else(|| rest.find('>'))?;
+    let tag = &rest[..end];
+    let total = extract_xml_attr_u64(tag, "total")?;
+    let executed = extract_xml_attr_u64(tag, "executed").unwrap_or(total);
+    let passed = extract_xml_attr_u64(tag, "passed").unwrap_or(0);
+    let failed = extract_xml_attr_u64(tag, "failed").unwrap_or(0);
+    let skipped = total.saturating_sub(executed);
+    Some(TestRunCounts {
+        total,
+        executed,
+        passed,
+        failed,
+        skipped,
+    })
+}
+
+pub fn parse_vitest_json_counts(json_text: &str) -> Option<TestRunCounts> {
+    let val: serde_json::Value = serde_json::from_str(json_text).ok()?;
+    let total = val.get("numTotalTests")?.as_u64()?;
+    let passed = val.get("numPassedTests").and_then(|v| v.as_u64()).unwrap_or(0);
+    let failed = val.get("numFailedTests").and_then(|v| v.as_u64()).unwrap_or(0);
+    let pending = val
+        .get("numPendingTests")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let todo = val
+        .get("numTodoTests")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let skipped = pending + todo;
+    let executed = passed + failed;
+    Some(TestRunCounts {
+        total,
+        executed,
+        passed,
+        failed,
+        skipped,
+    })
+}
+
+pub fn hash_test_dir_sha256(root: &Path, dir: &Path) -> String {
+    let mut entries: Vec<(String, String)> = Vec::new();
+    fn walk_hash(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if matches!(name, "bin" | "obj" | "node_modules" | ".git" | "dist") {
+                continue;
+            }
+            if p.is_dir() {
+                walk_hash(root, &p, out);
+                continue;
+            }
+            let low = name.to_ascii_lowercase();
+            if !(low.ends_with(".cs")
+                || low.ends_with(".ts")
+                || low.ends_with(".tsx")
+                || low.ends_with(".js")
+                || low.ends_with(".mjs"))
+            {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&p) {
+                let rel = to_posix_rel(root, &p);
+                out.push((rel, sha256_hex(&bytes)));
+            }
+        }
+    }
+    walk_hash(root, dir, &mut entries);
+    entries.sort();
+    let mut combined = String::new();
+    for (rel, h) in entries {
+        combined.push_str(&rel);
+        combined.push(':');
+        combined.push_str(&h);
+        combined.push('\n');
+    }
+    sha256_hex(combined.as_bytes())
+}
+
+fn record_verified_test_run_proof(
+    root: &Path,
+    command_str: &str,
+    target: &str,
+    counts: TestRunCounts,
+    toolchain_digest: &str,
+    test_tree_sha256: String,
+    scope_prefix: &str,
+) {
+    let rec = ProofRecord::passed(
+        root,
+        CheckKind::TestRun {
+            command: command_str.to_string(),
+            exit_code: 0,
+            total_tests: counts.total,
+            test_tree_sha256,
+        },
+        target,
+        toolchain_digest,
+        BTreeMap::new(),
+        vec![scope_prefix.to_string()],
+    );
+    if let Err(e) = append_proof_record(root, &rec) {
+        eprintln!("⚠️ Không ghi được TestRun proof vào ProofLedger: {e}");
+    }
+}
+
+/// Build (tùy chọn) rồi chạy 1 test project qua `dotnet vstest` trên DLL đã biên dịch (kèm TRX reporter để xác thực total > 0 và ghi ProofLedger).
 pub fn run_test_be(args: &[String]) -> i32 {
     let mut target: Option<String> = None;
     let mut filter: Option<String> = None;
@@ -1797,17 +1925,168 @@ pub fn run_test_be(args: &[String]) -> i32 {
         return EXIT_FAIL;
     }
     let assembly = dll.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
-    let filter = compose_test_filter(filter.as_deref(), &assembly, include_slow);
+    let filter_expr = compose_test_filter(filter.as_deref(), &assembly, include_slow);
+
+    let tmp_dir = env::temp_dir().join(format!("cogain-test-be-{}-{}", std::process::id(), now_ms()));
+    let _ = fs::create_dir_all(&tmp_dir);
+    let trx_path = tmp_dir.join("result.trx");
 
     let mut cmd = Command::new("dotnet");
-    cmd.arg("vstest").arg(&dll).env("DOTNET_NOLOGO", "1").current_dir(&root);
-    if let Some(f) = filter {
+    cmd.arg("vstest")
+        .arg(&dll)
+        .arg(format!("--ResultsDirectory:{}", tmp_dir.display()))
+        .arg("--logger:trx;LogFileName=result.trx")
+        .env("DOTNET_NOLOGO", "1")
+        .current_dir(&root);
+    if let Some(ref f) = filter_expr {
         cmd.arg(format!("--TestCaseFilter:{f}"));
     }
-    match cmd.status() {
-        Ok(s) if s.success() => EXIT_OK,
-        _ => EXIT_FAIL,
+    let status = cmd.status();
+    let counts = fs::read_to_string(&trx_path).ok().and_then(|x| parse_trx_counts(&x));
+    let _ = fs::remove_dir_all(&tmp_dir);
+
+    let ok = matches!(status, Ok(s) if s.success());
+    if !ok {
+        return EXIT_FAIL;
     }
+    let Some(counts) = counts else {
+        eprintln!("❌ test-be: không đọc được kết quả TRX hợp lệ từ vstest");
+        return EXIT_FAIL;
+    };
+    if counts.total == 0 || counts.executed == 0 {
+        eprintln!(
+            "❌ test-be: 0 test được chạy (total={}, executed={}) — từ chối ghi PASS!",
+            counts.total, counts.executed
+        );
+        return EXIT_FAIL;
+    }
+    if counts.failed > 0 {
+        eprintln!("❌ test-be: {} test thất bại trên tổng {}", counts.failed, counts.total);
+        return EXIT_FAIL;
+    }
+
+    let proj_dir = csproj.parent().unwrap_or(&root);
+    let scope_prefix = to_posix_rel(&root, proj_dir);
+    let test_tree_sha = hash_test_dir_sha256(&root, proj_dir);
+    let cmd_str = match filter_expr {
+        Some(ref f) => format!("cogain-fast test-be {assembly} --filter {f}"),
+        None => format!("cogain-fast test-be {assembly}"),
+    };
+    record_verified_test_run_proof(
+        &root,
+        &cmd_str,
+        &assembly,
+        counts,
+        "vstest-trx",
+        test_tree_sha,
+        &scope_prefix,
+    );
+    println!(
+        "✓ test-be PASS: {} (total={}, executed={}, passed={}, skipped={})",
+        assembly, counts.total, counts.executed, counts.passed, counts.skipped
+    );
+    EXIT_OK
+}
+
+/// Chạy Vitest cho 1 ứng dụng FE với JSON reporter, từ chối PASS nếu total == 0, và ghi `TestRun` vào `verify-proofs.jsonl`.
+pub fn run_test_fe(args: &[String]) -> i32 {
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("{TEST_FE_USAGE}");
+        return EXIT_OK;
+    }
+    let mut app: Option<String> = None;
+    let mut root_override: Option<String> = None;
+    let mut extra: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--root" if i + 1 < args.len() => {
+                root_override = Some(args[i + 1].clone());
+                i += 2;
+            }
+            other if app.is_none() && !other.starts_with('-') => {
+                app = Some(other.to_string());
+                i += 1;
+            }
+            other => {
+                extra.push(other.to_string());
+                i += 1;
+            }
+        }
+    }
+    let Some(app) = app else {
+        eprintln!("❌ test-fe: thiếu tên app (vd: bizdoc, hrm, crm)\n{TEST_FE_USAGE}");
+        return EXIT_INVALID_ARGS;
+    };
+    let root = match resolve_target_root(root_override.as_deref()) {
+        Ok(r) => r,
+        Err((m, c)) => {
+            eprintln!("❌ {m}");
+            return c;
+        }
+    };
+    let app_dir = root.join("frontend").join(&app);
+    if !app_dir.is_dir() {
+        eprintln!("❌ test-fe: không tìm thấy thư mục {}", app_dir.display());
+        return EXIT_FAIL;
+    }
+
+    let tmp_dir = env::temp_dir().join(format!("cogain-test-fe-{}-{}", std::process::id(), now_ms()));
+    let _ = fs::create_dir_all(&tmp_dir);
+    let out_json = tmp_dir.join("vitest-report.json");
+
+    let mut cmd = Command::new("pnpm");
+    cmd.args(["exec", "vitest", "run", "--reporter=json"])
+        .arg(format!("--outputFile={}", out_json.display()))
+        .args(&extra)
+        .current_dir(&app_dir);
+    let status = cmd.status();
+    let counts = fs::read_to_string(&out_json).ok().and_then(|j| parse_vitest_json_counts(&j));
+    let _ = fs::remove_dir_all(&tmp_dir);
+
+    let ok = matches!(status, Ok(s) if s.success());
+    if !ok {
+        eprintln!("❌ test-fe: Vitest trả lỗi cho app `{app}`");
+        return EXIT_FAIL;
+    }
+    let Some(counts) = counts else {
+        eprintln!("❌ test-fe: không đọc được báo cáo JSON từ Vitest");
+        return EXIT_FAIL;
+    };
+    if counts.total == 0 || counts.executed == 0 {
+        eprintln!(
+            "❌ test-fe: 0 test được chạy (total={}, executed={}) — từ chối ghi PASS!",
+            counts.total, counts.executed
+        );
+        return EXIT_FAIL;
+    }
+    if counts.failed > 0 {
+        eprintln!("❌ test-fe: {} test thất bại trên tổng {}", counts.failed, counts.total);
+        return EXIT_FAIL;
+    }
+
+    let test_dir = app_dir.join("src");
+    let scope_prefix = format!("frontend/{app}");
+    let test_tree_sha = hash_test_dir_sha256(&root, if test_dir.is_dir() { &test_dir } else { &app_dir });
+    let cmd_str = if extra.is_empty() {
+        format!("cogain-fast test-fe {app}")
+    } else {
+        format!("cogain-fast test-fe {app} {}", extra.join(" "))
+    };
+    record_verified_test_run_proof(
+        &root,
+        &cmd_str,
+        &scope_prefix,
+        counts,
+        "vitest-json",
+        test_tree_sha,
+        &scope_prefix,
+    );
+    println!(
+        "✓ test-fe PASS: {} (total={}, executed={}, passed={}, failed={}, skipped={})",
+        app, counts.total, counts.executed, counts.passed, counts.failed, counts.skipped
+    );
+    EXIT_OK
 }
 
 #[cfg(test)]
@@ -1961,5 +2240,38 @@ mod tests {
         // Verify grandchild is gone (ESRCH)
         let alive = unsafe { kill(grandchild_pid, 0) == 0 };
         assert!(!alive, "Grandchild process {grandchild_pid} leaked after kill_process_group");
+    }
+
+    #[test]
+    fn inv_trx_and_vitest_json_parsers_extract_real_counts_and_reject_zero() {
+        let trx_ok = r#"<TestRun><ResultSummary><Counters total="12" executed="10" passed="10" failed="0" error="0" /></ResultSummary></TestRun>"#;
+        assert_eq!(
+            parse_trx_counts(trx_ok),
+            Some(TestRunCounts {
+                total: 12,
+                executed: 10,
+                passed: 10,
+                failed: 0,
+                skipped: 2,
+            })
+        );
+        let trx_zero = r#"<TestRun><ResultSummary><Counters total="0" executed="0" passed="0" failed="0" /></ResultSummary></TestRun>"#;
+        assert_eq!(parse_trx_counts(trx_zero).map(|c| c.total), Some(0));
+        assert!(parse_trx_counts("<TestRun />").is_none());
+
+        let vitest_ok = r#"{"numTotalTests":8,"numPassedTests":7,"numFailedTests":0,"numPendingTests":1,"numTodoTests":0}"#;
+        assert_eq!(
+            parse_vitest_json_counts(vitest_ok),
+            Some(TestRunCounts {
+                total: 8,
+                executed: 7,
+                passed: 7,
+                failed: 0,
+                skipped: 1,
+            })
+        );
+        let vitest_zero = r#"{"numTotalTests":0,"numPassedTests":0,"numFailedTests":0}"#;
+        assert_eq!(parse_vitest_json_counts(vitest_zero).map(|c| c.total), Some(0));
+        assert!(parse_vitest_json_counts("not json").is_none());
     }
 }

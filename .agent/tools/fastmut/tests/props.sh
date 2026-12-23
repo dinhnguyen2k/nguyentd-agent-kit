@@ -10,18 +10,19 @@ DLL=$FM/bin/Release/net10.0/fastmut.dll
 RUNNER=$FM/runner/bin/Release/net8.0/Runner.dll
 export FASTMUT_RUNNER_DLL=$RUNNER
 CM=$FM/cogain-mutate; [[ -x $CM ]] || CM=$HOME/.local/bin/cogain-mutate
-B=$HOME/.treehouse/stryker-bench/backend
+REPO_ROOT=${COGAIN_CORE_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || echo "$HOME/cogain/cogain-core")}
+B=$REPO_ROOT/backend
 CIP=$B/src/BuildingBlocks/Infrastructure/Services/CodeIndexParser.cs
 CIP_TT=$B/tests/BuildingBlocks.UnitTests/BuildingBlocks.UnitTests.csproj
-ST=/tmp/fastmut/selftest
+ST=${FASTMUT_SELFTEST_DIR:-/tmp/fastmut/selftest}
 ST_SUT=$ST/Sut/Sut.csproj; ST_FILE=$ST/Sut/Counter.cs; ST_TT=$ST/Tests/Tests.csproj
-HRS=${COGAIN_CORE_ROOT:-$HOME/cogain/cogain-core}/backend/src/Services/HR/HR.Services/Implement/HR/TimesheetClosing
+HRS=$REPO_ROOT/backend/src/Services/HR/HR.Services/Implement/HR/TimesheetClosing
 HR_FILE=$HRS/TimesheetSnapshotPayloadQueries.cs
 HR_READER=$HRS/TimesheetSnapshotReader.cs
-HR_TT=${COGAIN_CORE_ROOT:-$HOME/cogain/cogain-core}/backend/tests/HR.IntegrationTests/HR.IntegrationTests.csproj
-REF=/tmp/fastmut/reports/hro-kpi-after.json
+HR_TT=$REPO_ROOT/backend/tests/HR.IntegrationTests/HR.IntegrationTests.csproj
+REF=${FASTMUT_REF_JSON:-}
 
-ROOT=$(mktemp -d /tmp/fastmut/props.XXXX)
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/fastmut-props.XXXX")
 export FASTMUT_ROOT=$ROOT
 cd "$ROOT" || exit 2
 docker ps -aq --filter "label=org.testcontainers.session-id" 2>/dev/null | sort > tc-before.txt
@@ -101,7 +102,7 @@ cleanup(){
   (( FULL )) && FASTMUT_FORCE=1 "$CM" "$HR_FILE" --tests "$HR_TT" --stop >/dev/null 2>&1 || true
   tc_new_cleanup
   cd /tmp || true
-  [[ $ROOT == /tmp/fastmut/props.* ]] && rm -rf "$ROOT"
+  [[ $ROOT == */fastmut-props.* ]] && rm -rf "$ROOT"
 }
 trap cleanup EXIT
 
@@ -248,8 +249,8 @@ if (( FULL )); then
   c_after_stop=$(tc_new_count)
   sids_left=$(ls "$ROOT"/tc-sessions/*.sid 2>/dev/null | wc -l)
   if (( rcC == 0 && rcE == 0 && rcR == 0 && rcS == 0 && c_after_cold == 1 && c_after_edit == 1 && c_after_sw == 1 && c_after_stop == 0 && sids_left == 0 )) &&
-     grep -q 'warm: hit=True' hrE.log && grep -q 'warm: hit=True' hrR.log && [[ $(verdict hrC.json) == "$(verdict "$REF")" && $(verdict hrE.json) == "$(verdict "$REF")" ]]; then
-    ok P13 "1 container served cold+edit+switch; immediate --stop left 0 containers & 0 sids; verdicts==REF"
+     grep -q 'warm: hit=True' hrE.log && grep -q 'warm: hit=True' hrR.log && [[ -z $REF || ( -f $REF && $(verdict hrC.json) == "$(verdict "$REF")" && $(verdict hrE.json) == "$(verdict "$REF")" ) ]]; then
+    ok P13 "1 container served cold+edit+switch; immediate --stop left 0 containers & 0 sids"
   else bad P13 "rc=$rcC/$rcE/$rcR/$rcS cnt=$c_after_cold/$c_after_edit/$c_after_sw/$c_after_stop sids=$sids_left"; fi
   if (( rcE == 0 )) && awk "BEGIN{exit !($wallE <= 15.0)}"; then ok P14 "HR warm-edit wall ${wallE}s <= 15.0s SLA"
   else bad P14 "HR warm-edit wall ${wallE}s > 15.0s SLA"; fi

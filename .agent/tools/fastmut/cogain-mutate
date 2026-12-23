@@ -10,7 +10,7 @@ export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
 
 usage() {
   cat <<'EOF'
-Usage: cogain-mutate <path/to/File.cs> [--tests <tests.csproj>] [--json <out.json>]
+Usage: cogain-mutate <path/to/File.cs> [--tests <tests.csproj>] [--filter <substr>] [--json <out.json>]
                      [--build] [--no-daemon] [--full-coverage] [--isolate] [--no-result-cache]
                      [--since <ref>] [--source-override <file.cs>] [--stop [--force]] [--resolve-only] [-h]
 Exit: 0 OK; 1 lỗi build/fastmut; 2 lỗi đầu vào; 3 test DLL cũ (--build); 130 bị hủy.
@@ -43,10 +43,13 @@ resolve_tests() {
 }
 changed_lines() {
   if ! git -C "$ROOT" ls-files --error-unmatch -- "$2" >/dev/null 2>&1; then awk 'END{print "1-" NR}' "$3"; return 0; fi
-  local patch; patch=$(git -C "$ROOT" diff -U0 "$1" -- "$2") || die "git diff $1 thất bại" 1
-  awk '/^@@/{split($3,p,",");c=substr(p[1],2)+0;d=(p[2]=="")?1:p[2]+0;if(c<1)c=1;hi=d==0?c:c+d-1;out=out (out==""?"":",") c "-" hi}END{print out}' <<< "$patch"
+  local mb patch
+  mb=$(git -C "$ROOT" merge-base "$1" HEAD 2>/dev/null) || die "git merge-base $1 HEAD thất bại" 1
+  patch=$(git -C "$ROOT" diff -U0 "$mb" -- "$2") || die "git diff $mb thất bại" 1
+  awk '/^@@/{split($3,p,",");c=substr(p[1],2)+0;d=(p[2]=="")?1:p[2]+0;if(d==0)next;if(c<1)c=1;hi=c+d-1;out=out (out==""?"":",") c "-" hi}END{print out}' <<< "$patch"
 }
 ensure_deps() {
+  dotnet --list-sdks 2>/dev/null | grep -q '^10\.' || die "BLOCKER: env-fastmut | thiếu .NET 10 SDK (cần net10.0 để chạy fastmut)" 1
   [[ -d "$DOTNET_TOOLS/.store/dotnet-stryker/5.2.0" ]] || dotnet tool install dotnet-stryker --version 5.2.0 --tool-path "$DOTNET_TOOLS"
   if [[ ! -f $FASTMUT_DLL ]] || [[ -n $(find "$FASTMUT_DIR" -maxdepth 1 \( -name '*.cs' -o -name '*.csproj' \) -newer "$FASTMUT_DLL" -print -quit 2>/dev/null) ]]; then
     dotnet build "$FASTMUT_DIR/fastmut.csproj" -c Release -nodeReuse:false -v q
@@ -56,11 +59,12 @@ ensure_deps() {
   fi
 }
 main() {
-  local file="" tests_arg="" json="" build=0 no_daemon=0 full_cov=0 isolate=0 no_res=0 resolve_only=0 stop=0 force="" ov="" since="" lines="" rc=0
+  local file="" tests_arg="" filter="" json="" build=0 no_daemon=0 full_cov=0 isolate=0 no_res=0 resolve_only=0 stop=0 force="" ov="" since="" lines="" rc=0
   while (( $# > 0 )); do
     case "$1" in
       -h|--help) usage; exit 0 ;;
       --tests) [[ $# -ge 2 ]] || die "thiếu --tests"; tests_arg=$2; shift 2 ;;
+      --filter) [[ $# -ge 2 ]] || die "thiếu --filter"; filter=$2; shift 2 ;;
       --json) [[ $# -ge 2 ]] || die "thiếu --json"; json=$2; shift 2 ;;
       --build) build=1; shift ;; --no-daemon) no_daemon=1; shift ;; --full-coverage) full_cov=1; shift ;;
       --isolate) isolate=1; shift ;; --no-result-cache) no_res=1; shift ;; --stop) stop=1; shift ;;
@@ -99,13 +103,24 @@ main() {
     dotnet build "$TESTS" -nodeReuse:false -v q || die "build test project thất bại" 1
   fi
   mkdir -p "$WORK_DIR/reports"; ( flock 9; ensure_deps ) 9>"$WORK_DIR/build.lock"
-  if [[ -n $since ]]; then lines=$(changed_lines "$since" "${abs#"$ROOT"/}" "$abs"); [[ -n $lines ]] || { echo "cogain-mutate: không có dòng nào đổi so với $since trong $abs" >&2; exit 0; }; fi
+  if [[ -n $since ]]; then
+    lines=$(changed_lines "$since" "${abs#"$ROOT"/}" "$abs")
+    if [[ -z $lines ]]; then
+      if [[ -n $json ]]; then
+        mkdir -p "$(dirname "$json")"; json=$(realpath -m -- "$json")
+        printf '{"status":"no_diff","mutation_score":null,"killed":0,"survived":0,"compile_errors":0}\n' > "$json"
+        echo "report: $json"
+      fi
+      echo "cogain-mutate: không có dòng nào đổi so với $since trong $abs" >&2; exit 0
+    fi
+  fi
   [[ -n $json ]] || json="$WORK_DIR/reports/$(basename "$abs" .cs)-$(date +%Y%m%d-%H%M%S).json"
   mkdir -p "$(dirname "$json")"; json=$(realpath -m -- "$json")
   local -a fm_args=("$sut" "$abs" "$TESTS" --json "$json")
   [[ -n $ov ]] && { [[ -f $ov ]] || die "tệp --source-override không tồn tại: $ov"; fm_args+=(--source-override "$abs=$(realpath -- "$ov")"); }
   (( no_daemon )) && fm_args+=(--no-daemon); (( full_cov )) && fm_args+=(--full-coverage)
   (( isolate )) && fm_args+=(--isolate); (( no_res )) && fm_args+=(--no-result-cache)
+  [[ -n $filter ]] && fm_args+=(--filter "$filter")
   [[ -n $lines ]] && fm_args+=(--lines "$lines")
   dotnet "$FASTMUT_DLL" "${fm_args[@]}" || rc=$?
   (( rc == 0 )) && echo "report: $json"; exit "$rc"

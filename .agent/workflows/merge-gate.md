@@ -23,7 +23,7 @@ Không tự động chặn hay tự động chạy sau mỗi task viết code th
    - *Robustness & Edge Cases*: An toàn cả Happy Path, Edge Cases, Failure Cases?
    - *Certification*: Đạt Zero-Tolerance (không Blocker/Critical) để merge?
 3. **Xử lý finding (nếu có quyền sửa)**: Nếu phát hiện lỗi trong phạm vi task đang mở và user cho phép sửa, điều phối specialist sở hữu sửa trực tiếp; nếu chỉ được yêu cầu review (`READ-ONLY INTENT`), trả danh sách finding kèm `<file>:<line>` và kịch bản hỏng cụ thể.
-4. **Kiểm tra CI Parity (chỉ khi user yêu cầu rõ tên hành động)**:
+4. **Kiểm tra bằng chứng T0/T1/T2 & CI Parity**: chạy `cogain-fast ship proof-check` (chế độ `warn`: báo thiếu `TestRun`/`UiProbe`/Charter v2 cho `T1`/`T2`, comment-only -> `T0`, hỗ trợ `--hotfix-reason`). Khi user yêu cầu rõ kiểm tra CI đầy đủ, chạy:
    ```bash
    bash .agent/scripts/ci-parity.sh
    ```

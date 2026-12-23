@@ -175,21 +175,21 @@ internal static class Program
     {
         var pos = new List<string>();
         for (var i = 0; i < args.Length; i++)
-            switch (args[i]) { case "--json": case "--repeat": case "--rollback": case "--source-override": case "--lines": i++; break; case "--full-coverage": case "--no-daemon": case "--isolate": case "--no-result-cache": break; default: pos.Add(args[i]); break; }
+            switch (args[i]) { case "--json": case "--repeat": case "--rollback": case "--source-override": case "--lines": case "--filter": i++; break; case "--full-coverage": case "--no-daemon": case "--isolate": case "--no-result-cache": break; default: pos.Add(args[i]); break; }
         return pos;
     }
 
     internal static int Execute(string[] args, RunContext ctx)
     {
-        var pos = new List<string>(); string jsonOut = null, rbMode = "semantic";
+        var pos = new List<string>(); string jsonOut = null, rbMode = "semantic", filter = "";
         bool fullCov = false, noRes = false, isolate = false; int repeat = 1;
         List<(int Lo, int Hi)> lines = null; var overrides = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 0; i < args.Length; i++)
             switch (args[i])
             {
                 case "--json": jsonOut = args[++i]; break; case "--repeat": repeat = int.Parse(args[++i]); break;
-                case "--rollback": rbMode = args[++i]; break; case "--full-coverage": fullCov = true; break;
-                case "--no-result-cache": noRes = true; break; case "--isolate": isolate = true; break;
+                case "--rollback": rbMode = args[++i]; break; case "--filter": filter = args[++i]; break;
+                case "--full-coverage": fullCov = true; break; case "--no-result-cache": noRes = true; break; case "--isolate": isolate = true; break;
                 case "--lines": lines = args[++i].Split(',').Select(p => p.Split('-')).Select(x => (int.Parse(x[0]), int.Parse(x[^1]))).ToList(); break;
                 case "--source-override": var sp = args[++i]; var eq = sp.IndexOf('='); overrides[Path.GetFullPath(sp[..eq])] = File.ReadAllText(sp[(eq + 1)..]); break;
                 default: pos.Add(args[i]); break;
@@ -207,7 +207,7 @@ internal static class Program
             for (var i = 0; i < repeat; i++)
             {
                 ctx.Cancel.ThrowIfCancellationRequested();
-                var r = RunOnce(ses, Path.GetFullPath(pos[0]), pos[1].Replace('\\', '/'), Path.GetFullPath(pos[2]), rbMode, cfg, fullCov, noRes, isolate, lines, overrides, ctx);
+                var r = RunOnce(ses, Path.GetFullPath(pos[0]), pos[1].Replace('\\', '/'), Path.GetFullPath(pos[2]), rbMode, filter, cfg, fullCov, noRes, isolate, lines, overrides, ctx);
                 runs.Add(r);
                 int C(string s) => r.Counts.GetValueOrDefault(s);
                 ctx.Out.WriteLine($"run {i + 1}: mutants={r.Rows.Count} killed={C("Killed")} timeout={C("Timeout")} survived={C("Survived")} nocoverage={C("NoCoverage")} compileError={C("CompileError")} rollbackRounds={r.RollbackRounds} emits={r.Emits} score={r.Score:F1}%");
@@ -224,10 +224,12 @@ internal static class Program
         finally { if (ctx.Session is null) ses.Dispose(); }
     }
 
-    private static RunResult RunOnce(ProjectSession ses, string sutProj, string fileArg, string testProj, string rbMode, Settings cfg,
+    private static RunResult RunOnce(ProjectSession ses, string sutProj, string fileArg, string testProj, string rbMode, string filter, Settings cfg,
         bool fullCov, bool noRes, bool isolate, List<(int Lo, int Hi)> lineFilter, Dictionary<string, string> overrides, RunContext ctx)
     {
         var totalSw = Stopwatch.StartNew(); var sw = Stopwatch.StartNew(); var ph = new Dictionary<string, double>();
+        var stage = "meta";
+        using var hb = new Timer(_ => { var s = Volatile.Read(ref stage); if (s != "mutants") ctx.Err.WriteLine($"[fastmut] đang xử lý pha {s} ({Dur(totalSw.Elapsed.TotalSeconds)})..."); }, null, 4000, 4000);
         var sutDir = Path.GetDirectoryName(sutProj)!;
         var msbKey = Hash($"{ProjStamp(sutProj)}|{ProjStamp(testProj)}");
         if (ses.MsbKey != msbKey) LoadMeta(ses, sutProj, sutDir, testProj, msbKey);
@@ -239,9 +241,10 @@ internal static class Program
 
         var diskTexts = ReadCached(ses, overrides);
         ph["parseAll"] = Lap(sw);
-        var optsKey = Hash($"{ses.AsmName}|{string.Join(",", ses.Parse.PreprocessorSymbolNames)}|{ses.Parse.LanguageVersion}|{ses.Copts.NullableContextOptions}|{ses.Copts.AllowUnsafe}|{string.Join(";", ses.RefPaths.Select(Stamp))}|{string.Join(";", ses.AnalyzerPaths.Select(Stamp))}|{string.Join(";", ses.ResourceFiles.Select(r => r.Logical + "=" + Stamp(r.Path)))}|{string.Join(";", ses.CompileFiles)}");
+        var optsKey = Hash($"{ses.AsmName}|{string.Join(",", ses.Parse.PreprocessorSymbolNames)}|{ses.Parse.LanguageVersion}|{ses.Copts.NullableContextOptions}|{ses.Copts.AllowUnsafe}|{string.Join(";", ses.RefPaths.Select(Stamp))}|{string.Join(";", ses.AnalyzerPaths.Select(Stamp))}|{string.Join(";", ses.ResourceFiles.Select(r => r.Logical + "=" + Stamp(r.Path)))}|{string.Join(";", ses.CompileFiles.Select(Stamp))}|{filter}");
         if (ses.MetaKey != optsKey || ses.Gen0Comp is null)
         {
+            Volatile.Write(ref stage, "base");
             ses.DropEnc(); ses.MetaKey = optsKey;
             LoadOrBuildBase(ses, diskTexts, ph, sw);
             ctx.Err.WriteLine($"[{totalSw.Elapsed.TotalSeconds,6:F2}s] base ready: {ses.CompileFiles.Count} sources, {ses.RefPaths.Count} refs, target {target}");
@@ -267,7 +270,7 @@ internal static class Program
         ph["parseTarget"] = Lap(sw);
 
         var apiHash = ApiFingerprint(parsed);
-        var resFile = Path.Combine(CacheRoot, "result", Hash($"{optsKey}|{binStamp}|{cfg.Server}|{dbReset}|{isolate}|{rbMode}|{cfg.RunnerDll}|{target}|{targetText}|{string.Join(",", lineFilter?.Select(x => $"{x.Lo}-{x.Hi}") ?? [])}") + ".json");
+        var resFile = Path.Combine(CacheRoot, "result", Hash($"{optsKey}|{binStamp}|{cfg.Server}|{dbReset}|{isolate}|{rbMode}|{cfg.RunnerDll}|{target}|{targetText}|{filter}|{string.Join(",", lineFilter?.Select(x => $"{x.Lo}-{x.Hi}") ?? [])}") + ".json");
         if (!noRes && !fullCov && File.Exists(resFile))
         { ctx.Err.WriteLine("[fastmut] kết quả không đổi: dùng lại"); return JsonSerializer.Deserialize<RunResult>(File.ReadAllText(resFile), CacheJson)!; }
 
@@ -280,8 +283,11 @@ internal static class Program
         var orch = new CsharpMutantOrchestrator(new MutantPlacer(inj), null, new StrykerOptions { OptimizationMode = OptimizationModes.CoverageBasedTest | OptimizationModes.CaptureCoveragePerTest, MutationLevel = MutationLevel.Standard });
         var rawMut = orch.Mutate(parsed, compBase.ReplaceSyntaxTree(origTree, parsed).GetSemanticModel(parsed));
         var mutants = orch.GetLatestMutantBatch().ToList();
+        var lineKeep = lineFilter is null ? null : mutants.Where(m => InLines(m.Mutation.OriginalNode.GetLocation(), lineFilter)).Select(m => m.Id).ToHashSet();
+        if (lineKeep is { Count: 0 }) { ph["mutate"] = Lap(sw); ph["total"] = totalSw.Elapsed.TotalMilliseconds; return new RunResult { Mode = "line-filter", Phases = ph }; }
         var probed = rawMut.WithRootAndOptions(new ProbeRewriter(inj.HelperNamespace).Visit(rawMut.GetRoot()), rawMut.Options);
         ph["mutate"] = Lap(sw);
+        Volatile.Write(ref stage, "rollback");
 
         var content = new Content(compBase.ReplaceSyntaxTree(origTree, probed));
         var rb = new CSharpRollbackProcess(); int rbRounds = 0, emits = 0; double rbMs = 0, emitMs = 0; var rolledBack = new HashSet<int>();
@@ -321,15 +327,18 @@ internal static class Program
         }
         ph["shadow"] = Lap(sw);
 
+        Volatile.Write(ref stage, "discovery");
         var rsw2 = Stopwatch.StartNew();
         var runner = warmHit ? ses.Live! : StartRunner(ses);
         ph["runnerStart"] = warmHit ? 0 : Lap(rsw2);
         var cases = warmHit ? ses.Cases : LoadRunner(runner, ses);
+        if (!string.IsNullOrEmpty(filter)) { cases = cases.Where(c => $"{c.Cls}.{c.Name}".Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList(); if (cases.Count == 0) throw new InvalidOperationException($"no tests matched --filter '{filter}'"); }
         ph["discovery"] = warmHit ? 0 : Lap(rsw2);
         if (delta is not null) { runner.Call(new { op = "apply", md = Convert.ToBase64String(delta.Md), il = Convert.ToBase64String(delta.Il), pdb = Convert.ToBase64String(delta.Pdb) }, 60_000, ctx.Cancel); ses.ActiveMutatedTarget = target; }
         if (useServer) { ses.Live = runner; ses.Cases = cases; ses.EncMode = true; ses.DbReset = dbReset; }
 
-        var coverFile = Path.Combine(CacheRoot, "cover", Hash($"{optsKey}|{binStamp}|{target}|{dbReset}") + ".json");
+        Volatile.Write(ref stage, "coverage");
+        var coverFile = Path.Combine(CacheRoot, "cover", Hash($"{optsKey}|{binStamp}|{target}|{dbReset}|{filter}") + ".json");
         var prior = !fullCov && File.Exists(coverFile) ? JsonSerializer.Deserialize<CoverCache>(File.ReadAllText(coverFile)) : null;
         var full = prior is null || prior.ApiHash != apiHash;
         var state = full ? new CoverCache(apiHash, cases.Select(c => new CoverTest(c.Id, c.Cls, 1, false, [], c.Name)).ToList()) : prior!;
@@ -381,7 +390,7 @@ internal static class Program
         var queue = new List<Item>();
         for (var i = 0; i < mutants.Count; i++)
         {
-            var m = mutants[i]; if (lineFilter is not null && !InLines(m.Mutation.OriginalNode.GetLocation(), lineFilter)) continue;
+            var m = mutants[i]; if (lineKeep is not null && !lineKeep.Contains(m.Id)) continue;
             var sp = m.Mutation.OriginalNode.Span;
             if (m.Mutation.Type.ToString() == "Block" && HasInnerMutant(byStart, starts, m.Id, sp.Start, sp.End)) rowsArr[i] = RowOf(i, "Ignored");
             else if (rolledBack.Contains(m.Id)) rowsArr[i] = RowOf(i, "CompileError");
@@ -400,6 +409,7 @@ internal static class Program
         if (cfg.MaxWorkers == 1 && queue.Count > 1) ctx.Err.WriteLine($"[fastmut] warning: FASTMUT_MAX_WORKERS=1, {queue.Count} mutants will run strictly one after another");
         ctx.Err.WriteLine($"[fastmut] workers={Math.Max(serverItems.Count > 0 ? 1 : 0, Math.Clamp((isoItems.Count + 7) / 8, 1, cfg.MaxWorkers))} (max {cfg.MaxWorkers})");
 
+        Volatile.Write(ref stage, "mutants");
         int queued = queue.Count, resolved = 0; double lastShown = -4.0; var progGate = new object(); var mutSw = Stopwatch.StartNew();
         void Resolve(Item it, string st)
         {

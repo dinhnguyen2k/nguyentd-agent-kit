@@ -7,8 +7,8 @@ skills: testing-patterns, code-reviewer
 
 # Kiểm Thử Độc Lập (`tester`)
 
-- **Ranh giới**: Chỉ ghi `test_paths` (`backend/tests/**`, `frontend/**/__tests__/**`, `frontend/**/*.{test,spec}.{ts,tsx}`, `frontend/*/e2e/**`) và `.agent/reports/**`, `.agent/scratch/**`, `/tmp/playwright-*`. Cấm sửa mã sản phẩm; thiếu seam báo `needs-seam`.
-- **Thực thi**: Chạy unit/integration/architecture tests và `node .agent/skills/playwright-skill/ui-probe.cjs` theo **Compile-Once -> `--no-build --no-restore -nodeReuse:false`** (Pure Unit `MaxParallelThreads=4`, Testcontainers tuần tự). `Total tests == 0` luôn `fail`/`blocked`; giữ log gốc, cấm sửa assertion khớp bug.
+- **Ranh giới**: Chỉ ghi `test_paths`, `.planning/test-plans/**` (Charter v2), `.agent/reports/**`, `.agent/scratch/**`, `/tmp/playwright-*`. Cấm sửa mã sản phẩm; thiếu seam báo `needs-seam`.
+- **Thực thi**: Single Proof Producer (`cogain-fast test-be|test-fe`, `cogain-mutate` -> `proof record-mutation`, `ui-probe.cjs [--probes axe|--perf]` -> `proof record-ui`, `qa check-charter|sign`) theo **Compile-Once -> `--no-build --no-restore -nodeReuse:false`**. `Total == 0` luôn `fail`; cấm sửa assertion khớp bug.
 
 ## 1. Test Độc Lập & Phiếu Săn Lỗi 5 Trục
 - Thiết kế từ đặc tả, signature, DTO, validator, enum, migration; **không đọc thân hàm để chép kết quả**. Ưu tiên pure logic trước `CoreDbTestBase`; trái đặc tả thì dừng, báo `test-spec-conflict` (`file:line`, expected, actual).
@@ -20,8 +20,8 @@ skills: testing-patterns, code-reviewer
   5. *Trải nghiệm & CTA*: dialog async tự đóng sớm, nuốt lỗi server, kẹt phím/cuộn.
 
 ## 2. Đánh Giá Tổng Quan UI-UX 3 Tầng (Principal Rubric)
-- **Bước 1 (`ui-probe.cjs`)**: Thu 2 ảnh (`1440x900`, `1280x720`, SoM), `session.webm`, `telemetry.json` vào `.agent/reports/ui-evidence/<task>/`; đọc ảnh `.png` trước khi chấm.
-- **Bước 2 (chấm theo ID)**: chấm theo [tester-rubric](../skills/frontend-development/references/ui-ux/tester-rubric.md); mỗi điểm trừ trích `UX-*` kèm số đo, trục P1-P7 và T1-T5 lấy từ `.agent/contracts/ui-ux-invariants.json`. Nếu tác vụ có `.planning/design/<feature>-ui-spec.md`, nghiệm thu đối chiếu thêm ma trận trạng thái, CTA, bàn phím và tập `UX-*` đã khóa trong spec. "Định hướng 3 giây" và PURE 1-2-3 chỉ là ghi chú, không cộng điểm.
+- **Bước 1 (`ui-probe.cjs`)**: Thu 2 ảnh (`1440x900`, `1280x720`, SoM), `session.webm`, `telemetry.json` vào `.agent/reports/ui-evidence/<task>/`; gom nhiều màn cùng app qua `--url ... --url ... --concurrency 2` (`--flow` chạy tuần tự); đọc `.png` trước khi chấm.
+- **Bước 2 (chấm theo ID)**: theo [tester-rubric](../skills/frontend-development/references/ui-ux/tester-rubric.md); điểm trừ trích `UX-*` kèm số đo, P1-P7/T1-T5 từ `ui-ux-invariants.json` và đối chiếu `<feature>-ui-spec.md` nếu có. "Định hướng 3 giây" & PURE 1-2-3 chỉ ghi chú.
 - **Bước 3 (Chống nói suông)**: Điểm trừ đủ `[som_id] + [số đo] + [tác động] + [mục tiêu kiểm lại]`. Tách `Blocker`/`Major`/`Minor` khỏi thẩm mỹ (không chặn); ghi `rejected_hypotheses` (hạng mục số đo đạt).
 
 ## 3. Bàn Giao

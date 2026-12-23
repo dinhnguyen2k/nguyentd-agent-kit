@@ -103,14 +103,16 @@
           "Bash"
         ],
         "allowed_roles": [
-          "tester"
+          "tester",
+          "maintainer"
         ],
         "deny_message": "Permission Denied: Running test suites is strictly reserved for 'tester'.",
         "patterns": [
           "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*dotnet\\s+(?:[^;&|\"']+\\s+)?test(?:\\s|[;&|)'\"]|$)",
           "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+|(?:pnpm|npm|yarn)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:(?:exec|dlx)\\s+)?)?(?:\\./node_modules/\\.bin/)?(?:vitest|jest)(?:\\s|[;&|)'\"]|$)",
           "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:(?:npx|pnpx|bunx)\\s+|(?:pnpm|npm|yarn)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:(?:exec|dlx)\\s+)?)?(?:\\./node_modules/\\.bin/)?playwright\\s+test(?:\\s|[;&|)'\"]|$)",
-          "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:npm|pnpm|yarn|npx)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:run\\s+)?test(?::\\S+|\\s|[;&|)'\"]|$)"
+          "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:npm|pnpm|yarn|npx)\\s+(?:(?:--filter|--dir|-C|--prefix)\\s+\\S+\\s+)*(?:run\\s+)?test(?::\\S+|\\s|[;&|)'\"]|$)",
+          "(?m)(?:^|[;&(`\\n]|\\|\\||\\b(?:do|then|else)\\b)\\s*(?:env\\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]+\\s+)*(?:[^\\s\"']*/)?cogain-mutate(?:\\s|[;&|)'\"]|$)"
         ]
       },
       "test_write": {
@@ -733,7 +735,8 @@
         "frontend/**/*.test.tsx",
         "frontend/**/*.spec.ts",
         "frontend/**/*.spec.tsx",
-        "frontend/*/e2e/**"
+        "frontend/*/e2e/**",
+        ".planning/test-plans/**"
       ],
       "deny_write_paths": [
         "backend/src/**"
@@ -748,7 +751,10 @@
       ],
       "skills": [
         "testing-patterns",
-        "code-reviewer"
+        "code-reviewer",
+        "cogain-agent-gotchas",
+        "cogain-child-sync",
+        "cogain-form-rhf-zod"
       ],
       "commands": {
         "allow": [
@@ -756,6 +762,8 @@
           "dotnet test",
           "dotnet format --verify-no-changes",
           "vitest run",
+          "cogain-mutate",
+          "cogain-fast test-be|test-fe|proof|qa",
           "git stash/diff",
           "node .agent/skills/playwright-skill/ui-probe.cjs (ghi bằng chứng vào .agent/reports/ui-evidence/**, .agent/scratch/**, /tmp/playwright-*)"
         ],

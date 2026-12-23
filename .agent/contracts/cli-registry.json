@@ -755,6 +755,54 @@
       "mode": "read-only",
       "standalone_kit": true,
       "help_check": true
+    },
+    {
+      "id": "test-be",
+      "owner_skill": "testing-patterns",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": [
+        "test-be"
+      ],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "test-fe",
+      "owner_skill": "testing-patterns",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": [
+        "test-fe"
+      ],
+      "runtime": "bash",
+      "mode": "read-only",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "proof",
+      "owner_skill": "testing-patterns",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": [
+        "proof"
+      ],
+      "runtime": "bash",
+      "mode": "local-sync",
+      "standalone_kit": true,
+      "help_check": true
+    },
+    {
+      "id": "qa",
+      "owner_skill": "testing-patterns",
+      "entrypoint": ".agent/scripts/cogain-fast.sh",
+      "args": [
+        "qa"
+      ],
+      "runtime": "bash",
+      "mode": "local-sync",
+      "standalone_kit": true,
+      "help_check": true
     }
   ]
 }
