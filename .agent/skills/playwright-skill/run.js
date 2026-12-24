@@ -29,7 +29,7 @@ Usage:
   node .agent/skills/playwright-skill/run.js --help
 
 Notes:
-  - Prefer 'ui-probe.cjs' + 'drivers/cogain-auth-driver.cjs' for Cogain UI probes.
+  - Prefer 'ui-probe.cjs' + '.agent/skills/playwright-skill/lib/auth-driver.cjs' for Cogain UI probes.
   - Does not auto-run npm install or npx playwright install.`);
 }
 

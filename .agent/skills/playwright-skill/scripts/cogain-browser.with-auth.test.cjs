@@ -64,7 +64,8 @@ function fakeSpawn(calls, { code = 0, stdout = [], stderr = [] } = {}) {
 
 test('lệnh con nhận COGAIN_MEASURE_HEADERS đúng header đã bắt, không lọt vào process cha', async () => {
   const { page, launch } = fakeBrowser();
-  const login = async () => {
+  const open = async (_browser, _url, onPage) => {
+    onPage(page);
     page.emit('https://api.example.test/api/v1/payroll/x', {
       authorization: `Bearer ${TOKEN}`,
       'x-employee-id': 'emp-0001',
@@ -76,7 +77,7 @@ test('lệnh con nhận COGAIN_MEASURE_HEADERS đúng header đã bắt, không 
   const code = await runWithAuth(
     { baseUrl: 'http://localhost:3003', timeoutMs: 1000, child: ['cogain-fast', 'run', 'measure'] },
     {
-      acquire: (opts) => captureMeasureHeaders({ ...opts, launch, login }),
+      acquire: (opts) => captureMeasureHeaders({ ...opts, launch, open }),
       spawnChild: fakeSpawn(calls),
       stdout: collector(),
       stderr: collector(),
@@ -132,7 +133,8 @@ test('token không xuất hiện trong stdout/stderr của lệnh ngoài, kể c
 
 test('lỗi đăng nhập sau khi đã bắt header không làm lộ token', async () => {
   const { page, launch } = fakeBrowser();
-  const login = async () => {
+  const open = async (_browser, _url, onPage) => {
+    onPage(page);
     page.emit('https://api.example.test/v1/x', { authorization: `Bearer ${TOKEN}` });
     throw new Error(`Ứng dụng báo lỗi với Bearer ${TOKEN}`);
   };
@@ -141,7 +143,7 @@ test('lỗi đăng nhập sau khi đã bắt header không làm lộ token', asy
   const code = await runWithAuth(
     { baseUrl: 'x', timeoutMs: 1000, child: ['never-run'] },
     {
-      acquire: (opts) => captureMeasureHeaders({ ...opts, launch, login }),
+      acquire: (opts) => captureMeasureHeaders({ ...opts, launch, open }),
       spawnChild: fakeSpawn(spawned),
       stdout: collector(),
       stderr,
@@ -155,13 +157,13 @@ test('lỗi đăng nhập sau khi đã bắt header không làm lộ token', asy
 
 test('hết thời hạn mà không bắt được header thì lỗi rõ ràng, không treo, không chạy lệnh con', async () => {
   const { browser, launch } = fakeBrowser();
-  const login = () => new Promise(() => {});
+  const open = () => new Promise(() => {});
   const stderr = collector();
   const spawned = [];
   const code = await runWithAuth(
     { baseUrl: 'x', timeoutMs: 50, child: ['never-run'] },
     {
-      acquire: (opts) => captureMeasureHeaders({ ...opts, launch, login }),
+      acquire: (opts) => captureMeasureHeaders({ ...opts, launch, open }),
       spawnChild: fakeSpawn(spawned),
       stdout: collector(),
       stderr,
@@ -175,12 +177,13 @@ test('hết thời hạn mà không bắt được header thì lỗi rõ ràng, 
 
 test('đăng nhập xong nhưng không có request API có Authorization thì cũng hết thời hạn', async () => {
   const { page, launch } = fakeBrowser();
-  const login = async () => {
+  const open = async (_browser, _url, onPage) => {
+    onPage(page);
     page.emit('https://api.example.test/static/app.js', { authorization: `Bearer ${TOKEN}` });
     return { authenticated: true };
   };
   await assert.rejects(
-    captureMeasureHeaders({ baseUrl: 'x', timeoutMs: 50, launch, login }),
+    captureMeasureHeaders({ baseUrl: 'x', timeoutMs: 50, launch, open }),
     (error) => /Hết 50 ms/.test(error.message) && !error.message.includes(TOKEN),
   );
 });

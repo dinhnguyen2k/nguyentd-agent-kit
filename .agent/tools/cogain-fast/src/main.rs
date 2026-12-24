@@ -11,6 +11,7 @@ mod dispatch_check;
 mod e2e_lease;
 mod error_log;
 mod gitlab;
+mod gate_worker;
 mod guard;
 mod hook_runner;
 mod i18n_locale;

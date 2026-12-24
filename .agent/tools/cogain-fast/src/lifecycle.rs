@@ -1089,6 +1089,17 @@ pub fn claim_plain_language_key(root: &Path, session_id: &str, key: &str) -> boo
     })
 }
 
+/// Đánh dấu cờ một lần trong phiên; trả true đúng một lần (lần đầu).
+pub fn claim_session_once(root: &Path, session_id: &str, flag: &str) -> bool {
+    mutate_single_session(root, session_id, |sess| {
+        if sess.get(flag).and_then(|v| v.as_bool()) == Some(true) {
+            return false;
+        }
+        sess.insert(flag.to_string(), json!(true));
+        true
+    })
+}
+
 pub fn drain_session_notices(root: &Path, session_id: &str) -> Vec<String> {
     let p = session_file_path(root, &normalized_sid(session_id));
     if !p.exists() {

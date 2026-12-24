@@ -955,7 +955,6 @@ mod temp_tree_tests {
         for allowed in [
             "frontend/bizdoc/src/routes/_app/rnd/design-profile/-hooks/use-design-profile-tech-spec-sync.ts",
             "frontend/bizdoc/src/services/servicedesk/qa-qc/qc-testing-method-service.ts",
-            "frontend/shared/e2e/auth-driver.cjs",
             "frontend/bizdoc/vitest.config.ts",
             "scripts/gate/__tests__/gate-properties.test.mjs",
             "backend/tests/Architecture.Tests/EmployeeInvariantsTests.cs",

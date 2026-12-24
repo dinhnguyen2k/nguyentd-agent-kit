@@ -49,7 +49,7 @@ node .agent/skills/playwright-skill/scripts/cogain-browser.cjs cdp-perf --app bi
 `--start` / `--start-backend` / `--ensure-stack` are opt-in: FE starts via `pnpm dev --host localhost --port <port> --strictPort`, and BE starts via Aspire `LocalOrchestrator` in `COGAIN_E2E_SAFE_MODE=1`. The runner never kills user-owned Aspire or Vite servers and cleans up only its own process groups afterward.
 
 ### C. Custom Script Fallback (`run.js`)
-Only when `ui-probe.cjs` (`--flow`) and `cogain-browser.cjs` cannot express a custom multi-step interaction: write to `/tmp/playwright-test-*.js` (with `recordVideo` enabled in `browser.newContext`) and execute via `node .agent/skills/playwright-skill/run.js /tmp/playwright-test-*.js`.
+Only when `ui-probe.cjs` (`--flow`) and `cogain-browser.cjs` cannot express a custom multi-step interaction. Không tự gọi `chromium.launch` hay tự đăng nhập: luật R10-raw-browser-launch chặn mọi script `/tmp/playwright-*.js`, `frontend/*/e2e/**`, `.agent/e2e/**`, `.agent/scratch/**` có lệnh mở trình duyệt thô. Dùng `openAuthed` từ `lib/session.cjs` (một phiên có cache) hoặc `ui-probe.cjs --scenario <file> --only <bước>`. Ngoại lệ có chủ đích: dòng `// cogain-allow-raw-browser: <lý do>` ngay trên hoặc cùng dòng gọi, lần dùng được ghi vào báo cáo.
 Không dùng mục này để đo thời gian API (`performance.now`, `process.hrtime`, `Date.now()` quanh `fetch`): đo API dùng `cogain-fast run measure` qua `with-auth`, xem [performance-profiling §1](../performance-profiling/SKILL.md).
 
 ## 3. References & Modules

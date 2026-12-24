@@ -10,7 +10,8 @@ const { APP_PORTS, ensureFrontend, stopOwnedProcess, installSignalCleanup } = re
 const { ensureBackend, stopOwnedBackend } = require('./lib/be-server.cjs');
 const { resolveCogainFastBin } = require('./lib/lease-client.cjs');
 const { collectUxMetrics, injectSomOverlay, removeSomOverlay, runBehavioralProbes } = require('./lib/ux-metrics.js');
-const driver = require('./drivers/cogain-auth-driver.cjs');
+const driver = require('./lib/auth-driver.cjs');
+const { openAuthed } = require('./lib/session.cjs');
 
 const DEFAULT_FATAL_CONSOLE_PATTERNS = [
   'Maximum update depth exceeded',
@@ -71,7 +72,7 @@ Usage:
     node .agent/skills/playwright-skill/ui-probe.cjs --url <url1> --url <url2> [...] --out <dir> [--app <app>] [--concurrency <1..3>] [--ensure-stack] [--probes <all|none|axe|csv>] [--perf] [--flow <js-file>] [--no-auth] [--timeout <ms>]
 
 Notes:
-  - Batch auth extracts storageState in RAM only (never written to disk).
+  - Batch auth: moi probe mo phien qua lib/session.cjs (cache /tmp 0600, chi localhost, khong ghi mat khau).
   - --probes axe runs @axe-core/playwright (wcag2a/2aa/21aa) and logs to signals (never hardFails).
   - --perf disables recordVideo, forces --concurrency 1, and records Long Tasks (>50ms) + .vite/deps/ count in signals.
   - If --flow is passed in batch mode, concurrency is automatically clamped to 1.`);
@@ -234,7 +235,7 @@ async function waitForUiSettled(page, timeoutMs = 4000) {
   return { settled };
 }
 
-async function runSingleProbe({ browser, root, uiPolicy, target, itemOutDir, parsed, probeList, authState, flowFn }) {
+async function runSingleProbe({ browser, root, uiPolicy, target, itemOutDir, parsed, probeList, flowFn }) {
   const t0 = Date.now();
   fs.mkdirSync(itemOutDir, { recursive: true });
   const recordVideo = !parsed.perf;
@@ -244,13 +245,13 @@ async function runSingleProbe({ browser, root, uiPolicy, target, itemOutDir, par
   let monitors = null;
 
   try {
-    context = await browser.newContext({
+    const contextOptions = {
       viewport: { width: VIEWPORTS[0].width, height: VIEWPORTS[0].height },
       ...(recordVideo ? { recordVideo: { dir: videoTempDir, size: { width: VIEWPORTS[0].width, height: VIEWPORTS[0].height } } } : {}),
-      ...(authState ? { storageState: authState } : {}),
-    });
-    if (parsed.perf) {
-      await context.addInitScript(() => {
+    };
+    const onContext = async (ctx) => {
+      if (!parsed.perf) return;
+      await ctx.addInitScript(() => {
         window.__cogainLongTasks = [];
         try {
           new PerformanceObserver((list) => {
@@ -260,29 +261,32 @@ async function runSingleProbe({ browser, root, uiPolicy, target, itemOutDir, par
           }).observe({ type: 'longtask', buffered: true });
         } catch { /* unsupported browser */ }
       });
-    }
-    page = await context.newPage();
-    const video = recordVideo ? page.video() : null;
-    monitors = attachRuntimeMonitors(page);
+    };
+    const onPage = (p) => { monitors = attachRuntimeMonitors(p); };
 
-    if (authState) {
-      await page.goto(target.fullUrl, { waitUntil: 'domcontentloaded', timeout: parsed.timeoutMs });
-      await page.waitForSelector(DEFAULT_READY_SELECTOR, { timeout: Math.min(parsed.timeoutMs, 15000) }).catch(() => {});
-      const landedPath = new URL(page.url()).pathname.replace(/\/+$/, '') || '/';
-      if (landedPath === '/login') {
-        throw new Error(`Phiên đăng nhập RAM bị chuyển về /login: ${driver.safeUrl(page.url())}`);
-      }
-    } else if (!parsed.noAuth && target.isHttp && (parsed.app || target.app)) {
-      await driver.loginCogain(page, target.origin, target.routePath, {
+    if (!parsed.noAuth && target.isHttp && (parsed.app || target.app)) {
+      const opened = await openAuthed(browser, {
+        baseUrl: target.origin,
+        route: target.routePath,
         readySelector: DEFAULT_READY_SELECTOR,
+        contextOptions,
+        onContext,
+        onPage,
       });
+      context = opened.context;
+      page = opened.page;
       const landedPath = new URL(page.url()).pathname.replace(/\/+$/, '') || '/';
       if (landedPath === '/login') {
         throw new Error(`Trang vẫn đang ở /login (chưa hoàn tất đăng nhập): ${driver.safeUrl(page.url())}`);
       }
     } else {
+      context = await browser.newContext(contextOptions);
+      await onContext(context);
+      page = await context.newPage();
+      monitors = attachRuntimeMonitors(page);
       await page.goto(target.fullUrl, { waitUntil: 'domcontentloaded', timeout: parsed.timeoutMs });
     }
+    const video = recordVideo ? page.video() : null;
     await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {});
 
     if (flowFn) {
@@ -465,7 +469,6 @@ async function main() {
         itemOutDir: outDir,
         parsed,
         probeList,
-        authState: null,
         flowFn,
       });
       console.log(telemetryPath);
@@ -474,32 +477,12 @@ async function main() {
       return telemetry.verdict === 'PASS' ? 0 : 1;
     }
 
-    // Batch mode: 1 Chromium, 1 lease, 1 in-memory login (never written to disk!)
+    // Batch mode: 1 Chromium, 1 lease; moi probe mo phien qua lib/session.cjs (cache co khoa, khong ghi mat khau)
     const batchStart = Date.now();
     const effectiveConcurrency = (flowFn || parsed.perf) ? 1 : parsed.concurrency;
     const concurrencyNote = parsed.perf && parsed.concurrency > 1 ? 'clamped-to-1-for-perf' : (flowFn && parsed.concurrency > 1 ? 'clamped-to-1-for-flow' : null);
     const firstTarget = targets[0];
-    let authState = null;
-    let authMode = 'no-auth';
-
-    if (!parsed.noAuth && firstTarget.isHttp && (parsed.app || firstTarget.app)) {
-      const bootCtx = await browser.newContext({ viewport: { width: VIEWPORTS[0].width, height: VIEWPORTS[0].height } });
-      try {
-        const bootPage = await bootCtx.newPage();
-        await driver.loginCogain(bootPage, firstTarget.origin, firstTarget.routePath, {
-          readySelector: DEFAULT_READY_SELECTOR,
-        });
-        const landedPath = new URL(bootPage.url()).pathname.replace(/\/+$/, '') || '/';
-        if (landedPath === '/login') {
-          throw new Error(`Đăng nhập batch thất bại (vẫn ở /login): ${driver.safeUrl(bootPage.url())}`);
-        }
-        // Strictly kept in RAM — never persisted to disk
-        authState = await bootCtx.storageState();
-        authMode = 'in-memory-storage-state';
-      } finally {
-        await bootCtx.close().catch(() => {});
-      }
-    }
+    const authMode = parsed.noAuth ? 'no-auth' : 'per-probe-session';
 
     const items = new Array(targets.length);
     let cursor = 0;
@@ -522,7 +505,6 @@ async function main() {
             itemOutDir,
             parsed,
             probeList,
-            authState,
             flowFn,
           });
           items[idx] = {
@@ -587,7 +569,7 @@ async function main() {
 }
 
 if (require.main === module) {
-  main()
+  (process.argv.includes('--scenario') ? require('./lib/scenario-runner.cjs').runScenarioCli(process.argv.slice(2)) : main())
     .then((code) => { process.exitCode = code; })
     .catch((err) => {
       console.error(`✖ ${driver.redactSensitiveText(err?.message || err)}`);

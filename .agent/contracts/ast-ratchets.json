@@ -248,6 +248,30 @@
       "message": "Header AGY của coding specialist bắt buộc khai báo tường minh `edit_file` và `write_file` trong `tools:` để tránh lỗi read-only subagent.",
       "red_snippet": "---\nname: backend-specialist\nsubagent: true\n---",
       "green_snippet": "---\nname: backend-specialist\nsubagent: true\ntools: [read_file, edit_file, write_file, run_command]\n---"
+    },
+    {
+      "id": "FB-2403a-no-raf-setframe-react-loop",
+      "source_ref": "FEEDBACK.jsonl#FB-20261224-03",
+      "layer": "L2",
+      "lang": "ts",
+      "path_contains": ["frontend/shared/"],
+      "exclude_contains": [".test.", "__tests__"],
+      "forbidden_pattern": "requestAnimationFrame\\s*\\([\\s\\S]{0,240}?\\bset(?:Frame|State|AnimFrame)\\s*\\(|\\bsetFrame\\s*\\([\\s\\S]{0,240}?requestAnimationFrame\\s*\\(",
+      "message": "Cấm gọi setFrame/setState/setAnimFrame bên trong vòng lặp requestAnimationFrame trong frontend/shared/ gây React re-render 60fps trên bảng ~1,800 node; cập nhật trực tiếp qua DOM/SVG ref.",
+      "red_snippet": "const tick = () => { setFrame(nextValue); rafId = requestAnimationFrame(tick); };",
+      "green_snippet": "const tick = () => { pathRef.current?.setAttribute('d', nextPath); rafId = requestAnimationFrame(tick); };"
+    },
+    {
+      "id": "FB-2403b-no-native-top-layer-in-shared-ui",
+      "source_ref": "FEEDBACK.jsonl#FB-20261224-03",
+      "layer": "L2",
+      "lang": "ts",
+      "path_contains": ["frontend/shared/ui/"],
+      "exclude_contains": [".test.", "__tests__"],
+      "forbidden_pattern": "\\bpopover\\s*=|\\.showModal\\s*\\(",
+      "message": "Cấm dùng HTML Popover API (`popover=`) hoặc `<dialog>.showModal()` top layer gốc trong frontend/shared/ui/ vì thoát khỏi `transform: scale()` của `#app-scale` (bật 100% trên màn 70%); bắt buộc dùng Radix Portal `getPortalContainer()`.",
+      "red_snippet": "return <div popover=\"auto\" ref={(el) => el?.showModal()} />;",
+      "green_snippet": "return <PopoverPrimitive.Portal container={getPortalContainer()}><PopoverPrimitive.Content /></PopoverPrimitive.Portal>;"
     }
   ]
 }

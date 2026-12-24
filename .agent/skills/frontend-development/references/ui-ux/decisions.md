@@ -80,4 +80,5 @@ Nhánh có ID `UX-*` được máy kiểm (tra `.agent/contracts/ui-ux-invariant
 2. Giải thích thay đổi không gian hiếm gặp (mở sheet, mở dialog) -> có, trong ngân sách thời lượng (`UX-MOT-01`).
 3. Người dùng bật giảm chuyển động -> chỉ còn đổi opacity (`UX-MOT-02`).
 4. Trang trí -> không (`UX-MOT-03`).
+- Chi tiết kỹ thuật, 12 bất biến Radix/Cogain và 5 Cổng tiền kiểm: xem [motion-craft.md](motion-craft.md).
 - Vì: chuyển động lặp lần thứ một trăm thành gánh nặng [S132][S94].

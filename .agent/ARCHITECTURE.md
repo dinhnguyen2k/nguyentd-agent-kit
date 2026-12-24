@@ -31,7 +31,7 @@ Nine worker/gate roles (6 workers: `backend-specialist`, `frontend-specialist`, 
 | `orchestrator` | control | none |
 | `backend-specialist` | worker | `backend/**` (excl. `backend/tests/**`, `backend/src/**/Migrations/**`) |
 | `frontend-specialist` | worker | `frontend/**` (excl. `__tests__`, `*.{test,spec}.{ts,tsx}`, `*/e2e/**`) |
-| `tester` | worker | `backend/tests/**`, `frontend/**/__tests__/**`, `frontend/**/*.{test,spec}.{ts,tsx}`, `frontend/*/e2e/**`, `.planning/test-plans/**` (excl. `backend/src/**`; also writes `.agent/reports/ui-evidence/**`, `.agent/scratch/**`, `/tmp/playwright-*`) |
+| `tester` | worker | `backend/tests/**`, `frontend/**/__tests__/**`, `frontend/**/*.{test,spec}.{ts,tsx}`, `frontend/*/e2e/**`, `.agent/e2e/**`, `.planning/test-plans/**` (excl. `backend/src/**`; also writes `.agent/reports/ui-evidence/**`, `.agent/scratch/**`, `/tmp/playwright-*`) |
 | `harness-maintainer` | worker | `.agent/**`, `.agents/**`, `.claude/**`, `AGENTS.md`, `AI_RULES.md`, `OPINION.md`, `design.md`, `.mcp.json` (excl. `backend/**`, `frontend/**`; protected paths need `agent-role.sh maintainer`) |
 | `architect` | worker | `.planning/design/**` (excl. `backend/**`, `frontend/**`) |
 | `ui-designer` | worker | `.planning/design/**` (+ `.agent/scratch/ui-design/**`; excl. `backend/**`, `frontend/**`, `.agent/reports/**`, `.agent/task-manifests/**`, `.agent/scratch/.runtime/**`) |

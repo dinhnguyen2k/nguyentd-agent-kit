@@ -277,6 +277,46 @@
         ],
         "deny_message": "Permission Denied: CẤM TUYỆT ĐỐI Agent tự viết tay hoặc chỉnh sửa file migration/snapshot EF Core. Phải sửa Entity/Fluent API Configuration rồi sinh migration qua ./dev.sh add-migration <Service> <MigrationName> (`backend-specialist` chạy khi task có đổi schema, backend.md §4.6)."
       },
+      "raw_browser_launch": {
+        "id": "R10-raw-browser-launch",
+        "path_globs": [
+          "frontend/*/e2e/**/*.{cjs,js,mjs,ts}",
+          ".agent/e2e/**/*.{cjs,js,mjs,ts}",
+          ".agent/scratch/**/*.{cjs,js,mjs,ts}",
+          "/tmp/playwright-*.{cjs,js,mjs,ts}",
+          ".agent/reports/**/*.{cjs,js,mjs,ts}"
+        ],
+        "exclude_globs": [
+          ".agent/skills/playwright-skill/**"
+        ],
+        "patterns": [
+          "chromium\\.launch\\(",
+          "firefox\\.launch\\(",
+          "webkit\\.launch\\(",
+          "launchPersistentContext\\("
+        ],
+        "allow_marker": "cogain-allow-raw-browser:",
+        "deny_message": "Permission Denied (R10-raw-browser-launch): cấm script tự mở trình duyệt (chromium/firefox/webkit.launch, launchPersistentContext) hoặc tự đăng nhập riêng. Mỗi script tự đăng nhập mất 35-39 s so với 4-7 s khi dùng cache phiên, và chạy trọn bộ bị treo (FB-20261224-02). Cách đúng: viết `.agent/e2e/<app>/scenarios/<màn>.scenario.cjs` rồi chạy `ui-probe.cjs --scenario ... --only ...`, hoặc dùng `openAuthed` từ `.agent/skills/playwright-skill/lib/session.cjs`. Ngoại lệ có chủ đích: dòng `// cogain-allow-raw-browser: <lý do>` ngay trên hoặc cùng dòng gọi; lần dùng được ghi vào `.agent/reports/agent-friction.jsonl`. Bị chặn có chủ đích. Cấm tìm cách lách (ghi bằng công cụ/lệnh khác, tách/ghép chuỗi, mã hóa base64, đổi tên tệp, ghi vào đường dẫn khác, tắt hook). Gặp chặn: dừng và dùng cách đúng ở trên, hoặc báo blocker cho người dùng."
+      },
+      "e2e_new_file": {
+        "id": "R10-e2e-new-file",
+        "path_globs": [
+          "frontend/*/e2e/**/*.{cjs,js,mjs,ts}"
+        ],
+        "deny_message": "Permission Denied (R10-e2e-new-file): cấm tạo tệp script e2e mới dưới `frontend/<app>/e2e/` (e2e là công cụ cục bộ nằm ngoài git). Đặt tệp mới tại `.agent/e2e/<app>/` (kịch bản `scenarios/`, perf `perf/`, spec ở gốc; dùng chung `.agent/e2e/shared/`). Tệp đã có trên đĩa vẫn sửa bình thường. Bị chặn có chủ đích. Cấm tìm cách lách (ghi bằng công cụ/lệnh khác, tách/ghép chuỗi, mã hóa base64, đổi tên tệp, ghi vào đường dẫn khác, tắt hook). Gặp chặn: dừng và dùng cách đúng ở trên, hoặc báo blocker cho người dùng."
+      },
+      "raw_browser_playwright_import": {
+        "patterns": [
+          "require\\(\\s*['\"]playwright['\"]\\s*\\)",
+          "from\\s+['\"]playwright['\"]"
+        ]
+      },
+      "raw_browser_login": {
+        "patterns": [
+          "auth-driver",
+          "password"
+        ]
+      },
       "code_conventions": {
         "id": "R10",
         "applies_to": [
@@ -736,6 +776,7 @@
         "frontend/**/*.spec.ts",
         "frontend/**/*.spec.tsx",
         "frontend/*/e2e/**",
+        ".agent/e2e/**",
         ".planning/test-plans/**"
       ],
       "deny_write_paths": [

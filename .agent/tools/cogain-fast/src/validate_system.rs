@@ -1072,14 +1072,30 @@ fn validate_agent_registry(ctx: &mut ValidatorCtx) {
     }
 
     // INV-AI-02: Mọi mã R10-<id> trích dẫn trong .agent/rules/ hoặc .agent/agents/ phải khớp đúng ID thật trong agent-registry.json
+    let mut valid_r10: HashSet<String> = HashSet::new();
     if let Some(checks) = registry
         .pointer("/enforcement/rules/code_conventions/checks")
         .and_then(|v| v.as_array())
     {
-        let valid_r10: HashSet<String> = checks
-            .iter()
-            .filter_map(|c| c.get("id").and_then(|s| s.as_str()).map(String::from))
-            .collect();
+        valid_r10.extend(
+            checks
+                .iter()
+                .filter_map(|c| c.get("id").and_then(|s| s.as_str()).map(String::from)),
+        );
+    }
+    if let Some(rules_obj) = registry
+        .pointer("/enforcement/rules")
+        .and_then(|v| v.as_object())
+    {
+        for rule_val in rules_obj.values() {
+            if let Some(raw_id) = rule_val.get("id").and_then(|s| s.as_str()) {
+                if let Some(stripped) = raw_id.strip_prefix("R10-") {
+                    valid_r10.insert(stripped.to_string());
+                }
+            }
+        }
+    }
+    if !valid_r10.is_empty() {
         static R10_REF_RE: OnceLock<Regex> = OnceLock::new();
         let r10_re = R10_REF_RE.get_or_init(|| Regex::new(r"\bR10-([a-z0-9-]+)\b").unwrap());
         let mut scan_files = walk_matching(&ctx.root.join(".agent/rules"), &|p| has_ext(p, ".md"));
@@ -5783,5 +5799,51 @@ done
             .iter()
             .any(|a| a["name"] == "ui-designer" && a["kind"] == "worker" && a["model_tier"] == "research");
         assert!(has_ui, "agent-registry.json must register ui-designer as worker with research tier");
+    }
+
+    #[test]
+    fn inv_ai_02_accepts_top_level_r10_and_rejects_unknown_id() {
+        let guard = TempDirGuard::new("cogain-val-inv-ai-02-").unwrap();
+        let root = guard.path();
+        fs::create_dir_all(root.join(".agent/contracts")).unwrap();
+        fs::create_dir_all(root.join(".agent/rules")).unwrap();
+        fs::create_dir_all(root.join(".agent/agents")).unwrap();
+
+        let registry = serde_json::json!({
+            "version": 3,
+            "agents": [],
+            "enforcement": {
+                "rules": {
+                    "raw_browser_launch": { "id": "R10-raw-browser-launch" },
+                    "e2e_new_file": { "id": "R10-e2e-new-file" },
+                    "code_conventions": {
+                        "id": "R10",
+                        "checks": [
+                            { "id": "sample-check" }
+                        ]
+                    }
+                }
+            }
+        });
+        fs::write(
+            root.join(".agent/contracts/agent-registry.json"),
+            serde_json::to_string_pretty(&registry).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join(".agent/rules/test-rule.md"),
+            "Hợp lệ: R10-raw-browser-launch, R10-e2e-new-file, R10-sample-check.\nKhông hợp lệ: R10-unknown-id.\n",
+        )
+        .unwrap();
+
+        let mut ctx = ValidatorCtx::new(root);
+        validate_agent_registry(&mut ctx);
+        let inv_errs: Vec<&String> = ctx
+            .errors
+            .iter()
+            .filter(|e| e.contains("INV-AI-02"))
+            .collect();
+        assert_eq!(inv_errs.len(), 1, "expected exactly 1 INV-AI-02 error, got: {inv_errs:?}");
+        assert!(inv_errs[0].contains("R10-unknown-id"), "{inv_errs:?}");
     }
 }

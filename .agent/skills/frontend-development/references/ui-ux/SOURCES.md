@@ -141,3 +141,44 @@ Nội dung video chỉ ghi khi đọc được transcript; không đọc đượ
 - Brad Frost (URL 404), Nathan Curtis (eightshapes.com trả nội dung lạ, Medium timeout), Dan Mall (chỉ trích qua sách Kholmatova), Polaris, Carbon "productive vs expressive": không rút nguyên tắc.
 - Pedro Duarte "So You Think You Can Build A Dropdown?", Ricky Hanlon "Async React", Config 2026 "Dense by design": không có transcript, `[INFERENCE]`, không dùng.
 - NN/g toggle (S07) chỉ đọc metadata; Smashing "Hidden vs Disabled" thân bài bị cắt; NN/g information density 404.
+
+## Nguồn Design Engineering, Craft Labs & Chuyển động thực chiến (truy cập 2026-12-24)
+Chuẩn kiến trúc áp dụng tại Cogain xem [motion-craft.md](motion-craft.md). Các nguồn T3 chỉ là đầu mối trực quan & bóc tách kỹ thuật; trước khi đưa vào `frontend/shared/**` bắt buộc lọc qua 5 Cổng tiền kiểm và đo CDP thực tế (`#app-scale` 70/100/150%, trang ~1,800 node, `prefers-reduced-motion`).
+
+### Nền tảng Web Motion & Headless Architecture (T1/T2)
+- S140 https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/easing-function/linear (T1/T2: CSS `linear()` mô phỏng lò xo tất định khi biết trước đích, thay lò xo JS)
+- S141 https://web-platform-dx.github.io/web-features-explorer/features/starting-style (T1/T2: `@starting-style` cho hiệu ứng vào thuần CSS; Radix `Presence` vẫn giữ hiệu ứng ra)
+- S142 https://developer.mozilla.org/en-US/docs/Web/API/Web_Animations_API (T1/T2: WAAPI `element.animate()` cho chuyển động ngắt giữa chừng, đảo chiều trên 1 đồng hồ duy nhất)
+- S143 https://web-platform-dx.github.io/web-features-explorer/features/scroll-driven-animations (T1/T2: Scroll-driven animations — chỉ dùng làm lớp tăng cường như bóng mép khi cuộn bảng)
+- S144 https://web-platform-dx.github.io/web-features-explorer/features/anchor-positioning (T1/T2: CSS Anchor Positioning — chưa dùng làm nền vì Radix Popper đã định vị ổn định trong `#app-scale`)
+- S145 https://web.dev/blog/same-document-view-transitions-are-now-baseline-newly-available (T1/T2: Same-document View Transitions — chưa dùng vì repo đang khóa `react@19.2.4`)
+- S146 https://base-ui.com/react/handbook/animation (T2: Base UI Animation Handbook — mẫu `[data-starting-style]`/`[data-ending-style]` và vòng đời unmount sạch)
+- S147 https://motion.dev/docs/radix (T2: Tích hợp Radix + Motion `forceMount`/`Presence` — dùng để đối chiếu tránh 2 chủ thể quản lý unmount)
+
+### Design Engineering Craft Labs & Thư viện Micro-Interaction Copy-Paste (T3, đầu mối trực quan + bóc tách qua bộ lọc CDP)
+- S150 https://bencho.dev/blocks & https://github.com/cabralorenzo/bencho (44 MIT blocks + chú thích lý do thiết kế; Pro có giấy phép riêng)
+- S151 https://motion-primitives.com (Ibelick — micro-interactions gọn cho app thật; tham chiếu timing/pattern rồi port sang CSS/WAAPI thuần)
+- S152 https://animate-ui.com (chuyển động vào/ra trên Radix/Base UI/React Aria)
+- S153 https://transitions.dev/library (micro-transitions đổi kích thước/đổi số; rà soát layout cost trước khi dùng)
+- S154 https://number-flow.barvian.me (Max Barvian — số cuộn động `Intl.NumberFormat`; cấm dùng trên bảng ERP dày hoặc thanh chọn hàng loạt)
+- S155 https://lucide-animated.com (`pqoqubbw/icons` — 350+ icon Lucide có chuyển động tinh tế; chỉ dùng cho phản hồi hiếm, không lặp trên mọi dòng bảng)
+- S156 https://kibo-ui.com, https://21st.dev, https://skiper-ui.com, https://smoothui.dev, https://cult-ui.com, https://kokonutui.com (kho tiện ích copy-paste chuẩn shadcn — chỉ lấy tiện ích thực dụng, lọc bỏ hiệu ứng marketing nặng)
+- S157 https://userinterface.wiki, https://devouringdetails.com, https://animations.dev, https://tympanus.net/codrops (cẩm nang tiểu tiết giao diện, vật lý chuyển động & demo CSS/SVG mở)
+
+### Kho lưu trữ Video Micro-Interaction & Sản phẩm năng suất cao (T3)
+- S160 https://designspells.com (micro-interaction thực tế từ Linear, Stripe, Raycast, Apple, Notion)
+- S161 https://regards.design, https://uisources.com, https://save.design (video chuyển động phân loại theo trigger & nhận diện stack)
+- S162 https://refero.design, https://mobbin.com, https://pageflows.com (luồng SaaS/Web thực tế nhiều bước; `pageflows.com` đã gộp `screenlane.com`)
+- S163 https://linear.app/blog/invisible-details (Linear context menu, submenu safe-triangle & tương tác năng suất cao)
+
+## Bảng quyết định Craft vs Hiệu năng ERP
+Tham chiếu đầy đủ: [motion-craft.md](motion-craft.md).
+
+| Hạng mục | Quyết định tại Cogain | Lý do kỹ thuật & bằng chứng |
+| --- | --- | --- |
+| Phụ thuộc thư viện (`0-dependency` vs `motion/react`) | **Giữ 0-dependency** (CSS + `linear()` + `@starting-style` + WAAPI + `rAF` ghi thẳng DOM/SVG ref) | Lỗi kiểm toán tĩnh nằm ở sự kiện pointer, vòng đời unmount và đồng bộ dữ liệu React; `AnimatePresence` còn dễ tạo chủ thể unmount thứ hai cạnh Radix `Presence`. Chỉ mở lại khi >= 3 màn cần `layoutId` xuyên cây hoặc kéo-thả có quán tính. |
+| `setState` / `setFrame` trong `requestAnimationFrame` | **Bỏ / Cấm** (`FB-2403a-no-raf-setframe-react-loop`) | Gây 60fps React re-render trên bảng ~1,800 node (như `BudgetDonut`/`Seek` gốc). Bắt buộc ghi thẳng qua DOM/SVG `ref` và bước lò xo cố định. |
+| `backdrop-blur` trên bảng cuộn / thanh hàng loạt | **Bỏ** | Tốn GPU composite/paint liên tục khi cuộn bảng lớn ERP; dùng nền đặc mờ hoặc viền semantic sạch. |
+| Lắng nghe `pointermove` toàn cục không giới hạn | **Bỏ** (chỉ gắn khi đang kéo/resize và dọn sạch khi `pointerup`/`cancel`/`blur`) | Tránh chạy handler ở mọi di chuyển chuột trên màn dữ liệu dày; không đổi style/layout trên phần tử ngoài vùng tương tác. |
+| Top layer gốc (`popover=`, `<dialog>.showModal()`) | **Bỏ / Cấm** (`FB-2403b-no-native-top-layer-in-shared-ui`) | Top layer thoát khỏi `transform: scale()` của `#app-scale`, khiến overlay bật `100%` trên màn đang co `70%`. Bắt buộc dùng Radix Portal `getPortalContainer()`. |
+| Bàn phím & thao tác lặp tần suất cao | **`0ms` (Tầng 0)** (`UX-MOT-07`) | Học Raycast/Linear: hover dòng, sắp xếp, phân trang, mở menu bằng phím không chạy animation; overlay chuột `<= 250ms` (tối đa `400ms`, `UX-MOT-01`). |

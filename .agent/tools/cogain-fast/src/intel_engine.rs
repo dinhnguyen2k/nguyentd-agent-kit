@@ -583,35 +583,35 @@ pub fn evaluate_early_cutoff(
     }
 }
 
+/// Tệp code thay đổi so với merge-base của `origin/develop` (gồm tệp đã commit trên nhánh, staged, unstaged) và tệp chưa theo dõi.
+/// Không có merge-base thì so với HEAD.
 fn collect_git_changed_code_files(root: &Path) -> Vec<String> {
-    let out = Command::new("git")
-        .args(["status", "--porcelain", "-uall"])
-        .current_dir(root)
-        .output();
-    let Ok(out) = out else {
+    let base = crate::gate_worker::merge_base_with_head(root, crate::gate_worker::GATE_REF)
+        .unwrap_or_else(|_| "HEAD".to_string());
+    let mut files = git_nul_list(root, &["diff", "--name-only", "--diff-filter=ACMR", "-z", base.as_str()]);
+    files.extend(git_nul_list(root, &["ls-files", "--others", "--exclude-standard", "-z"]));
+    files.retain(|rel| {
+        let low = rel.to_ascii_lowercase();
+        [".ts", ".tsx", ".mts", ".cts", ".cs"].iter().any(|e| low.ends_with(e))
+    });
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// Danh sách đường dẫn từ `git ... -z`; `-z` giữ nguyên tên có ký tự đặc biệt, không bị quote.
+fn git_nul_list(root: &Path, args: &[&str]) -> Vec<String> {
+    let Ok(out) = Command::new("git").arg("-C").arg(root).args(args).output() else {
         return Vec::new();
     };
     if !out.status.success() {
         return Vec::new();
     }
-    let mut files = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        if line.len() < 4 {
-            continue;
-        }
-        let raw = line[3..].trim();
-        let rel = raw
-            .rsplit_once(" -> ")
-            .map(|(_, dst)| dst)
-            .unwrap_or(raw)
-            .trim_matches('"')
-            .replace('\\', "/");
-        let low = rel.to_ascii_lowercase();
-        if low.ends_with(".ts") || low.ends_with(".tsx") || low.ends_with(".cs") {
-            files.push(rel);
-        }
-    }
-    files
+    out.stdout
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).replace('\\', "/"))
+        .collect()
 }
 
 /// Nhánh `context`: `--early-cutoff` và các nhánh con dùng engine có sẵn.
@@ -745,7 +745,7 @@ pub fn run_check(args: &[String]) -> i32 {
             _ => {}
         }
     }
-    // Chạy tóm tắt Early Cutoff + Native Rust Lint Gate (<15ms, 0 Node spawn) khớp bộ luật MR CI develop
+    // Chạy tóm tắt Early Cutoff + Rust Lint Gate (mirror Rust + gate Node thật qua worker) khớp bộ luật MR CI develop
     if let Ok(root) = resolve_target_root(None) {
         let mut scoped_files: Vec<String> = Vec::new();
         let mut idx = 0usize;
@@ -776,21 +776,8 @@ pub fn run_check(args: &[String]) -> i32 {
                 );
             }
             let lint_rep = run_native_lint_gate(&root, &changed, None);
-            if lint_rep.violations.is_empty() {
-                println!(
-                    "⚡ Rust Lint-Gate PASS ({}ms, {} tệp, 0 Node spawn).",
-                    lint_rep.elapsed_ms, lint_rep.files_checked
-                );
-            } else {
-                println!(
-                    "✖ Rust Lint-Gate phát hiện {} vi phạm ({}ms, {} tệp):",
-                    lint_rep.violations.len(),
-                    lint_rep.elapsed_ms,
-                    lint_rep.files_checked
-                );
-                for v in lint_rep.violations.iter().take(25) {
-                    println!("  - [{}] {}:{} - {}", v.rule, v.file, v.line, v.message);
-                }
+            print_lint_report(&lint_rep);
+            if !lint_rep.passed() {
                 return EXIT_FAIL;
             }
         }
@@ -1115,7 +1102,7 @@ fn run_ship_proof_check(args: &[String]) -> i32 {
 }
 
 // ============================================================================
-// NATIVE RUST LINT GATE (<15ms, 0 Node spawn) — khớp 1-đối-1 .gitlab/ci/lint-gate.yml
+// NATIVE RUST LINT GATE: mirror Rust (nhanh) + gate Node thật của team qua worker (`gate_worker`).
 // ============================================================================
 
 #[derive(Debug, Clone, Serialize)]
@@ -1124,6 +1111,9 @@ pub struct LintViolation {
     pub file: String,
     pub line: usize,
     pub message: String,
+    /// Cảnh báo (chỉ in, không làm thất bại cổng).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warn: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1131,6 +1121,15 @@ pub struct NativeLintReport {
     pub elapsed_ms: u128,
     pub files_checked: usize,
     pub violations: Vec<LintViolation>,
+    /// Gate Node không kiểm được (lý do); khác rỗng nghĩa là KHÔNG được báo đạt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_unavailable: Option<String>,
+}
+
+impl NativeLintReport {
+    pub fn passed(&self) -> bool {
+        self.gate_unavailable.is_none() && self.violations.iter().all(|v| v.warn)
+    }
 }
 
 const RESTRICTED_SHARED_BARRELS: &[&str] = &[
@@ -1199,9 +1198,69 @@ fn has_cogain_allow_any(lines: &[&str], line_idx: usize, rules: &[&str]) -> bool
     false
 }
 
+/// Hậu tố tên kiểu DTO khai báo tay (khớp `API_DTO_TYPE_NAME_RE` của `scripts/gate/fe-diff-rules.mjs`).
+const API_DTO_TYPE_NAME_SUFFIXES: [&str; 6] = ["Request", "RequestType", "Payload", "UpsertDto", "CreateDto", "UpdateDto"];
+/// Helper schema sinh từ OpenAPI (khớp `API_SCHEMA_HELPERS` của gate).
+const API_SCHEMA_HELPER_NAMES: [&str; 6] = ["CrmSchema", "ErpSchema", "HrSchema", "MasterDataSchema", "ServiceDeskSchema", "WorkFlowSchema"];
+/// Tệp test/mock/story/fixture/`.d.ts`: không áp dụng rule DTO (khớp `EXCLUDED_TEST_MOCK_STORY_RE` của gate).
+static RE_TEST_MOCK_STORY: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|/)(?:__tests__|__mocks__|tests?|mocks?|fixtures?|stories)/|\.(?:test|spec|mock|mocks|stories|story|e2e)\.[^/]+$|\.d\.ts$")
+        .expect("regex test/mock/story hợp lệ")
+});
+
+fn api_dto_message(name: &str) -> String {
+    format!(
+        "Kiểu `{name}` khai báo tay theo DTO backend: thiếu/sai field bắt buộc sẽ chỉ lỗi lúc chạy. Hãy dùng kiểu sinh từ backend, ví dụ `type {name} = ErpSchema<'XxxUpsertDto'>` (`@shared/types/api/<service>`). Nếu không phải body gửi backend thì đặt tên khác: giá trị form `*FormValues`, query string `*Params`."
+    )
+}
+
+/// Tìm `<Service>Schema<'…'>` (TSTypeReference) hoặc `extends <Service>Schema<'…'>` (TSInterfaceHeritage) trong thân khai báo kiểu.
+#[derive(Default)]
+struct ApiSchemaRefFinder {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for ApiSchemaRefFinder {
+    fn visit_ts_type_reference(&mut self, it: &oxc_ast::ast::TSTypeReference<'a>) {
+        if let oxc_ast::ast::TSTypeName::IdentifierReference(id) = &it.type_name {
+            if API_SCHEMA_HELPER_NAMES.contains(&id.name.as_str()) {
+                self.found = true;
+                return;
+            }
+        }
+        walk::walk_ts_type_reference(self, it);
+    }
+
+    fn visit_ts_interface_heritage(&mut self, it: &oxc_ast::ast::TSInterfaceHeritage<'a>) {
+        if let oxc_ast::ast::TSTypeName::IdentifierReference(id) = &it.type_name {
+            if API_SCHEMA_HELPER_NAMES.contains(&id.name.as_str()) {
+                self.found = true;
+                return;
+            }
+        }
+        walk::walk_ts_interface_heritage(self, it);
+    }
+}
+
+/// Khớp `destructuresHandleSubmit` của gate: file có property `handleSubmit` trong ObjectPattern (kể cả alias).
+#[derive(Default)]
+struct HandleSubmitDestructureFinder {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for HandleSubmitDestructureFinder {
+    fn visit_object_pattern(&mut self, it: &oxc_ast::ast::ObjectPattern<'a>) {
+        if it.properties.iter().any(|p| p.key.static_name().is_some_and(|n| n == "handleSubmit")) {
+            self.found = true;
+            return;
+        }
+        walk::walk_object_pattern(self, it);
+    }
+}
+
 /// Kiểm tra tệp FE `.ts/.tsx` bằng `oxc_parser` + `oxc_ast_visit` thuần Rust:
 /// - Toàn file (khớp `frontend/.oxlintrc.json` của `origin/develop`): `no-restricted-imports`, `no-restricted-syntax`, `no-console`, `no-debugger`, `no-empty`, `eqeqeq`, `typescript/no-duplicate-enum-values`.
-/// - Chỉ dòng mới thêm/sửa khi `added_lines` là `Some(set)` (khớp `scripts/gate/fe-diff-rules.mjs`): `fe-utc-date-slice-in-vn-tz`, `no-double-cast`, `no-explicit-any`, `no-static-heavy-import`.
+/// - Chỉ dòng mới thêm/sửa khi `added_lines` là `Some(set)` (khớp `scripts/gate/fe-diff-rules.mjs`): `fe-utc-date-slice-in-vn-tz`, `no-double-cast`, `no-explicit-any`, `no-static-heavy-import`, `fe-form-submit-must-report-invalid`, `fe-api-dto-type-must-be-generated`.
 pub fn lint_fe_source_ast(
     rel_path: &str,
     source: &str,
@@ -1214,6 +1273,12 @@ pub fn lint_fe_source_ast(
     let source_type = SourceType::from_path(rel_path).unwrap_or_else(|_| SourceType::tsx());
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
+    let destructures_handle_submit = source.contains("handleSubmit") && {
+        let mut finder = HandleSubmitDestructureFinder::default();
+        finder.visit_program(&parsed.program);
+        finder.found
+    };
+    let api_dto_exempt = rel_path.starts_with("frontend/shared/types/api/") || RE_TEST_MOCK_STORY.is_match(rel_path);
 
     struct FeLintVisitor<'a> {
         rel: &'a str,
@@ -1224,19 +1289,54 @@ pub fn lint_fe_source_ast(
         is_qr_component: bool,
         is_vite_lucide_exempt: bool,
         in_catch: bool,
+        api_dto_exempt: bool,
+        destructures_handle_submit: bool,
         violations: Vec<LintViolation>,
     }
 
     impl<'a> FeLintVisitor<'a> {
         fn push_at(&mut self, offset: u32, rule: &str, aliases: &[&str], diff_only: bool, msg: &str) {
-            let (line, _) = crate::common::byte_offset_to_line_col(self.source, offset as usize);
-            if diff_only {
-                if let Some(set) = self.added_lines {
-                    if !set.contains(&line) {
-                        return;
-                    }
-                }
+            let line = self.line_of(offset);
+            if diff_only && !self.is_added(line) {
+                return;
             }
+            self.push_line(line, rule, aliases, msg);
+        }
+
+        fn line_of(&self, offset: u32) -> usize {
+            crate::common::byte_offset_to_line_col(self.source, offset as usize).0
+        }
+
+        /// Dòng thêm/sửa; `None` = kiểm toàn file (tệp untracked).
+        fn is_added(&self, line: usize) -> bool {
+            match self.added_lines {
+                Some(set) => set.contains(&line),
+                None => true,
+            }
+        }
+
+        /// Khớp `isHandleSubmitWithoutOnInvalid`: đúng 1 đối số không spread; `x.handleSubmit(a)` luôn tính, `handleSubmit(a)` chỉ khi file có destructure.
+        fn is_handle_submit_without_on_invalid(&self, it: &oxc_ast::ast::CallExpression<'a>) -> bool {
+            if it.arguments.len() != 1 || matches!(it.arguments[0], oxc_ast::ast::Argument::SpreadElement(_)) {
+                return false;
+            }
+            match &it.callee {
+                Expression::StaticMemberExpression(m) => m.property.name.as_str() == "handleSubmit",
+                Expression::Identifier(id) => id.name.as_str() == "handleSubmit" && self.destructures_handle_submit,
+                _ => false,
+            }
+        }
+
+        /// Dòng tên kiểu DTO thủ công cần xét (tên khớp hậu tố, không thuộc thư mục/tệp exempt, dòng tên là dòng thêm).
+        fn api_dto_name_line(&self, name: &str, offset: u32) -> Option<usize> {
+            if self.api_dto_exempt || !API_DTO_TYPE_NAME_SUFFIXES.iter().any(|s| name.ends_with(s)) {
+                return None;
+            }
+            let line = self.line_of(offset);
+            self.is_added(line).then_some(line)
+        }
+
+        fn push_line(&mut self, line: usize, rule: &str, aliases: &[&str], msg: &str) {
             let idx = line.saturating_sub(1);
             let mut allow_names = Vec::with_capacity(1 + aliases.len());
             allow_names.push(rule);
@@ -1252,6 +1352,7 @@ pub fn lint_fe_source_ast(
                 return;
             }
             self.violations.push(LintViolation {
+                warn: false,
                 rule: rule.to_string(),
                 file: self.rel.to_string(),
                 line,
@@ -1407,6 +1508,24 @@ pub fn lint_fe_source_ast(
         }
 
         fn visit_call_expression(&mut self, it: &oxc_ast::ast::CallExpression<'a>) {
+            if self.is_handle_submit_without_on_invalid(it) {
+                let start = self.line_of(it.span.start);
+                let end = self.line_of(it.span.end);
+                let hit = (start..=end).find(|&l| self.is_added(l));
+                let reported = hit.is_some_and(|line| {
+                    self.violations
+                        .iter()
+                        .any(|v| v.rule == "fe-form-submit-must-report-invalid" && v.line == line)
+                });
+                if let Some(line) = hit.filter(|_| !reported) {
+                    self.push_line(
+                        line,
+                        "fe-form-submit-must-report-invalid",
+                        &[],
+                        "`handleSubmit(onValid)` thiếu callback lỗi: form không hợp lệ sẽ bị chặn lưu mà không báo gì. Hãy truyền `handleSubmit(onValid, handleInvalid)`.",
+                    );
+                }
+            }
             if let Expression::StaticMemberExpression(mem) = &it.callee {
                 let prop = mem.property.name.as_str();
                 // 1. no-console (chỉ cho info/warn/error; miễn e2e)
@@ -1449,13 +1568,35 @@ pub fn lint_fe_source_ast(
                                 "fe-utc-date-slice-in-vn-tz",
                                 &["utc-date-slice"],
                                 true,
-                                "Cấm `.toISOString().slice/substring/split` gây lệch -1 ngày ở múi giờ VN (UTC+7); dùng `toVietnamDateKey()` hoặc `// cogain-allow: utc-date-slice`.",
+                                "Cấm `.toISOString().slice/substring/split` gây lệch -1 ngày ở múi giờ VN (UTC+7); dùng `toVietnamDateKey()`.",
                             );
                         }
                     }
                 }
             }
             walk::walk_call_expression(self, it);
+        }
+
+        fn visit_ts_interface_declaration(&mut self, it: &oxc_ast::ast::TSInterfaceDeclaration<'a>) {
+            if let Some(line) = self.api_dto_name_line(it.id.name.as_str(), it.id.span.start) {
+                let mut refs = ApiSchemaRefFinder::default();
+                refs.visit_ts_interface_declaration(it);
+                if !refs.found {
+                    self.push_line(line, "fe-api-dto-type-must-be-generated", &[], &api_dto_message(it.id.name.as_str()));
+                }
+            }
+            walk::walk_ts_interface_declaration(self, it);
+        }
+
+        fn visit_ts_type_alias_declaration(&mut self, it: &oxc_ast::ast::TSTypeAliasDeclaration<'a>) {
+            if let Some(line) = self.api_dto_name_line(it.id.name.as_str(), it.id.span.start) {
+                let mut refs = ApiSchemaRefFinder::default();
+                refs.visit_ts_type_alias_declaration(it);
+                if !refs.found {
+                    self.push_line(line, "fe-api-dto-type-must-be-generated", &[], &api_dto_message(it.id.name.as_str()));
+                }
+            }
+            walk::walk_ts_type_alias_declaration(self, it);
         }
 
         fn visit_ts_enum_declaration(&mut self, it: &oxc_ast::ast::TSEnumDeclaration<'a>) {
@@ -1498,6 +1639,8 @@ pub fn lint_fe_source_ast(
         is_qr_component: lower.ends_with("shared/components/qr-code.tsx"),
         is_vite_lucide_exempt: lower.ends_with("frontend/shared/vite-dev-lucide.ts"),
         in_catch: false,
+        api_dto_exempt,
+        destructures_handle_submit,
         violations: Vec::new(),
     };
     visitor.visit_program(&parsed.program);
@@ -1516,6 +1659,7 @@ pub fn lint_fe_source_ast(
         }
         if re_lint_disable.is_match(line_text) {
             visitor.violations.push(LintViolation {
+                warn: false,
                 rule: "no-lint-disable-comment".to_string(),
                 file: rel_path.to_string(),
                 line: line_no,
@@ -1637,10 +1781,11 @@ pub fn lint_be_source_lines(
 
         if re_sync.is_match(code) && !has_cogain_allow(&raw_lines, idx, "no-sync-over-async") {
             violations.push(LintViolation {
+                warn: false,
                 rule: "no-sync-over-async".into(),
                 file: rel_path.into(),
                 line: line_no,
-                message: "Cấm `.Wait()` / `.GetAwaiter().GetResult()` (dễ deadlock); dùng `await` hoặc `// cogain-allow: no-sync-over-async (<lý do>)`.".into(),
+                message: "Cấm `.Wait()` / `.GetAwaiter().GetResult()` (dễ deadlock); dùng `await`.".into(),
             });
         }
         if re_async_void.is_match(code)
@@ -1648,14 +1793,16 @@ pub fn lint_be_source_lines(
             && !has_cogain_allow(&raw_lines, idx, "no-async-void")
         {
             violations.push(LintViolation {
+                warn: false,
                 rule: "no-async-void".into(),
                 file: rel_path.into(),
                 line: line_no,
-                message: "Cấm `async void` (exception không bắt được); trả về `Task` (trừ `*EventArgs` hoặc `// cogain-allow: no-async-void`).".into(),
+                message: "Cấm `async void` (exception không bắt được); trả về `Task` (trừ `*EventArgs`).".into(),
             });
         }
         if re_new_http.is_match(code) && !has_cogain_allow(&raw_lines, idx, "no-new-httpclient") {
             violations.push(LintViolation {
+                warn: false,
                 rule: "no-new-httpclient".into(),
                 file: rel_path.into(),
                 line: line_no,
@@ -1667,6 +1814,7 @@ pub fn lint_be_source_lines(
             && !has_cogain_allow(&raw_lines, idx, "no-console-in-backend")
         {
             violations.push(LintViolation {
+                warn: false,
                 rule: "no-console-in-backend".into(),
                 file: rel_path.into(),
                 line: line_no,
@@ -1679,6 +1827,7 @@ pub fn lint_be_source_lines(
             && is_empty_cs_catch_block(&raw_lines, &code_lines, idx)
         {
             violations.push(LintViolation {
+                warn: false,
                 rule: "no-empty-catch".into(),
                 file: rel_path.into(),
                 line: line_no,
@@ -1740,14 +1889,18 @@ fn is_empty_cs_catch_block(raw_lines: &[&str], code_lines: &[&str], start_idx: u
     false
 }
 
-/// Chạy Native Rust Lint Gate song song (`rayon`) trên tập tệp thay đổi (0 Node spawn, `< 15 ms`).
+/// Chạy mirror Rust (rayon) rồi gate Node thật qua worker; hai bên gộp, trùng `(rule, file, line)` giữ thông điệp gate.
 pub fn run_native_lint_gate(
     root: &Path,
     files: &[String],
     base_ref: Option<&str>,
 ) -> NativeLintReport {
     let t0 = Instant::now();
-    let added_map = collect_added_line_numbers_by_file(root, base_ref, files);
+    let gate_base = match base_ref {
+        Some(b) => Some(b.to_string()),
+        None => crate::gate_worker::merge_base_with_head(root, crate::gate_worker::GATE_REF).ok(),
+    };
+    let added_map = collect_added_line_numbers_by_file(root, gate_base.as_deref(), files);
 
     let per_file_violations: Vec<Vec<LintViolation>> = files
         .par_iter()
@@ -1768,18 +1921,83 @@ pub fn run_native_lint_gate(
         .collect();
 
     let mut violations: Vec<LintViolation> = per_file_violations.into_iter().flatten().collect();
+    let gate_unavailable = match gate_base {
+        None => Some(format!("không tìm được merge-base của {} với HEAD", crate::gate_worker::GATE_REF)),
+        Some(b) => {
+            let scoped: Vec<String> = files.iter().filter(|f| crate::gate_worker::is_gate_scope(f)).cloned().collect();
+            match crate::gate_worker::check_gate(root, &scoped, &b) {
+                crate::gate_worker::GateOutcome::Checked(gate_hits) => {
+                    merge_gate_violations(&mut violations, gate_hits);
+                    None
+                }
+                crate::gate_worker::GateOutcome::Unavailable(reason) => Some(reason),
+            }
+        }
+    };
     violations.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
     NativeLintReport {
         elapsed_ms: t0.elapsed().as_millis(),
         files_checked: files.len(),
         violations,
+        gate_unavailable,
     }
+}
+
+/// Gộp vi phạm gate vào mirror; trùng `(rule, file, line)` thì giữ thông điệp của gate.
+fn merge_gate_violations(mirror: &mut Vec<LintViolation>, gate_hits: Vec<LintViolation>) {
+    for hit in gate_hits {
+        match mirror
+            .iter_mut()
+            .find(|m| m.rule == hit.rule && m.file == hit.file && m.line == hit.line)
+        {
+            Some(m) => *m = hit,
+            None => mirror.push(hit),
+        }
+    }
+}
+
+/// In kết quả cổng cho early-cutoff; nội dung dựng bởi `render_lint_report`.
+fn print_lint_report(report: &NativeLintReport) {
+    print!("{}", render_lint_report(report));
+}
+
+/// Nội dung báo cáo cổng; PASS chỉ khi không có vi phạm chặn và gate đã kiểm được.
+fn render_lint_report(report: &NativeLintReport) -> String {
+    let head = format!("{}ms, {} tệp", report.elapsed_ms, report.files_checked);
+    let mut out = String::new();
+    if report.passed() && report.violations.is_empty() {
+        out.push_str(&format!("⚡ Rust Lint-Gate PASS ({head}).\n"));
+        return out;
+    }
+    if report.passed() {
+        out.push_str(&format!("⚡ Rust Lint-Gate PASS, có {} cảnh báo ({head}).\n", report.violations.len()));
+    } else if let Some(reason) = &report.gate_unavailable {
+        out.push_str(&format!("✖ Rust Lint-Gate KHÔNG KIỂM ĐƯỢC ({head}): {reason}\n"));
+    } else {
+        out.push_str(&format!("✖ Rust Lint-Gate phát hiện {} vi phạm ({head}):\n", report.violations.len()));
+    }
+    for v in &report.violations {
+        let tag = if v.warn { "cảnh báo" } else { "lỗi" };
+        out.push_str(&format!("  - [{}] {} {}:{} - {}\n", tag, v.rule, v.file, v.line, v.message));
+    }
+    out
+}
+
+/// Mã thoát và nội dung in của `check lint`; không kiểm được thì thoát lỗi và không bao giờ in PASS.
+fn lint_gate_output(root: &Path, files: &[String], base_ref: Option<&str>, as_json: bool) -> (i32, String) {
+    let report = run_native_lint_gate(root, files, base_ref);
+    let text = if as_json {
+        format!("{}\n", serde_json::to_string_pretty(&report).unwrap_or_default())
+    } else {
+        render_lint_report(&report)
+    };
+    (if report.passed() { EXIT_OK } else { EXIT_FAIL }, text)
 }
 
 pub fn run_lint_gate_cli(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast check lint - Cổng kiểm tra chuẩn develop thuần Rust (oxc_parser + rayon, 0 Node spawn, <15ms)\n\nCách dùng:\n  cogain-fast check lint [--base <ref>] [--files <f1,f2>] [--json]"
+            "cogain-fast check lint - Cổng kiểm tra chuẩn develop: mirror Rust (oxc_parser + rayon) cộng gate Node thật của team qua worker\n\nCách dùng:\n  cogain-fast check lint [--base <ref>] [--files <f1,f2>] [--json]"
         );
         return EXIT_OK;
     }
@@ -1818,30 +2036,9 @@ pub fn run_lint_gate_cli(args: &[String]) -> i32 {
     } else {
         files_arg
     };
-    let report = run_native_lint_gate(&root, &targets, base_ref.as_deref());
-    if as_json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
-    } else if report.violations.is_empty() {
-        println!(
-            "⚡ Rust Lint-Gate PASS ({}ms, {} tệp, 0 Node spawn).",
-            report.elapsed_ms, report.files_checked
-        );
-    } else {
-        println!(
-            "✖ Rust Lint-Gate phát hiện {} vi phạm ({}ms, {} tệp):",
-            report.violations.len(),
-            report.elapsed_ms,
-            report.files_checked
-        );
-        for v in &report.violations {
-            println!("  - [{}] {}:{} - {}", v.rule, v.file, v.line, v.message);
-        }
-    }
-    if report.violations.is_empty() {
-        EXIT_OK
-    } else {
-        EXIT_FAIL
-    }
+    let (code, text) = lint_gate_output(&root, &targets, base_ref.as_deref(), as_json);
+    print!("{text}");
+    code
 }
 
 // =============================================================================
@@ -2354,6 +2551,8 @@ pub fn run_rules_watch_cli(args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use crate::common::now_ms;
+    use std::path::Path;
+    use std::process::Command;
 
     fn unique_tmp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -2481,6 +2680,157 @@ public class EmployeeService : BaseService
         assert!(!rep_sig.affected_cone_files.contains(&"frontend/hrm/src/c.ts".to_string()));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[derive(serde::Deserialize)]
+    struct FeRuleParityCase {
+        name: String,
+        rule: String,
+        file: String,
+        lines: Vec<String>,
+        #[serde(default)]
+        added: Option<Vec<usize>>,
+        expect: Vec<usize>,
+    }
+
+    fn fe_parity_cases() -> Vec<FeRuleParityCase> {
+        serde_json::from_str(include_str!("../fixtures/fe-rules-parity.json")).expect("fixture JSON hợp lệ")
+    }
+
+    fn rust_fe_rule_lines(file: &str, source: &str, rule: &str, added: Option<&BTreeSet<usize>>) -> Vec<usize> {
+        let mut lines: Vec<usize> = lint_fe_source_ast(file, source, added)
+            .into_iter()
+            .filter(|v| v.rule == rule)
+            .map(|v| v.line)
+            .collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    fn fixture_added_set(c: &FeRuleParityCase) -> BTreeSet<usize> {
+        match &c.added {
+            Some(l) => l.iter().copied().collect(),
+            None => (1..=c.lines.len()).collect(),
+        }
+    }
+
+    #[test]
+    fn fe_form_submit_and_dto_type_rules_match_fixture() {
+        for c in fe_parity_cases() {
+            let added = fixture_added_set(&c);
+            assert_eq!(
+                rust_fe_rule_lines(&c.file, &c.lines.join("\n"), &c.rule, Some(&added)),
+                c.expect,
+                "case: {}",
+                c.name
+            );
+        }
+    }
+
+    /// Oracle Node: chạy `analyzeDiff` của gate trên cùng fixture; cần `node` trên PATH, bỏ qua (có log) nếu không có.
+    const GATE_ORACLE_SCRIPT: &str = r#"
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [root, fixture] = process.argv.slice(1);
+const { analyzeDiff } = await import(pathToFileURL(path.join(root, 'scripts/gate/fe-diff-rules.mjs')).href);
+const { createMemorySnapshot } = await import(pathToFileURL(path.join(root, 'scripts/gate/git-snapshot.mjs')).href);
+const cases = JSON.parse(readFileSync(fixture, 'utf8'));
+const out = cases.map((c) => {
+  const n = c.lines.length;
+  const head = [`diff --git a/${c.file} b/${c.file}`, `--- a/${c.file}`, `+++ b/${c.file}`];
+  let diff;
+  let opts = {};
+  if (!c.added) {
+    diff = [...head, `@@ -1,0 +1,${n} @@`, ...c.lines.map((l) => `+${l}`)].join('\n');
+  } else {
+    const added = new Set(c.added);
+    diff = [...head, `@@ -1,${n - added.size} +1,${n} @@`, ...c.lines.map((l, i) => (added.has(i + 1) ? `+${l}` : ` ${l}`))].join('\n');
+    opts = { snapshot: createMemorySnapshot(root, { [c.file]: c.lines.join('\n') }) };
+  }
+  return analyzeDiff(diff, root, opts)
+    .filter((v) => v.reason.includes(c.rule))
+    .map((v) => v.line)
+    .sort((a, b) => a - b);
+});
+process.stdout.write(JSON.stringify(out));
+"#;
+
+    #[test]
+    fn fe_form_submit_and_dto_type_rules_match_live_gate_oracle() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/fe-rules-parity.json");
+        if !root.join("scripts/gate/fe-diff-rules.mjs").exists() {
+            eprintln!("skip: không có scripts/gate/fe-diff-rules.mjs");
+            return;
+        }
+        let Ok(out) = Command::new("node")
+            .arg("--input-type=module")
+            .arg("-e")
+            .arg(GATE_ORACLE_SCRIPT)
+            .arg(&root)
+            .arg(&fixture)
+            .output()
+        else {
+            eprintln!("skip: không tìm thấy node trên PATH");
+            return;
+        };
+        assert!(out.status.success(), "gate oracle lỗi: {}", String::from_utf8_lossy(&out.stderr));
+        let gate: Vec<Vec<usize>> = serde_json::from_slice(&out.stdout).expect("oracle in JSON mảng");
+        let cases = fe_parity_cases();
+        assert_eq!(gate.len(), cases.len());
+        for (c, g) in cases.iter().zip(gate) {
+            assert_eq!(g, c.expect, "gate lệch fixture (gate đổi ngữ nghĩa?): {}", c.name);
+            let added = fixture_added_set(c);
+            assert_eq!(
+                rust_fe_rule_lines(&c.file, &c.lines.join("\n"), &c.rule, Some(&added)),
+                g,
+                "Rust lệch gate: {}",
+                c.name
+            );
+        }
+    }
+
+    /// Batch so khớp với `{id,group,file,after,added}` NDJSON của corpus gate; chạy:
+    /// `GATE_CORPUS=/tmp/gate-corpus.ndjson GATE_C4_OUT=/tmp/gate-c4.ndjson cargo test -p cogain-fast fe_rules_corpus_batch -- --ignored`.
+    #[test]
+    #[ignore = "batch corpus, chạy thủ công qua GATE_CORPUS/GATE_C4_OUT"]
+    fn fe_rules_corpus_batch() {
+        let corpus = std::env::var("GATE_CORPUS").unwrap_or_else(|_| "/tmp/gate-corpus.ndjson".into());
+        let out_path = std::env::var("GATE_C4_OUT").unwrap_or_else(|_| "/tmp/gate-c4.ndjson".into());
+        let all_rules = std::env::var("GATE_C4_ALL_RULES").is_ok_and(|v| v == "1");
+        let text = std::fs::read_to_string(&corpus).expect("đọc được corpus NDJSON");
+        let mut out = String::new();
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let rec: serde_json::Value = serde_json::from_str(line).expect("dòng corpus là JSON");
+            let file = rec["file"].as_str().expect("file");
+            let after = rec["after"].as_str().expect("after");
+            let added: BTreeSet<usize> = rec["added"]
+                .as_array()
+                .expect("added")
+                .iter()
+                .map(|v| v.as_u64().expect("số dòng") as usize)
+                .collect();
+            let violations: Vec<serde_json::Value> = if all_rules {
+                let mut vs = lint_fe_source_ast(file, after, Some(&added));
+                vs.sort_by(|a, b| (a.line, a.rule.as_str()).cmp(&(b.line, b.rule.as_str())));
+                vs.into_iter()
+                    .map(|v| serde_json::json!({"rule": v.rule, "file": file, "line": v.line}))
+                    .collect()
+            } else {
+                ["fe-form-submit-must-report-invalid", "fe-api-dto-type-must-be-generated"]
+                    .into_iter()
+                    .flat_map(|rule| {
+                        rust_fe_rule_lines(file, after, rule, Some(&added))
+                            .into_iter()
+                            .map(move |line_no| serde_json::json!({"rule": rule, "file": file, "line": line_no}))
+                    })
+                    .collect()
+            };
+            out.push_str(&serde_json::json!({"id": rec["id"], "violations": violations}).to_string());
+            out.push('\n');
+        }
+        std::fs::write(&out_path, out).expect("ghi được NDJSON đầu ra");
     }
 
     #[test]
@@ -2678,5 +3028,122 @@ public class DemoService
         assert_eq!(classify_file_risk_tier("frontend/shared/components/Bar.tsx", false), "T2");
         assert_eq!(classify_file_risk_tier("frontend/bizdoc/src/pages/List.tsx", false), "T1");
         assert_eq!(classify_file_risk_tier("docs/readme.md", false), "T0");
+    }
+
+    /// Gate giả giống bộ test của `gate_worker`: dòng thêm chứa BADTOKEN thì báo vi phạm.
+    const FAKE_GATE_FE: &str = r#"export function analyzeDiff(diffText) {
+  const out = [];
+  let file = '';
+  let line = 0;
+  for (const raw of diffText.split('\n')) {
+    if (raw.startsWith('+++ b/')) { file = raw.slice(6); continue; }
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(raw);
+    if (h) { line = Number(h[1]); continue; }
+    if (raw.startsWith('+') && !raw.startsWith('+++')) {
+      if (raw.includes('BADTOKEN')) out.push({ file, line, reason: `[fake-rule] ${raw.slice(1)}` });
+      line += 1;
+    }
+  }
+  return out;
+}
+"#;
+
+    const FAKE_GATE_BE: &str = r#"export function analyzeBackendDiff({ entries, diffOutput }) {
+  return { errors: [], warnings: [] };
+}
+"#;
+
+    /// Repo git tạm: commit gốc có gate giả, `origin/develop` trỏ tới commit gốc; tự xóa khi rơi khỏi phạm vi.
+    struct LintRepo {
+        dir: PathBuf,
+    }
+
+    impl Drop for LintRepo {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl LintRepo {
+        fn new(tag: &str) -> LintRepo {
+            let r = LintRepo { dir: unique_tmp_dir(tag) };
+            r.git(&["init", "-q", "-b", "main"]);
+            r.git(&["config", "user.email", "t@t"]);
+            r.git(&["config", "user.name", "t"]);
+            r.git(&["config", "commit.gpgsign", "false"]);
+            r.write("scripts/gate/fe-diff-rules.mjs", FAKE_GATE_FE);
+            r.write("scripts/gate/be-conventions.mjs", FAKE_GATE_BE);
+            r.write("frontend/app/src/base.ts", "export const base = 1;\n");
+            r.write("frontend/app/src/same.ts", "export const same = 1;\n");
+            r.write("frontend/app/src/edit.ts", "export const edit = 1;\n");
+            r.write("README.md", "# repo\n");
+            r.git(&["add", "-A"]);
+            r.git(&["commit", "-q", "-m", "base"]);
+            r.git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+            r
+        }
+
+        fn git(&self, args: &[&str]) {
+            let out = Command::new("git").arg("-C").arg(&self.dir).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+
+        fn write(&self, rel: &str, content: &str) {
+            let p = self.dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, content).unwrap();
+        }
+    }
+
+    #[test]
+    fn collect_git_changed_code_files_covers_committed_staged_unstaged_untracked() {
+        let r = LintRepo::new("collect-changed");
+        r.git(&["checkout", "-q", "-b", "feature"]);
+        r.write("frontend/app/src/committed.ts", "export const c = 1;\n");
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-q", "-m", "feature"]);
+        r.write("frontend/app/src/staged.tsx", "export const s = 1;\n");
+        r.git(&["add", "frontend/app/src/staged.tsx"]);
+        r.write("frontend/app/src/edit.ts", "export const edit = 2;\n");
+        r.write("backend/src/Untracked.cs", "class Untracked {}\n");
+        r.write("README.md", "# đổi\n");
+        assert_eq!(
+            collect_git_changed_code_files(&r.dir),
+            vec![
+                "backend/src/Untracked.cs",
+                "frontend/app/src/committed.ts",
+                "frontend/app/src/edit.ts",
+                "frontend/app/src/staged.tsx",
+            ]
+        );
+    }
+
+    #[test]
+    fn lint_gate_output_unavailable_fails_and_never_prints_pass() {
+        let r = LintRepo::new("lint-unavailable");
+        r.git(&["update-ref", "-d", "refs/remotes/origin/develop"]);
+        let (code, text) = lint_gate_output(&r.dir, &["frontend/app/src/edit.ts".to_string()], None, false);
+        assert_eq!(code, EXIT_FAIL);
+        assert!(!text.contains("PASS"), "{text}");
+        assert!(text.contains("KHÔNG KIỂM ĐƯỢC"), "{text}");
+    }
+
+    #[test]
+    fn lint_gate_output_clean_gate_prints_pass() {
+        let r = LintRepo::new("lint-clean");
+        r.write("frontend/app/src/edit.ts", "export const edit = 2;\n");
+        let (code, text) = lint_gate_output(&r.dir, &["frontend/app/src/edit.ts".to_string()], None, false);
+        assert_eq!(code, EXIT_OK);
+        assert!(text.contains("PASS"), "{text}");
+    }
+
+    #[test]
+    fn lint_gate_output_gate_violation_fails() {
+        let r = LintRepo::new("lint-violation");
+        r.write("frontend/app/src/bad.ts", "export const bad = 'BADTOKEN';\n");
+        r.git(&["add", "frontend/app/src/bad.ts"]);
+        let (code, text) = lint_gate_output(&r.dir, &["frontend/app/src/bad.ts".to_string()], None, false);
+        assert_eq!(code, EXIT_FAIL);
+        assert!(text.contains("fake-rule"), "{text}");
     }
 }

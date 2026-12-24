@@ -11,6 +11,7 @@ Nguồn `[Sxx]` tra trong [SOURCES](SOURCES.md); `[T0]` là sự kiện đọc t
 | Màn mới, tái thiết kế, phản biện thiết kế | [thinking](thinking.md) rồi [decisions](decisions.md) |
 | Chọn trang/dialog, Lưu/tức thì, xác nhận/hoàn tác, ẩn/khóa, báo lỗi, chờ, mật độ, chuyển động | [decisions](decisions.md) |
 | Sửa một thành phần cụ thể (bảng, form, nút, lớp nổi, tiếp cận) | [components](components.md) |
+| Làm chuyển động, micro-interaction, pointer hoặc tiện ích UI trong `frontend/shared/{ui,components}/**` | [motion-craft](motion-craft.md) cùng [SOURCES](SOURCES.md) (`S140..S163`) |
 | Chấm điểm UI (tester, reviewer) | [tester-rubric](tester-rubric.md) |
 | Gặp quyết định chưa có cây | bảng "Lăng kính chuyên gia" trong [thinking](thinking.md) |
 

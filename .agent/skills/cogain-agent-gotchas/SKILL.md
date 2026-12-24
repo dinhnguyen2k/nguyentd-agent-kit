@@ -13,12 +13,17 @@ metadata:
 ## API & AutoFilter
 
 - Xác minh endpoint thật trên controller backend trước khi thêm query phía frontend.
+- Kiểu request FE khai báo tay thiếu field bắt buộc của DTO backend chỉ lộ ra lúc chạy dưới dạng 400; dùng kiểu sinh `ErpSchema<'…'>` (`@shared/types/api/<service>`) thay vì viết tay.
 - Tham số không khai báo trên request model AutoFilter sẽ bị bỏ qua âm thầm; đưa predicate động vào biểu thức `Filters` trừ khi endpoint bind tường minh property đó.
 
 ## API-to-Form Hydration & Luồng Nghiệp Vụ
 
 - ID và mảng nullable từ backend phải được chuẩn hóa về giá trị khớp schema trước khi `form.reset`; `value ?? []` không chuẩn hóa được chuỗi khác null thành mảng nên cần type guard rõ ràng.
 - Form dùng `CreatorSelector` hoặc `useRefDocSelector` bắt buộc giữ `createdById` và `createdOrganizationId` xuyên suốt schema -> giá trị mặc định -> payload submit -> `CreateWorkItemRequest`.
+
+## Form & Submit
+
+- `form.handleSubmit(onValid)` chỉ có 1 đối số làm nút Lưu im lặng khi form lỗi; luôn truyền `handleInvalid` từ `useFormErrorHandler()` (`@shared/hooks/use-form-error-handler`).
 
 ## EF Core Reflection, Excel Import & Bảng Con
 

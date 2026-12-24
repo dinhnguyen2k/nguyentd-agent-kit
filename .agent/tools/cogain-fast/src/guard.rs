@@ -192,6 +192,9 @@ fn load_registry_cached(root: &Path) -> Option<RegistryCache> {
         "db_direct_client",
         "db_destructive",
         "migration_runner",
+        "raw_browser_launch",
+        "raw_browser_playwright_import",
+        "raw_browser_login",
     ] {
         groups.insert(g.to_string(), build_compiled_group(&val, g));
     }
@@ -227,6 +230,153 @@ fn group_matches(cache: &RegistryCache, group: &str, text: &str) -> bool {
     cg.smart_patterns
         .iter()
         .any(|pat| smart_regex_is_match(pat, text, true))
+}
+/// Đường dẫn có nằm trong phạm vi luật R10-raw-browser-launch không (đã trừ exclude_globs).
+fn raw_browser_path_restricted(cache: &RegistryCache, rel: &str) -> bool {
+    let norm = normalize_slash(rel);
+    let globs = |key: &str| {
+        string_list_at(
+            &cache.raw,
+            &format!("/enforcement/rules/raw_browser_launch/{key}"),
+        )
+    };
+    globs("path_globs").iter().any(|g| glob_matches(g, &norm))
+        && !globs("exclude_globs").iter().any(|g| glob_matches(g, &norm))
+}
+
+/// Quét script tìm lệnh mở trình duyệt thô. `Err(chi tiết)` là vi phạm;
+/// `Ok(true)` là có ngoại lệ `cogain-allow-raw-browser: <lý do>` ngay trên hoặc cùng dòng.
+fn raw_browser_scan(cache: &RegistryCache, text: &str) -> Result<bool, String> {
+    let marker = cache
+        .raw
+        .pointer("/enforcement/rules/raw_browser_launch/allow_marker")
+        .and_then(|v| v.as_str())
+        .unwrap_or("cogain-allow-raw-browser:");
+    let has_marker = |line: &str| {
+        line.find(marker)
+            .is_some_and(|p| !line[p + marker.len()..].trim().is_empty())
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut escaped = false;
+    for (i, line) in lines.iter().enumerate() {
+        if !group_matches(cache, "raw_browser_launch", line) {
+            continue;
+        }
+        if has_marker(line) || (i > 0 && has_marker(lines[i - 1])) {
+            escaped = true;
+            continue;
+        }
+        return Err(format!("dòng {}: `{}`", i + 1, line.trim()));
+    }
+    if group_matches(cache, "raw_browser_playwright_import", text)
+        && group_matches(cache, "raw_browser_login", text)
+    {
+        if lines.iter().any(|l| has_marker(l)) {
+            return Ok(true);
+        }
+        return Err("import `playwright` kèm đăng nhập riêng".to_string());
+    }
+    Ok(escaped)
+}
+
+fn raw_browser_deny(cache: &RegistryCache, rel: &str, detail: &str) -> GuardDecision {
+    let base = cache
+        .raw
+        .pointer("/enforcement/rules/raw_browser_launch/deny_message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("R10-raw-browser-launch");
+    GuardDecision::deny(
+        "R10-raw-browser-launch",
+        format!("{base}\nTệp: `{rel}` ({detail})"),
+    )
+}
+
+fn raw_browser_escape_warn(rel: &str) -> GuardDecision {
+    GuardDecision::warn(
+        "R10-raw-browser-launch",
+        format!("R10-raw-browser-launch: `{rel}` dùng ngoại lệ cogain-allow-raw-browser; lần dùng đã được ghi vào agent-friction.jsonl."),
+    )
+}
+
+/// Các đích ghi (`>`, `>>`, `tee`) của lệnh Bash: (đường dẫn tương đối, đường dẫn tuyệt đối).
+fn bash_redirect_targets(root: &Path, options: &GuardOptions, raw_command: &str) -> Vec<(String, PathBuf)> {
+    static REDIRECT_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?:\d?>>?|\btee(?:\s+-a)?)\s*['"]?([^\s'"<>|&;()`]+)"#).unwrap()
+    });
+    REDIRECT_RE
+        .captures_iter(raw_command)
+        .filter_map(|c| c.get(1).map(|m| m.as_str()))
+        .filter_map(|target| {
+            let (rel, effective_root) = resolve_write_target_with_root(
+                target,
+                root,
+                &options.checkout_roots,
+                options.check_fs,
+            )?;
+            let abs = effective_root.join(&rel);
+            Some((rel, abs))
+        })
+        .collect()
+}
+
+/// Tìm đích ghi Bash nằm trong phạm vi luật raw-browser.
+fn raw_browser_bash_redirect_target(
+    cache: &RegistryCache,
+    root: &Path,
+    options: &GuardOptions,
+    raw_command: &str,
+) -> Option<String> {
+    bash_redirect_targets(root, options, raw_command)
+        .into_iter()
+        .map(|(rel, _)| rel)
+        .find(|rel| raw_browser_path_restricted(cache, rel))
+}
+
+/// R10-e2e-new-file: tệp script e2e dưới `frontend/<app>/e2e/` chưa có trên đĩa thì không được tạo mới; tệp có sẵn vẫn sửa được.
+fn e2e_new_file_violation(cache: &RegistryCache, rel: &str, abs: &Path) -> bool {
+    let norm = normalize_slash(rel);
+    string_list_at(&cache.raw, "/enforcement/rules/e2e_new_file/path_globs")
+        .iter()
+        .any(|g| glob_matches(g, &norm))
+        && !abs.exists()
+}
+
+fn e2e_new_file_deny(cache: &RegistryCache, rel: &str) -> GuardDecision {
+    let base = cache
+        .raw
+        .pointer("/enforcement/rules/e2e_new_file/deny_message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("R10-e2e-new-file");
+    GuardDecision::deny("R10-e2e-new-file", format!("{base}\nTệp: `{rel}`"))
+}
+
+/// Liệt kê tệp vi phạm luật raw-browser, gồm cả tệp bị ignore (vd. `frontend/**/e2e/` nằm trong .git/info/exclude); chỉ báo cáo, không sửa.
+fn scan_raw_browser_violations(root: &Path, cache: &RegistryCache) -> Vec<String> {
+    let Ok(out) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-co", "--", "frontend", ".agent/e2e", ".agent/scratch", ".agent/reports", ":(exclude)**/node_modules/**"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let mut hits = Vec::new();
+    for rel in String::from_utf8_lossy(&out.stdout).lines() {
+        if ![".cjs", ".js", ".mjs", ".ts"].iter().any(|ext| rel.ends_with(ext)) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(root.join(rel)) else {
+            continue;
+        };
+        let Err(detail) = raw_browser_scan(cache, &text) else {
+            continue;
+        };
+        if raw_browser_path_restricted(cache, rel) {
+            hits.push(format!("{rel}: {detail}"));
+        }
+    }
+    hits.sort();
+    hits
 }
 
 fn now_ms() -> u128 {
@@ -3164,6 +3314,24 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
             );
         }
 
+        // R10-raw-browser-launch: mọi role (kể cả maintainer) đều bị chặn, chỉ ngoại lệ bằng marker có lý do.
+        if let Some(txt) = new_content {
+            if raw_browser_path_restricted(&reg_cache, &rel) {
+                match raw_browser_scan(&reg_cache, txt) {
+                    Err(detail) => return raw_browser_deny(&reg_cache, &rel, &detail),
+                    Ok(true) if non_blocking_r10.is_none() => {
+                        non_blocking_r10 = Some(raw_browser_escape_warn(&rel));
+                    }
+                    Ok(_) => {}
+                }
+            }
+        }
+
+        // R10-e2e-new-file: e2e là công cụ cục bộ, tệp script e2e mới đặt ở `.agent/e2e/<app>/`.
+        if is_write_tool && e2e_new_file_violation(&reg_cache, &rel, &effective_root.join(&rel)) {
+            return e2e_new_file_deny(&reg_cache, &rel);
+        }
+
         // R10 code conventions (maintainer allowed!)
         if resolved.role != "maintainer" {
             if let Some(txt) = new_content {
@@ -3520,6 +3688,25 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         }
     }
 
+    // R10-raw-browser-launch cho Bash: lệnh ghi tệp script trình duyệt (heredoc, `>`, `tee`) cũng bị chặn.
+    if let Some(target) = raw_browser_bash_redirect_target(&reg_cache, &root, options, raw_command) {
+        match raw_browser_scan(&reg_cache, raw_command) {
+            Err(detail) => return raw_browser_deny(&reg_cache, &target, &detail),
+            Ok(true) if non_blocking_r10.is_none() => {
+                non_blocking_r10 = Some(raw_browser_escape_warn(&target));
+            }
+            Ok(_) => {}
+        }
+    }
+
+    // R10-e2e-new-file cho Bash: lệnh tạo tệp e2e mới (heredoc, `>`, `tee`) cũng bị chặn.
+    if let Some((rel, _)) = bash_redirect_targets(&root, options, raw_command)
+        .into_iter()
+        .find(|(rel, abs)| e2e_new_file_violation(&reg_cache, rel, abs))
+    {
+        return e2e_new_file_deny(&reg_cache, &rel);
+    }
+
     // R10-inline-script đứng SAU các luật cụ thể hơn (R5 đọc bí mật, R4 gate chỉ đọc...) để chúng giữ nguyên rule_id của mình.
     if let Some(kill_reason) = check_e2e_kill_violation(raw_command) {
         if !options.sandbox {
@@ -3544,7 +3731,7 @@ pub fn evaluate_boundary_payload(payload: &Value, options: &GuardOptions) -> Gua
         );
     }
 
-    GuardDecision::allow()
+    non_blocking_r10.unwrap_or_else(GuardDecision::allow)
 }
 
 pub fn evaluate_boundary_checks(checks: &[Value], options: &GuardOptions) -> Option<String> {
@@ -3726,7 +3913,7 @@ pub fn evaluate_boundary_checks_detailed(checks: &[Value], options: &GuardOption
 pub fn run(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "cogain-fast guard - Kiểm tra ranh giới R1-R10 cho Write/Bash/ApplyPatch\n\nDùng:\n  cogain-fast guard [--sandbox] [--root <dir>] [--agent <name>] [--role <role>] [--check-command <cmd> | --check-write <path> [--content <text>]]"
+            "cogain-fast guard - Kiểm tra ranh giới R1-R10 cho Write/Bash/ApplyPatch\n\nDùng:\n  cogain-fast guard [--sandbox] [--root <dir>] [--agent <name>] [--role <role>] [--check-command <cmd> | --check-write <path> [--content <text>]]\n  cogain-fast guard --scan-raw-browser   (liệt kê script vi phạm R10-raw-browser-launch, chỉ đọc)"
         );
         return EXIT_OK;
     }
@@ -3738,10 +3925,12 @@ pub fn run(args: &[String]) -> i32 {
     let mut check_cmd: Option<String> = None;
     let mut check_write: Option<String> = None;
     let mut check_content: Option<String> = None;
+    let mut scan_raw_browser = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--sandbox" => sandbox = true,
+            "--scan-raw-browser" => scan_raw_browser = true,
             "--root" if i + 1 < args.len() => {
                 i += 1;
                 root_arg = Some(args[i].clone());
@@ -3778,6 +3967,19 @@ pub fn run(args: &[String]) -> i32 {
             return EXIT_FAIL;
         }
     };
+
+    if scan_raw_browser {
+        let Some(cache) = load_registry_cached(&root) else {
+            eprintln!("Không đọc được registry R10.");
+            return EXIT_FAIL;
+        };
+        let hits = scan_raw_browser_violations(&root, &cache);
+        println!("R10-raw-browser-launch: {} tệp vi phạm (chỉ liệt kê, không tự sửa)", hits.len());
+        for hit in &hits {
+            println!("  {hit}");
+        }
+        return EXIT_OK;
+    }
 
     let options = GuardOptions {
         root: Some(root),
@@ -4092,6 +4294,164 @@ mod tests {
         assert_eq!(classify_r5_target_class(&env_chk, "R5-secret-read"), "[R5:dotenv]");
         let psql_chk = json!({ "tool_input": { "command": "psql -h localhost" } });
         assert_eq!(classify_r5_target_class(&psql_chk, "R5-db-wrapper"), "[R5:psql-direct]");
+    }
+
+    fn raw_browser_opts() -> GuardOptions {
+        GuardOptions {
+            root: Some(resolve_target_root(None).unwrap()),
+            sandbox: true,
+            agent_name: Some("tester".to_string()),
+            state_role: Some(String::new()),
+            check_fs: false,
+            ..Default::default()
+        }
+    }
+
+    fn raw_browser_write(path: &str, content: &str) -> Value {
+        json!({ "tool_name": "write_file", "tool_input": { "file_path": path, "content": content } })
+    }
+
+    #[test]
+    fn raw_browser_blocks_launch_in_e2e_script() {
+        let opts = raw_browser_opts();
+        let launch = raw_browser_write(
+            "frontend/interactive/e2e/perf/x.cjs",
+            "const b = await chromium.launch({ headless: true });\n",
+        );
+        let dec = evaluate_boundary_payload(&launch, &opts);
+        assert!(dec.blocked);
+        assert_eq!(dec.rule_id.as_deref(), Some("R10-raw-browser-launch"));
+
+        let persistent = raw_browser_write(
+            "frontend/hrm/e2e/x.cjs",
+            "const c = await chromium.launchPersistentContext(dir);\n",
+        );
+        let dec = evaluate_boundary_payload(&persistent, &opts);
+        assert_eq!(dec.rule_id.as_deref(), Some("R10-raw-browser-launch"));
+    }
+
+    #[test]
+    fn raw_browser_allows_open_authed_scenario_and_official_spec() {
+        let opts = raw_browser_opts();
+        let scenario = raw_browser_write(
+            ".agent/e2e/hrm/scenarios/employee.scenario.cjs",
+            "const { openAuthed } = require('../../../../.agent/skills/playwright-skill/lib/session.cjs');\nconst page = await openAuthed('hrm');\n",
+        );
+        assert!(!evaluate_boundary_payload(&scenario, &opts).blocked);
+
+        let spec = raw_browser_write(
+            ".agent/e2e/shared/self-approval-ui/x.spec.ts",
+            "import { test } from '@playwright/test';\ntest('x', async ({ page }) => { await page.goto('/'); });\n",
+        );
+        assert!(!evaluate_boundary_payload(&spec, &opts).blocked);
+    }
+
+    #[test]
+    fn raw_browser_escape_marker_with_reason_warns_without_reason_blocks() {
+        let opts = raw_browser_opts();
+        let escaped = raw_browser_write(
+            ".agent/e2e/interactive/perf/x.cjs",
+            "// cogain-allow-raw-browser: đối chiếu baseline không qua cache\nconst b = await chromium.launch();\n",
+        );
+        let dec = evaluate_boundary_payload(&escaped, &opts);
+        assert!(!dec.blocked);
+        assert!(dec.warn_only);
+        assert_eq!(dec.rule_id.as_deref(), Some("R10-raw-browser-launch"));
+
+        let empty_reason = raw_browser_write(
+            "frontend/interactive/e2e/perf/x.cjs",
+            "// cogain-allow-raw-browser:\nconst b = await chromium.launch();\n",
+        );
+        let dec = evaluate_boundary_payload(&empty_reason, &opts);
+        assert!(dec.blocked);
+        assert_eq!(dec.rule_id.as_deref(), Some("R10-raw-browser-launch"));
+    }
+
+    #[test]
+    fn raw_browser_path_predicate_scopes_rule() {
+        let root = resolve_target_root(None).unwrap();
+        let cache = load_registry_cached(&root).unwrap();
+        assert!(raw_browser_path_restricted(&cache, "frontend/interactive/e2e/perf/x.cjs"));
+        assert!(raw_browser_path_restricted(&cache, ".agent/scratch/probe.mjs"));
+        assert!(raw_browser_path_restricted(&cache, "/tmp/playwright-probe.cjs"));
+        assert!(!raw_browser_path_restricted(&cache, ".agent/skills/playwright-skill/lib/session.cjs"));
+        assert!(!raw_browser_path_restricted(&cache, ".agent/skills/playwright-skill/lib/auth-driver.cjs"));
+        assert!(!raw_browser_path_restricted(&cache, "frontend/hrm/src/app.ts"));
+    }
+
+    #[test]
+    fn raw_browser_bash_redirect_blocks_heredoc_script_write() {
+        let opts = GuardOptions {
+            agent_name: None,
+            env_role: Some("implementer".to_string()),
+            ..raw_browser_opts()
+        };
+        let cmd = "cat > frontend/interactive/e2e/perf/x.cjs <<'EOF'\nconst b = await chromium.launch();\nEOF";
+        let dec = evaluate_boundary_payload(&json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }), &opts);
+        assert!(dec.blocked);
+        assert_eq!(dec.rule_id.as_deref(), Some("R10-raw-browser-launch"));
+    }
+
+    #[test]
+    fn e2e_new_file_blocks_creating_frontend_script_but_allows_editing_existing() {
+        let opts = raw_browser_opts();
+        let create = raw_browser_write("frontend/hrm/e2e/brand-new-e2e.cjs", "console.log('x');\n");
+        let dec = evaluate_boundary_payload(&create, &opts);
+        assert!(dec.blocked);
+        assert_eq!(dec.rule_id.as_deref(), Some("R10-e2e-new-file"));
+
+        let root = resolve_target_root(None).unwrap();
+        let cache = load_registry_cached(&root).unwrap();
+        let tmp = std::env::temp_dir().join(format!("cogain-e2e-new-file-{}", std::process::id()));
+        let existing = tmp.join("frontend/hrm/e2e/existing.cjs");
+        fs::create_dir_all(existing.parent().unwrap()).unwrap();
+        fs::write(&existing, "console.log('old');\n").unwrap();
+        let on_disk = e2e_new_file_violation(&cache, "frontend/hrm/e2e/existing.cjs", &existing);
+        let missing_abs = tmp.join("frontend/hrm/e2e/brand-new-e2e.cjs");
+        let missing = e2e_new_file_violation(&cache, "frontend/hrm/e2e/brand-new-e2e.cjs", &missing_abs);
+        fs::remove_dir_all(&tmp).ok();
+        assert!(!on_disk);
+        assert!(missing);
+    }
+
+    #[test]
+    fn e2e_new_file_bash_redirect_blocks_creating_frontend_script() {
+        let opts = GuardOptions {
+            agent_name: None,
+            env_role: Some("implementer".to_string()),
+            ..raw_browser_opts()
+        };
+        let cmd = "cat > frontend/hrm/e2e/brand-new-e2e.cjs <<'EOF'\nconsole.log('x');\nEOF";
+        let dec = evaluate_boundary_payload(&json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }), &opts);
+        assert!(dec.blocked);
+        assert_eq!(dec.rule_id.as_deref(), Some("R10-e2e-new-file"));
+    }
+
+    #[test]
+    fn e2e_agent_dir_allows_plain_script_and_blocks_raw_launch() {
+        let opts = raw_browser_opts();
+        let plain = raw_browser_write(
+            ".agent/e2e/interactive/x.cjs",
+            "const { openAuthed } = require('../../skills/playwright-skill/lib/session.cjs');\n",
+        );
+        assert!(!evaluate_boundary_payload(&plain, &opts).blocked);
+
+        let launch = raw_browser_write(".agent/e2e/interactive/x.cjs", "const b = await chromium.launch();\n");
+        let dec = evaluate_boundary_payload(&launch, &opts);
+        assert!(dec.blocked);
+        assert_eq!(dec.rule_id.as_deref(), Some("R10-raw-browser-launch"));
+    }
+
+    #[test]
+    fn guard_deny_messages_forbid_bypass_attempts() {
+        let opts = raw_browser_opts();
+        let launch = raw_browser_write(".agent/e2e/interactive/perf/x.cjs", "await chromium.launch();\n");
+        let new_file = raw_browser_write("frontend/hrm/e2e/brand-new-e2e.cjs", "console.log('x');\n");
+        for payload in [launch, new_file] {
+            let dec = evaluate_boundary_payload(&payload, &opts);
+            assert!(dec.blocked);
+            assert!(dec.reason.as_deref().unwrap_or("").contains("Cấm tìm cách lách"));
+        }
     }
 
     #[test]

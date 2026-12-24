@@ -1,6 +1,7 @@
 # Frontend references
 
 Chỉ đọc mục được router `.agent/rules/frontend.md` chỉ định trước khi sửa file.
+- Nguồn sự thật bộ luật FE (gate chặn khi commit/MR) là `docs/coding-rules.md` + `scripts/gate/fe-diff-rules.mjs`; file này chỉ tóm tắt cho agent, xem chi tiết ở đó khi cần.
 
 ## Chung
 - Chọn mức kiểm tra UI-UX theo độ phức tạp: với màn CRUD/Dialog/Sheet theo mẫu có sẵn, bám thẳng [archetype-exemplars.json](../../contracts/archetype-exemplars.json) + quét `cogain-fast ui-audit` sau khi sửa TSX; chỉ với màn hình bố cục mới, đa chiều hoặc tái thiết kế lớn mới cần đọc đủ [UI-UX](../../skills/frontend-development/references/ui-ux/README.md), [Cogain UI Guide](../../skills/frontend-development/references/cogain-ui-guide.md).
@@ -65,6 +66,7 @@ import { ChartContainer } from '@shared/ui/chart';
 - Thư mục không phải route chấp nhận song song `-components`/`-hooks`/`-utils` (ưu tiên cho route TanStack Router mới) và `_components`/`_hooks`/`_schema`/`_utils` (tương thích code cũ).
 - Không lạm dụng tạo hàng loạt file con lắt nhắt trong `-components`/`_components`, `-hooks`/`_hooks`, `-utils`/`_utils` nếu logic chỉ phục vụ nội bộ một màn hình/form; giữ logic tập trung để dễ theo dõi và bảo trì toàn bộ luồng.
 - Form dùng React Hook Form + `zodResolver`; schema nội bộ 1 form đặt chung trong tệp form (hoặc 1 tệp schema+mapper gọn); chỉ tách `*.schema.ts` khi chia sẻ `>= 2` nơi, logic phức tạp, hoặc dùng cho `validateSearch` của route để tránh kéo mã trang vào gói khởi động.
+- Cấm `form.handleSubmit(onValid)` chỉ 1 đối số (gate chặn `fe-form-submit-must-report-invalid`): form không hợp lệ thì nút Lưu im lặng. Đúng: `const { handleInvalid } = useFormErrorHandler()` từ `@shared/hooks/use-form-error-handler`, gọi `form.handleSubmit(onValid, handleInvalid)`.
 - Zod 4 dùng `z.guid()` thay cho `.uuid()` khi validate ID .NET; `SearchSchema` của route dùng `.optional()` thay cho `.catch('')`; cấm import `_components`/`-components`/`_hooks`/`-hooks` của route khác (chỉ dùng của chính route hiện tại hoặc route tổ tiên).
 - Schema có thông báo dịch dùng factory nhận `t: TFunction`; form type suy ra bằng `z.infer`.
 - Đổi nguồn `RefDocumentSelector` qua `requestSourceContextChange` và reset trường phụ thuộc.
@@ -85,7 +87,12 @@ import { ChartContainer } from '@shared/ui/chart';
 - Query/mutation đặt trong shared hooks; CRUD service dùng `createBaseService`; Zustand chỉ giữ client state.
 - Type, enum (giá trị số khớp BE) đặt trong `frontend/shared/types/<domain>/` hoặc `frontend/shared/enums/`, export qua `index.ts`; app import từ `@shared/types` hoặc `@shared/enums`. Hiển thị nhãn và options của enum BE bắt buộc dùng `useEnumLabel(enumKey, value)` / `useEnumOptions(enumKey, { include? })` từ `@shared/hooks/master-data/use-enum-labels` (hoặc `<StatusTag>`); map `{ label: o.label, value: String(o.value) }` khi truyền `CustomSelect`/`Combobox`, không hardcode nhãn tĩnh.
 - Không copy type/enum/options/hook sang app; app chỉ re-export hook shared, không viết wrapper chứa logic.
-- Domain/API contract dùng TypeScript `interface`/`type`; không thêm Zod cho props nội bộ.
+- Domain contract dùng TypeScript `interface`/`type`; không thêm Zod cho props nội bộ.
+- Khai báo MỚI `interface`/`type` tên kết thúc `Request`, `RequestType`, `Payload`, `UpsertDto`, `CreateDto`, `UpdateDto` viết tay bị gate chặn (`fe-api-dto-type-must-be-generated`); kiểu cũ và thêm field vào kiểu cũ không bị chặn. Đúng: `type XPayload = ErpSchema<'XUpsertDto'>` (hoặc `Omit<ErpSchema<...>, ...> & {...}`), import một dòng `import type { ErpSchema } from '@shared/types/api/erp'` (helper: `ErpSchema`, `HrSchema`, `MasterDataSchema`, `ServiceDeskSchema`, `CrmSchema`, `WorkFlowSchema`).
+- Kiểu không phải body gửi backend đặt tên khác: giá trị form `*FormValues`, query string `*Params`.
+- Sửa DTO request/response backend thì chạy `pnpm --filter @cogain/shared gen:api:<service>` (`crm|erp|hr|masterdata|servicedesk|workflow`) và commit cùng `frontend/shared/types/api/<service>.gen.ts`; không sửa tay `*.gen.ts`. CI `check:api-types` fail MR nếu lệch.
+- Cấm thêm `// cogain-allow: ...` để qua gate: directive đã tắt từ 16/12/2026; chỉ sửa code.
+- Gate chỉ xét dòng mới hoặc dòng sửa; code cũ không bị chặn, refactor dần khi chạm tới.
 
 ## Lookup và table
 - FK danh sách dùng `useFkLookup` + batch `fetchByIds`; Select/Combobox dùng `useMasterTableDropdown`.

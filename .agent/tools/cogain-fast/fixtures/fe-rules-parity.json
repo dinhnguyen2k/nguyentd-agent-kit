@@ -1,0 +1,190 @@
+[
+  {
+    "name": "submit: RHF một đối số bị báo, hai đối số không báo",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": [
+      "const { control, handleSubmit } = useForm<Values>();",
+      "const onSave = handleSubmit(onSubmit);",
+      "const onSaveOk = handleSubmit(onSubmit, handleInvalid);"
+    ],
+    "expect": [2]
+  },
+  {
+    "name": "submit: hàm local tên handleSubmit không bị báo",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": [
+      "const handleSubmit = async (values: Values) => { await save(values); };",
+      "const run = () => handleSubmit(current);",
+      "<form onSubmit={form.handleSubmit(handleSubmit, handleInvalid)} />;"
+    ],
+    "expect": []
+  },
+  {
+    "name": "submit: không đối số không báo",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": ["void form.handleSubmit();"],
+    "expect": []
+  },
+  {
+    "name": "submit: curried form.handleSubmit(onSubmit)(event) bị báo",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": ["void form.handleSubmit(onSubmit)(event);"],
+    "expect": [1]
+  },
+  {
+    "name": "submit: gọi nhiều dòng báo đúng dòng đầu tiên",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": [
+      "const onSave = form.handleSubmit(",
+      "  async (values) => {",
+      "    await save(values);",
+      "  },",
+      ");"
+    ],
+    "expect": [1]
+  },
+  {
+    "name": "submit: hai lời gọi cùng một dòng chỉ báo một lần",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": ["const zs = [a.handleSubmit(x), b.handleSubmit(y)];"],
+    "expect": [1]
+  },
+  {
+    "name": "submit: handleSubmit trần không có destructure không báo",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": ["const onSave = handleSubmit(onSubmit);"],
+    "expect": []
+  },
+  {
+    "name": "submit: member computed không báo",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": ["void form['handleSubmit'](onSubmit);"],
+    "expect": []
+  },
+  {
+    "name": "submit: đối số spread không báo",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": ["void form.handleSubmit(...args);"],
+    "expect": []
+  },
+  {
+    "name": "submit: optional chain form?.handleSubmit(a) bị báo",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": ["void form?.handleSubmit(onSubmit);"],
+    "expect": [1]
+  },
+  {
+    "name": "submit: callee trong ngoặc (form.handleSubmit)(a) không bị báo, khớp gate (không gỡ ngoặc)",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": ["void (form.handleSubmit)(onSubmit);"],
+    "expect": []
+  },
+  {
+    "name": "submit: destructure alias handleSubmit: hs thì handleSubmit(a) trần bị báo, hs(a) không",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": [
+      "const { handleSubmit: hs } = useForm<V>();",
+      "void hs(onSubmit);",
+      "void handleSubmit(onSubmit);"
+    ],
+    "expect": [3]
+  },
+  {
+    "name": "submit: destructure nằm ngoài diff vẫn bật rule cho dòng gọi được thêm",
+    "rule": "fe-form-submit-must-report-invalid",
+    "file": "frontend/bizdoc/src/lib/submit-demo.tsx",
+    "lines": ["const { handleSubmit } = useForm<V>();", "void handleSubmit(onSubmit);"],
+    "added": [2],
+    "expect": [2]
+  },
+  {
+    "name": "dto: khai báo tay bị báo ở dòng tên kiểu",
+    "rule": "fe-api-dto-type-must-be-generated",
+    "file": "frontend/bizdoc/src/services/demo-service.ts",
+    "lines": [
+      "export interface DemoRequest {",
+      "  code: string;",
+      "}",
+      "type DemoPayload = { code?: string };",
+      "export type DemoRequestType = Omit<OtherRequest, \"id\">;",
+      "interface DemoUpsertDto { name: string }"
+    ],
+    "expect": [1, 4, 5, 6]
+  },
+  {
+    "name": "dto: kiểu sinh từ schema helper không bị báo",
+    "rule": "fe-api-dto-type-must-be-generated",
+    "file": "frontend/bizdoc/src/services/demo-service.ts",
+    "lines": [
+      "export type DemoRequest = ErpSchema<'DemoUpsertDto'>;",
+      "export type DemoPayload = Omit<HrSchema<'DemoDto'>, 'id'> & { lines: DemoLine[] };",
+      "export interface DemoUpsertDto extends ServiceDeskSchema<'DemoUpsertDto'> {}",
+      "export interface DemoFormValues { code: string }",
+      "export type DemoParams = { page: number };",
+      "function load<TRequest>(r: TRequest) { return r; }"
+    ],
+    "expect": []
+  },
+  {
+    "name": "dto: extends không phải schema helper bị báo",
+    "rule": "fe-api-dto-type-must-be-generated",
+    "file": "frontend/bizdoc/src/services/demo-service.ts",
+    "lines": ["export interface DemoUpsertDto extends OtherBase { name: string }"],
+    "expect": [1]
+  },
+  {
+    "name": "dto: schema qua namespace (ns.ErpSchema) không được tính là schema helper, bị báo",
+    "rule": "fe-api-dto-type-must-be-generated",
+    "file": "frontend/bizdoc/src/services/demo-service.ts",
+    "lines": ["type DemoPayload = ns.ErpSchema<'X'>;"],
+    "expect": [1]
+  },
+  {
+    "name": "dto: thư mục shared/types/api được miễn",
+    "rule": "fe-api-dto-type-must-be-generated",
+    "file": "frontend/shared/types/api/demo.ts",
+    "lines": ["export interface DemoRequest { a: string }"],
+    "expect": []
+  },
+  {
+    "name": "dto: tệp test bị miễn",
+    "rule": "fe-api-dto-type-must-be-generated",
+    "file": "frontend/bizdoc/src/lib/demo.test.ts",
+    "lines": ["export interface DemoRequest { a: string }"],
+    "expect": []
+  },
+  {
+    "name": "dto: tệp .d.ts bị miễn",
+    "rule": "fe-api-dto-type-must-be-generated",
+    "file": "frontend/bizdoc/src/types/demo.d.ts",
+    "lines": ["export interface DemoRequest { a: string }"],
+    "expect": []
+  },
+  {
+    "name": "dto: *.gen.ts ngoài shared/types/api vẫn bị báo theo gate (mô tả ở báo cáo)",
+    "rule": "fe-api-dto-type-must-be-generated",
+    "file": "frontend/bizdoc/src/services/demo.gen.ts",
+    "lines": ["export interface DemoRequest { a: string }"],
+    "expect": [1]
+  },
+  {
+    "name": "dto: thêm field vào kiểu cũ không bị báo",
+    "rule": "fe-api-dto-type-must-be-generated",
+    "file": "frontend/bizdoc/src/types/demo.type.ts",
+    "lines": ["export interface DemoRequest {", "  code: string;", "  name: string;", "}"],
+    "added": [3],
+    "expect": []
+  }
+]

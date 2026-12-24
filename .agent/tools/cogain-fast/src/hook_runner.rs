@@ -21,6 +21,45 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::gate_worker::{self, GateOutcome};
+use crate::lifecycle::{claim_session_once, resolve_repo_rel_edit_path};
+
+/// Gate Node của team trên các tệp vừa sửa: vi phạm thành `[gate]`; không kiểm được thì báo một lần mỗi phiên.
+fn post_write_gate_notice(root: &Path, session_id: &str, checks: &[Value]) -> Option<String> {
+    post_write_gate_notice_with(|r, files| gate_worker::check_gate(r, files, "HEAD"), root, session_id, checks)
+}
+
+/// Bản nhận hàm kiểm gate để test; hàm kiểm chỉ được gọi khi có tệp trong phạm vi gate.
+fn post_write_gate_notice_with<F>(check: F, root: &Path, session_id: &str, checks: &[Value]) -> Option<String>
+where
+    F: FnOnce(&Path, &[String]) -> GateOutcome,
+{
+    let files: Vec<String> = checks
+        .iter()
+        .filter_map(|c| c.pointer("/tool_input/file_path").and_then(|v| v.as_str()))
+        .filter_map(|fp| resolve_repo_rel_edit_path(root, fp))
+        .filter(|rel| gate_worker::is_gate_scope(rel))
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    match check(root, &files) {
+        GateOutcome::Checked(v) if v.is_empty() => None,
+        GateOutcome::Checked(v) => {
+            let body: Vec<String> = v
+                .iter()
+                .map(|x| {
+                    let tag = if x.warn { "cảnh báo" } else { "lỗi" };
+                    format!("  - [{tag}] {} {}:{} - {}", x.rule, x.file, x.line, x.message)
+                })
+                .collect();
+            Some(format!("[gate]\n{}", body.join("\n")))
+        }
+        GateOutcome::Unavailable(reason) => claim_session_once(root, session_id, "gateUnavailableNotified")
+            .then(|| format!("[gate] không kiểm được: {reason}")),
+    }
+}
+
 const AGY_SESSIONS_REL: &str = ".agent/scratch/.runtime/agy-sessions.json";
 const AGY_SESSIONS_DIR_REL: &str = ".agent/scratch/.runtime/agy-sessions";
 const AGY_SESSION_TTL_MS: u128 = 16 * 60 * 60 * 1000;
@@ -1591,6 +1630,9 @@ pub fn evaluate_agy_lifecycle(payload: &Value) -> Value {
                 if let Some(ux) = run_post_edit_tsx_ux_check(&root, &checks, Some(&changed)) {
                     notices.push(format!("[ui-ux-ast]\n{ux}"));
                 }
+                if let Some(g) = post_write_gate_notice(&root, &conv_id, &checks) {
+                    notices.push(g);
+                }
                 let lsp_targets: Vec<String> = touched_files
                     .iter()
                     .filter(|p| {
@@ -1983,6 +2025,9 @@ pub fn evaluate_claude_hook(payload: &Value) -> Value {
             let changed = build_changed_lines_map_from_checks(&root, &checks);
             if let Some(ux) = run_post_edit_tsx_ux_check(&root, &checks, Some(&changed)) {
                 notices.push(format!("[ui-ux-ast]\n{ux}"));
+            }
+            if let Some(g) = post_write_gate_notice(&root, session_id, &checks) {
+                notices.push(g);
             }
             for queued in drain_session_notices(&root, session_id) {
                 if !notices.contains(&queued) {
@@ -2384,6 +2429,9 @@ pub fn evaluate_omp_lifecycle(payload: &Value) -> Value {
                 if let Some(ux) = run_post_edit_tsx_ux_check(&root, &checks, Some(&changed)) {
                     notices.push(format!("[ui-ux-ast]\n{ux}"));
                 }
+                if let Some(g) = post_write_gate_notice(&root, &sid, &checks) {
+                    notices.push(g);
+                }
                 // Đồng bộ với AGY PostToolUse: Warm LSP sau mỗi lần sửa .ts/.tsx (frontend) và .cs (backend),
                 // để OMP nhận lỗi biên dịch ngay mà không phải bật `task.enableLsp` (tránh nhân đôi tiến trình LSP).
                 let lsp_targets: Vec<String> = checks
@@ -2542,6 +2590,7 @@ pub fn run(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::intel_engine::LintViolation;
 
     fn unique_temp_transcript(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -4301,5 +4350,48 @@ mod tests {
         assert!(!sess_raw.contains("other-session"), "must NEVER leak other session evidence: {sess_raw}");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    fn gate_notice_root(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("cogain-fast-gate-notice-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn gate_notice_checks() -> Vec<Value> {
+        vec![json!({ "tool_input": { "file_path": "frontend/app/src/a.ts" } })]
+    }
+
+    #[test]
+    fn post_write_gate_unavailable_notifies_once_per_session() {
+        let root = gate_notice_root("unavailable");
+        let checks = gate_notice_checks();
+        let unavailable = |_: &Path, _: &[String]| GateOutcome::Unavailable("worker chết".to_string());
+        let first = post_write_gate_notice_with(unavailable, &root, "sid-gate-1", &checks);
+        let again = |_: &Path, _: &[String]| GateOutcome::Unavailable("worker chết".to_string());
+        let second = post_write_gate_notice_with(again, &root, "sid-gate-1", &checks);
+        let _ = fs::remove_dir_all(&root);
+        let first = first.expect("lần đầu phải báo không kiểm được");
+        assert!(first.starts_with("[gate] không kiểm được"), "{first}");
+        assert!(second.is_none(), "lần hai cùng phiên không được báo lại: {second:?}");
+    }
+
+    #[test]
+    fn post_write_gate_violation_prints_gate_label() {
+        let root = gate_notice_root("violation");
+        let checks = gate_notice_checks();
+        let hit = LintViolation {
+            rule: "fe-x".to_string(),
+            file: "frontend/app/src/a.ts".to_string(),
+            line: 3,
+            message: "msg".to_string(),
+            warn: false,
+        };
+        let out = post_write_gate_notice_with(move |_, _| GateOutcome::Checked(vec![hit]), &root, "sid-gate-2", &checks);
+        let _ = fs::remove_dir_all(&root);
+        let out = out.expect("vi phạm phải được báo");
+        assert!(out.starts_with("[gate]"), "{out}");
+        assert!(out.contains("fe-x frontend/app/src/a.ts:3"), "{out}");
     }
 }

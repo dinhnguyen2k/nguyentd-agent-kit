@@ -11,6 +11,8 @@ metadata:
 ## 1. Data & Validation Boundary
 - **Hydration & Submit**: map `null` API sang giá trị an toàn cho form khi `reset`; chuyển `""` UI về `null`/`undefined` theo contract API khi submit.
 - **Async submit safety**: khóa cả Save và Cancel bằng `form.formState.isSubmitting || mutation.isPending`; sau mọi `await` trước `mutateAsync`, đọc payload từ `form.getValues()` thay vì biến `values` cũ.
+- **Submit báo lỗi**: `form.handleSubmit(onValid)` một đối số bị cấm (nút Lưu im lặng khi form lỗi); dùng `const { handleInvalid } = useFormErrorHandler()` từ `@shared/hooks/use-form-error-handler` và gọi `form.handleSubmit(onValid, handleInvalid)`.
+- **Kiểu payload**: kiểu request gửi BE dùng `type XPayload = ErpSchema<'XUpsertDto'>` (`@shared/types/api/<service>`), không khai báo tay `*Request|*Payload|*UpsertDto|*CreateDto|*UpdateDto`; giá trị form đặt `*FormValues`, query string đặt `*Params`. Mẫu: `frontend/erp/src/types/payment-voucher.type.ts`.
 - **Backend parity**: BE sở hữu rule nghiệp vụ; Zod giữ đồng bộ giá trị số enum với BE và dùng `z.guid()` thay cho `.uuid()` (`R10`, có thể chuyển hàng loạt qua `[skill:codemod]` transform `zod-guid`).
 
 ## 2. Controls & Child `useFieldArray` Tables
